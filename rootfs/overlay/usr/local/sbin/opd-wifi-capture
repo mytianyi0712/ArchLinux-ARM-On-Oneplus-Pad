@@ -1,0 +1,296 @@
+#!/bin/bash
+# opd-wifi-capture - per-boot, read-only capture of the OPD2407 WiFi RF/TX state.
+#
+# Why: some boots come up with wlan0, firmware running and scans working, but
+# every authentication frame goes unacknowledged for the whole boot until the
+# driver is reloaded or the machine is rebooted.  This collector does not try to
+# fix anything: it reproduces the normal activation stimulus (one nmcli up when
+# NetworkManager is idle, the same step the doctor used) and then records the
+# RF/PMIC/TX state of that boot to persistent storage so the failing round can
+# be handed over after a reboot.
+#
+# Everything it writes is under /var/log/opd-wifi-capture/<boot_id>/:
+#   meta                boot id, kernel, cmdline, uptime at start
+#   verdict             pending | connected | failed | no_ip | no_wlan0
+#   timeline            one line per interesting event (auth, grant, ...)
+#   snap/NNN-*.txt      snapshots: NM/link/regulators/PMIC regs/TX stats/dmesg
+#   kernel-boot.log.gz  full kernel log of the boot
+#   journal-full.log.gz full journal, written at exit
+#
+# A failed directory is never pruned, so a reboot after a failing round keeps
+# the evidence.  Stops itself after ten minutes.
+
+set -u
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+BASE=/var/log/opd-wifi-capture
+BOOT=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo unknown)
+DIR=$BASE/$BOOT
+SNAP=$DIR/snap
+STATE=$DIR/verdict
+LOG=$DIR/collector.log
+CON=${OPD_WIFI_CONNECTION:-华风夏韵}
+FLAG=/etc/opd-wifi-capture.campaign
+DBG=/sys/kernel/debug/ieee80211/phy0/mt76
+REGDBG=/sys/kernel/debug/regmap
+DURATION=600          # seconds of capture after start
+FAIL_TAIL=45          # keep capturing this long after a failure verdict
+CONNECTED_AT=0
+
+mkdir -p "$SNAP" 2>/dev/null || exit 0
+
+log() {
+	echo "$(date -Is) uptime=$(cut -d. -f1 /proc/uptime)s $*" >>"$LOG" 2>&1
+}
+up() { cut -d. -f1 /proc/uptime; }
+verdict() { head -1 "$STATE" 2>/dev/null; }
+nm_state() { timeout 5 nmcli -t -g GENERAL.STATE device show wlan0 2>/dev/null | cut -d' ' -f1; }
+link_up() { iw dev wlan0 link 2>/dev/null | grep -q '^Connected to'; }
+ipv4_up() { ip -4 -o addr show dev wlan0 2>/dev/null | grep -q 'inet '; }
+activating() {
+	case "$1" in
+	40|50|60|70|80|90|110) return 0 ;;
+	esac
+	return 1
+}
+
+set_verdict() {
+	# $1 verdict, $2 reason
+	[ "$(verdict)" = "$1" ] && return 0
+	printf '%s\nreason=%s\nuptime=%s\ntime=%s\n' \
+		"$1" "$2" "$(up)" "$(date -Is)" >"$STATE"
+	echo "$(date -Is) verdict=$1 reason=$2" >>"$DIR/timeline"
+	echo "$BOOT $1 $2 $(date -Is)" >>"$BASE/INDEX"
+}
+
+prune() {
+	# keep every failed/no_ip boot; keep the newest 12 of the rest
+	local d v
+	for d in $(ls -1dt "$BASE"/*/ 2>/dev/null | tail -n +13); do
+		[ -d "$d" ] || continue
+		v=$(head -1 "$d/verdict" 2>/dev/null || echo pending)
+		case "$v" in
+		failed|no_ip|no_wlan0) continue ;;
+		esac
+		rm -rf "$d"
+	done
+}
+
+reg_dump() {
+	local f
+	for f in 0-04-regulator 0-05-regulator; do
+		[ -r "$REGDBG/$f/registers" ] || continue
+		echo "== $f"
+		grep -E '^1bf[7-9a-f]:|^1c0[0-2]:|^1c9[4-9a-f]:|^1ca[0-9a-f]:|^1cb[0-3]:' \
+			"$REGDBG/$f/registers" 2>/dev/null
+	done
+}
+
+regulators() {
+	local r n
+	for r in /sys/class/regulator/*/; do
+		n=$(cat "$r/name" 2>/dev/null)
+		case "$n" in
+		mt6368_vant18|mt6368_vcn33_1|mt6368_vcn33_2|mt6363_vrfio18|mt6363_vcn13)
+			echo "$n state=$(cat "$r/state" 2>/dev/null)"
+			;;
+		esac
+	done
+}
+
+snapshot() {
+	# $1 label
+	local label=$1 f
+	f=$SNAP/$(date +%s%N)-$label.txt
+	{
+		echo "### $label $(date -Is) uptime=$(up)s boot=$BOOT"
+		echo "-- rc_mode 1c00d004"
+		busybox devmem 0x1C00D004 32 2>&1 || echo "devmem unavailable"
+		echo "-- regulator"
+		regulators
+		echo "-- pmic"
+		reg_dump
+		echo "-- nm"
+		timeout 10 nmcli -g GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS device show wlan0 2>&1
+		echo "-- link"
+		iw dev wlan0 link 2>&1
+		echo "-- info"
+		iw dev wlan0 info 2>&1
+		echo "-- power_save"
+		iw dev wlan0 get power_save 2>&1
+		echo "-- addr4"
+		ip -4 addr show dev wlan0 2>&1
+		echo "-- params"
+		for p in /sys/module/mt7921soc/parameters/*; do
+			echo "$(basename "$p")=$(cat "$p" 2>/dev/null)"
+		done
+		echo "-- netdev"
+		for s in tx_packets rx_packets tx_dropped rx_dropped tx_errors rx_errors multicast; do
+			echo -n "$s=$(cat /sys/class/net/wlan0/statistics/$s 2>/dev/null) "
+		done
+		echo
+		echo "-- scan_cache"
+		timeout 15 nmcli --rescan no -f IN-USE,SSID,BSSID,SIGNAL,CHAN,FREQ device wifi list 2>&1 |
+			head -12
+		echo "-- xmit_queues"
+		cat "$DBG/xmit-queues" 2>&1
+		echo "-- tx_stats"
+		head -4 "$DBG/tx_stats" 2>&1
+		echo "-- runtime_pm"
+		cat "$DBG/runtime_pm_stats" 2>&1
+		echo "-- station"
+		iw dev wlan0 station dump 2>&1 | head -30
+		echo "-- dmesg_tail"
+		dmesg 2>/dev/null | tail -n 80
+	} >"$f" 2>&1
+	echo "$(date -Is) snap $label ${f#$DIR/}" >>"$DIR/timeline"
+}
+
+watch_kernel() {
+	journalctl -k -b -f -n 0 --no-pager 2>/dev/null |
+	while IFS= read -r line; do
+		case "$line" in
+		*"authentication with"*"timed out"*)
+			echo "$(date -Is) auth-timeout ${line##*kernel: }" >>"$DIR/timeline"
+			if [ "$(verdict)" != failed ]; then
+				set_verdict failed auth-timeout
+				snapshot auth-failed
+			fi
+			;;
+		*"send auth to"*)
+			echo "$(date -Is) auth-try ${line##*kernel: }" >>"$DIR/timeline"
+			;;
+		*"channel privilege"*)
+			echo "$(date -Is) grant ${line##*kernel: }" >>"$DIR/timeline"
+			;;
+		*"wlan0: associated"*)
+			echo "$(date -Is) associated" >>"$DIR/timeline"
+			;;
+		*"wlan0: authenticated"*)
+			echo "$(date -Is) authenticated" >>"$DIR/timeline"
+			;;
+		*"TX stalled"*|*"restarting the WF"*|*"WF restart"*|*"scan stuck"*)
+			echo "$(date -Is) fw ${line##*kernel: }" >>"$DIR/timeline"
+			snapshot fw-event
+			;;
+		esac
+	done
+}
+
+finish() {
+	set_verdict "$(verdict)" "${2:-exit}" 2>/dev/null || true
+	journalctl -b --no-pager -o short-precise 2>/dev/null |
+		gzip -9 >"$DIR/journal-full.log.gz"
+	dmesg 2>/dev/null >"$DIR/dmesg-final.log"
+	echo "$(date -Is) collector exit" >>"$DIR/timeline"
+	exit 0
+}
+
+# ---------------------------------------------------------------------------
+[ -e "$FLAG" ] || exit 0
+prune
+
+{
+	echo "boot=$BOOT"
+	echo "started=$(date -Is)"
+	uname -a
+	echo "cmdline=$(cat /proc/cmdline)"
+	echo "connection=$CON"
+} >"$DIR/meta" 2>&1
+: >"$DIR/timeline"
+log "start"
+
+# Journal already holds the boot from time 0 even if this starts late.
+journalctl -k -b --no-pager 2>/dev/null | gzip -9 >"$DIR/kernel-boot.log.gz"
+
+snapshot boot
+watch_kernel &
+WATCH=$!
+trap 'kill "$WATCH" 2>/dev/null; finish' TERM INT
+
+for _ in $(seq 1 60); do
+	[ -e /sys/class/net/wlan0 ] && break
+	sleep 1
+done
+if [ ! -e /sys/class/net/wlan0 ]; then
+	set_verdict no_wlan0 "no netdev after 60 s"
+	snapshot no-wlan0
+	kill "$WATCH" 2>/dev/null
+	finish
+fi
+log "wlan0 present"
+
+# Leave a healthy activation alone; only step in when NetworkManager is idle,
+# exactly like the doctor's first step, but never reset or reload anything.
+while [ "$(up)" -lt 25 ]; do
+	link_up && break
+	sleep 2
+done
+if link_up; then
+	set_verdict connected "before stimulus"
+	CONNECTED_AT=$(up)
+else
+	st=$(nm_state)
+	if activating "$st"; then
+		log "nm already activating state=$st; no stimulus"
+	else
+		log "stimulus: nmcli connection up $CON (nm state=$st)"
+		echo "$(date -Is) stimulus nmcli-up state=$st" >>"$DIR/timeline"
+		timeout 35 nmcli --wait 25 connection up "$CON" >>"$LOG" 2>&1 ||
+			log "stimulus returned nonzero"
+	fi
+fi
+
+START=$(date +%s)
+DEADLINE=$((START + DURATION))
+NEXT_SNAP=30
+FAILED_AT=0
+
+while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+	v=$(verdict)
+	u=$(up)
+
+	if link_up; then
+		[ "$CONNECTED_AT" -eq 0 ] && CONNECTED_AT=$u
+		case "$v" in
+		failed|no_ip) ;;
+		*)
+			if ipv4_up; then
+				set_verdict connected "nm-state-$(nm_state)"
+			elif [ $((u - CONNECTED_AT)) -ge 60 ]; then
+				set_verdict no_ip "associated ${u}s, no IPv4"
+				snapshot no-ip
+			fi
+			;;
+		esac
+	fi
+
+	case "$v" in
+	failed|no_ip)
+		[ "$FAILED_AT" -eq 0 ] && FAILED_AT=$u
+		[ $((u - FAILED_AT)) -ge "$FAIL_TAIL" ] && break
+		;;
+	esac
+
+	if [ "$u" -ge "$NEXT_SNAP" ]; then
+		snapshot "t$NEXT_SNAP"
+		case "$NEXT_SNAP" in
+		30) NEXT_SNAP=45 ;;
+		45) NEXT_SNAP=60 ;;
+		60) NEXT_SNAP=90 ;;
+		90) NEXT_SNAP=120 ;;
+		120) NEXT_SNAP=180 ;;
+		180) NEXT_SNAP=240 ;;
+		240) NEXT_SNAP=300 ;;
+		300) NEXT_SNAP=420 ;;
+		420) NEXT_SNAP=540 ;;
+		*) NEXT_SNAP=99999 ;;
+		esac
+	fi
+	sleep 2
+done
+
+snapshot final
+kill "$WATCH" 2>/dev/null
+log "done verdict=$(verdict)"
+finish

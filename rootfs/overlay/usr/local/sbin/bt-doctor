@@ -1,0 +1,121 @@
+#!/bin/sh
+# Read-only Bluetooth controller health check for the boot path.
+#
+# The boot unit runs this without --fix.  Absence of a paired device or of
+# nearby advertisements is normal (a sleeping pen or an empty room) and is not
+# a controller failure.  --fix is a manual recovery command and intentionally
+# never unloads btmtkbeif: that path triggers the known BGF power-off ACK bug.
+set -u
+
+LOG=/var/log/bt-doctor.log
+BC=/usr/bin/bluetoothctl
+
+log() { echo "$(date -Is) $*" | tee -a "$LOG"; }
+
+snapshot() {
+	{
+		echo "---- $(date -Is) boot $(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+		echo "-- rfkill"; rfkill list bluetooth 2>&1
+		echo "-- modules"; lsmod | grep -E '^(btmtk|bluetooth)' || true
+		echo "-- hci"; timeout 5 hciconfig -a hci0 2>&1 | sed -n '1,9p'
+		echo "-- show"; timeout 8 "$BC" show 2>&1 | grep -E 'Controller|Powered|Discovering|Address' || true
+		echo "-- dmesg"; dmesg | grep -iE 'hci0|btmtk' | tail -12
+	} >>"$LOG" 2>&1
+}
+
+blocked() { rfkill list bluetooth 2>/dev/null | grep -q 'Soft blocked: yes'; }
+
+controller_state() {
+	# Prints one of: missing blocked ok off broken
+	[ -d /sys/class/bluetooth/hci0 ] || { echo missing; return; }
+	blocked && { echo blocked; return; }
+
+	addr=$(timeout 5 hciconfig hci0 2>/dev/null |
+		sed -n 's/.*BD Address: \([0-9A-Fa-f:]*\).*/\1/p' | head -n 1)
+	[ -n "$addr" ] || { echo broken; return; }
+	[ "$addr" = "00:00:00:00:00:00" ] && { echo broken; return; }
+
+	show=$(timeout 8 "$BC" show 2>/dev/null)
+	if echo "$show" | grep -q 'Powered: yes'; then
+		echo ok
+		return
+	fi
+	if echo "$show" | grep -q 'Powered: no'; then
+		echo off
+		return
+	fi
+	echo broken
+}
+
+check() {
+	state=$(controller_state)
+	case "$state" in
+	ok)
+		log "healthy: hci0 local controller is up"
+		return 0
+		;;
+	off)
+		log "hci0 is powered off (user/desktop intent); leaving it alone"
+		return 0
+		;;
+	blocked)
+		log "hci0 is soft blocked; leaving it alone"
+		return 0
+		;;
+	missing)
+		log "no hci0 adapter"
+		return 1
+		;;
+	*)
+		log "hci0 local controller check failed (zero address or no BlueZ controller)"
+		return 1
+		;;
+	esac
+}
+
+fix() {
+	state=$(controller_state)
+	case "$state" in
+	off|blocked)
+		log "state $state: not forcing a power or rfkill change"
+		return 0
+		;;
+	missing)
+		log "step 1: loading the Bluetooth transport"
+		modprobe btmtkbeif >>"$LOG" 2>&1
+		sleep 3
+		check && { log "recovered at step 1"; return 0; }
+		;;
+	esac
+
+	log "step 2: restarting bluetoothd"
+	systemctl restart bluetooth >>"$LOG" 2>&1
+	sleep 4
+	check && { log "recovered at step 2"; return 0; }
+
+	log "step 3: HCI reset"
+	hciconfig hci0 reset >>"$LOG" 2>&1
+	systemctl restart bluetooth >>"$LOG" 2>&1
+	sleep 4
+	check && { log "recovered at step 3"; return 0; }
+
+	log "manual fix exhausted; driver unload/reload is intentionally not attempted"
+	return 1
+}
+
+snapshot
+
+if [ "${1:-}" = "--fix" ]; then
+	if fix; then
+		exit 0
+	fi
+	log "still not healthy after manual steps"
+	snapshot
+	exit 1
+fi
+
+if check; then
+	exit 0
+fi
+log "NOT HEALTHY: local controller check failed"
+exit 1

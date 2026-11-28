@@ -1,0 +1,14 @@
+[Unit]
+Description=OPD2407 WiFi association doctor (bounded, once per boot)
+After=NetworkManager.service opd-wifi.service
+Wants=NetworkManager.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/opd-wifi-doctor
+TimeoutStartSec=420
+TimeoutStopSec=10
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

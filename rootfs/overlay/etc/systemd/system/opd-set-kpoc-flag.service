@@ -1,0 +1,13 @@
+[Unit]
+Description=Set LK KPOC flag before shutdown
+DefaultDependencies=no
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecStop=/usr/local/sbin/opd-set-kpoc-flag.sh
+
+[Install]
+WantedBy=multi-user.target

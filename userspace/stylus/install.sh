@@ -1,0 +1,83 @@
+#!/bin/sh
+# Install the OPPO/OnePlus Pencil support (daemon + tray extension + config UI).
+# Run as root on the tablet.
+set -e
+
+USER_NAME=mytianyi
+USER_UID=$(id -u "$USER_NAME")
+HOME_DIR=$(getent passwd "$USER_NAME" | cut -d: -f6)
+APP_DIR=$(cd "$(dirname "$0")" && pwd)
+RUNTIME_DIR=/run/user/$USER_UID
+SESSION_BUS=unix:path=$RUNTIME_DIR/bus
+
+run_user() {
+    runuser -u "$USER_NAME" -- env \
+        XDG_RUNTIME_DIR="$RUNTIME_DIR" \
+        DBUS_SESSION_BUS_ADDRESS="$SESSION_BUS" \
+        "$@"
+}
+
+echo "== uinput"
+if ! lsmod | grep -q '^uinput'; then
+    install -D -m 644 "$APP_DIR/modules/uinput.ko" /lib/modules/$(uname -r)/extra/uinput.ko
+    depmod -a "$(uname -r)" 2>/dev/null || true
+    modprobe uinput
+fi
+printf 'uinput\n' > /etc/modules-load.d/uinput.conf
+printf 'KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660", RUN+="/bin/sh -c '\''/usr/bin/setfacl -b /dev/uinput; /usr/bin/chgrp input /dev/uinput; /usr/bin/chmod 660 /dev/uinput'\''"\n' \
+    > /etc/udev/rules.d/99-uinput-perms.rules
+udevadm control --reload-rules || true
+udevadm trigger --subsystem-match=misc --sysname-match=uinput || true
+sleep 1
+chgrp input /dev/uinput 2>/dev/null || true
+chmod 660 /dev/uinput 2>/dev/null || true
+setfacl -b /dev/uinput 2>/dev/null || true
+
+echo "== binaries"
+install -d -o "$USER_NAME" -g "$USER_NAME" "$HOME_DIR/.local/bin"
+install -o "$USER_NAME" -g "$USER_NAME" -m 755 "$APP_DIR/oplus-pen-daemon.py" \
+    "$HOME_DIR/.local/bin/oplus-pen-daemon.py"
+install -o "$USER_NAME" -g "$USER_NAME" -m 755 "$APP_DIR/oplus-pen-config.py" \
+    "$HOME_DIR/.local/bin/oplus-pen-config"
+install -d -o "$USER_NAME" -g "$USER_NAME" "$HOME_DIR/.local/share/applications"
+install -o "$USER_NAME" -g "$USER_NAME" -m 644 "$APP_DIR/oplus-pen-config.desktop" \
+    "$HOME_DIR/.local/share/applications/oplus-pen-config.desktop"
+
+echo "== config"
+install -d -o "$USER_NAME" -g "$USER_NAME" "$HOME_DIR/.config/oplus-pen"
+if [ ! -f "$HOME_DIR/.config/oplus-pen/config.json" ]; then
+    install -o "$USER_NAME" -g "$USER_NAME" -m 644 "$APP_DIR/default-config.json" \
+        "$HOME_DIR/.config/oplus-pen/config.json"
+fi
+
+echo "== systemd user service"
+install -d -o "$USER_NAME" -g "$USER_NAME" "$HOME_DIR/.config/systemd/user"
+install -o "$USER_NAME" -g "$USER_NAME" -m 644 "$APP_DIR/systemd/oplus-pen.service" \
+    "$HOME_DIR/.config/systemd/user/oplus-pen.service"
+run_user systemctl --user daemon-reload
+run_user systemctl --user enable oplus-pen.service
+run_user systemctl --user restart oplus-pen.service
+
+echo "== gnome shell extension"
+# NOTE: Arch's gnome-shell 51.1 ships a broken /usr/share/dbus-1/services/
+# org.gnome.Shell.Extensions.service (it imports /usr/share/gnome-shell/main.js,
+# which the package does not contain).  So `gnome-extensions` cannot talk to the
+# shell at all; write the gsettings keys the shell reads at startup instead.
+EXT_UUID=oplus-pen@mytianyi
+EXT_DIR="$HOME_DIR/.local/share/gnome-shell/extensions/$EXT_UUID"
+install -d -o "$USER_NAME" -g "$USER_NAME" "$EXT_DIR"
+install -o "$USER_NAME" -g "$USER_NAME" -m 644 "$APP_DIR/extension/metadata.json" "$EXT_DIR/"
+install -o "$USER_NAME" -g "$USER_NAME" -m 644 "$APP_DIR/extension/extension.js" "$EXT_DIR/"
+run_user gsettings set org.gnome.shell disable-user-extensions false
+run_user gsettings set org.gnome.shell disable-extension-version-validation true
+CURRENT=$(run_user gsettings get org.gnome.shell enabled-extensions 2>/dev/null || echo "@as []")
+case "$CURRENT" in
+    *"$EXT_UUID"*) ;;
+    '@as []'|'[]') run_user gsettings set org.gnome.shell enabled-extensions "['$EXT_UUID']" ;;
+    *) run_user gsettings set org.gnome.shell enabled-extensions \
+           "$(printf '%s' "$CURRENT" | sed "s/\]$/, '$EXT_UUID']/")" ;;
+esac
+echo "extension installed; it is loaded by the shell the next time the user logs in"
+
+echo "== done"
+run_user systemctl --user --no-pager status oplus-pen.service | head -12 || true

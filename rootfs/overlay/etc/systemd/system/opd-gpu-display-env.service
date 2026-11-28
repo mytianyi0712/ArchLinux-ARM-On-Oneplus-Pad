@@ -1,0 +1,12 @@
+[Unit]
+Description=OPD2407 GPU environment cleanup for panthor (display-manager policy)
+After=opd-gpu.service
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/opd-gpu-env.sh
+
+[Install]
+WantedBy=graphical.target

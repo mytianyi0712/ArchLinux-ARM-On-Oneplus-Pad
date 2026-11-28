@@ -1,0 +1,70 @@
+#!/bin/sh
+# A boot can come up with the chip able to scan (39 channels, beacons every
+# few seconds) and yet never get a single auth frame acknowledged, on both
+# bands, until it is rebooted. No stall message appears then: the watchdog
+# stands aside while a scan is in flight, and the reconnect scans run every
+# few seconds.
+#
+# This writes the state of such a boot to /var/log/wifi-boot-diag.log, once at
+# 40 s and again at 150 s if the interface is still not associated. A boot that
+# joins normally writes nothing.
+#
+#   wifi-boot-diag         wait and record only a boot that cannot join
+#   wifi-boot-diag --force record now, connected or not
+set -u
+
+D=/sys/kernel/debug/ieee80211/phy0/mt76
+LOG=/var/log/wifi-boot-diag.log
+FORCE=0
+[ "${1:-}" = "--force" ] && FORCE=1
+
+connected() {
+	iw dev wlan0 link 2>/dev/null | grep -q '^Connected to'
+}
+
+reg() {
+	echo "$1" > "$D/regidx" 2>/dev/null || return 1
+	cat "$D/regval" 2>/dev/null
+}
+
+dump() {
+	{
+		echo "==== $1 $(date -Is) uptime=$(cut -d. -f1 /proc/uptime)s boot=$(cat /proc/sys/kernel/random/boot_id)"
+		echo "-- link";      iw dev wlan0 link 2>&1
+		echo "-- info";      iw dev wlan0 info 2>&1
+		echo "-- wireless";  cat /proc/net/wireless 2>&1
+		echo "-- netdev";    ip -s link show wlan0 2>&1
+		echo "-- rfkill";    rfkill list 2>&1
+		echo "-- nm";        nmcli -f DEVICE,STATE,CONNECTION device status 2>&1
+		echo "-- queues";    cat "$D/xmit-queues" 2>&1
+		echo "-- tx_stats";  head -6 "$D/tx_stats" 2>&1
+		echo "-- rx-queues"; cat "$D/rx-queues" 2>&1
+		echo "-- wfdma glo ($(reg 0xd4208))"
+		echo "-- tx ring idx (q: cpu dma), q0 dma sampled twice:"
+		for r in 0xd4308 0xd430c 0xd4318 0xd431c 0xd4328 0xd432c \
+			 0xd4338 0xd433c 0xd4348 0xd434c; do
+			echo "   $r = $(reg $r)"
+		done
+		a=$(reg 0xd430c); sleep 0.15; b=$(reg 0xd430c)
+		echo "   q0 dma $a -> $b in 150 ms"
+		echo "-- scan probe"
+		timeout 20 iw dev wlan0 scan > /tmp/wifi-diag-scan 2>&1
+		echo "   rc=$? bss=$(grep -c '^BSS' /tmp/wifi-diag-scan 2>/dev/null)"
+		grep -iE 'busy|failed|error' /tmp/wifi-diag-scan 2>/dev/null | head -3
+		echo "-- dmesg";     dmesg | tail -300 2>&1
+	} >> "$LOG" 2>&1
+}
+
+[ -f "$LOG" ] && [ "$(stat -c %s "$LOG")" -gt 2000000 ] && : > "$LOG"
+
+if [ "$FORCE" = 1 ]; then
+	dump "forced"
+	exit 0
+fi
+
+sleep 40
+connected && exit 0
+dump "unjoined at 40s"
+sleep 110
+connected && exit 0
+dump "unjoined at 150s"

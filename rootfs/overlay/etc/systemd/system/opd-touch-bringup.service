@@ -1,0 +1,20 @@
+[Unit]
+Description=OPD2407 TDDI touch bring-up (firmware prime)
+# Kernel workqueues run with the emptied initramfs root and cannot open
+# /lib/firmware or /var/lib, so the driver needs one userspace nudge after
+# the real root is mounted.  Later panel resets (60/120 Hz switch, DPMS)
+# reuse the image cached by this store.
+#
+# Brightness persistence is *not* handled here: systemd-backlight@backlight:
+# opd-ktz8866.service is the only restore path (save at shutdown, restore at
+# boot).  The driver only records the last level in
+# /var/lib/opd-backlight-brightness.
+After=systemd-modules-load.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'echo 1 > /sys/module/panel_novatek_nt36532/parameters/bringup'
+
+[Install]
+WantedBy=graphical.target

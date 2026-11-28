@@ -1,0 +1,12 @@
+[Unit]
+Description=Record the WiFi state of a boot that cannot join
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wifi-boot-diag
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

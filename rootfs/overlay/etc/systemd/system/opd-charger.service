@@ -1,0 +1,8 @@
+[Unit]
+Description=Load OPD MT6375 charger/OTG module after i2c-pio
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'i=0; while [ $i -lt 40 ]; do [ -e /sys/class/power_supply/mt6375-usb ] && exit 0; rmmod opd_mt6375 2>/dev/null; modprobe opd_mt6375; i=$((i+1)); sleep 2; done; exit 1'
+[Install]
+WantedBy=multi-user.target

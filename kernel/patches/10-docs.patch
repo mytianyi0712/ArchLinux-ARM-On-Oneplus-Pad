@@ -1,0 +1,1527 @@
+# OPD2407 Linux 7.3.4 patch series: 10-docs
+# Generated from the r206 kernel tree (2026-11-28).
+--- a/Documentation/devicetree/bindings/clock/mediatek,mt6897-clock.yaml
++++ b/Documentation/devicetree/bindings/clock/mediatek,mt6897-clock.yaml
+@@ -0,0 +1,133 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/clock/mediatek,mt6897-clock.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: MediaTek Functional Clock Controller for MT6897
++
++maintainers:
++  - buntOS contributors <buntos@localhost>
++
++description: |
++  The clock architecture in MediaTek SoCs is structured like below:
++  PLLs -->
++          dividers -->
++                      muxes
++                           -->
++                              clock gate
++
++  The device nodes provide clock gate control in different IP blocks. The
++  two UFS blocks also provide the reset lines of the UFS M-PHY, UniPro,
++  inline crypto engine and host controller.
++
++  The display, MDP and video codec blocks only answer while their power domain
++  is on, and they have no power-domains property. The VEN and MDP power domains
++  need gates of these blocks to come up, so the two would wait for each other.
++  For the other blocks, runtime PM would power the domain up and down at probe
++  and mminfra with it, which turns off the display the bootloader left running.
++  A consumer powers the domain up with its own power-domains property before it
++  enables a gate.
++
++  The identifiers of the clocks are in
++  include/dt-bindings/clock/mediatek,mt6897-clock.h and those of the resets
++  in include/dt-bindings/reset/mediatek,mt6897-resets.h.
++
++properties:
++  compatible:
++    items:
++      - enum:
++          - mediatek,mt6897-cam-vcore
++          - mediatek,mt6897-camsys
++          - mediatek,mt6897-pericfg-ao
++          - mediatek,mt6897-ufscfg-ao
++          - mediatek,mt6897-ufscfg-pdn
++      - const: syscon
++
++  reg:
++    maxItems: 1
++
++  '#clock-cells':
++    const: 1
++
++  '#reset-cells':
++    const: 1
++
++  mediatek,hardware-voter:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description:
++      Phandle to the hardware voter (HWV) register block. The HWV is a
++      SoC-internal MCU that collects clock votes from the application
++      processor and the remote processors. On MT6897 it opens and closes
++      some of the pericfg_ao, display and mminfra gates.
++
++required:
++  - compatible
++  - reg
++  - '#clock-cells'
++
++allOf:
++  - if:
++      properties:
++        compatible:
++          contains:
++            enum:
++              - mediatek,mt6897-dispsys0
++              - mediatek,mt6897-dispsys1
++              - mediatek,mt6897-mminfra
++              - mediatek,mt6897-ovlsys0
++              - mediatek,mt6897-ovlsys1
++              - mediatek,mt6897-pericfg-ao
++    then:
++      required:
++        - mediatek,hardware-voter
++      properties:
++        '#reset-cells': false
++    else:
++      if:
++        properties:
++          compatible:
++            contains:
++              enum:
++                - mediatek,mt6897-cam-vcore
++                - mediatek,mt6897-camsys
++      then:
++        properties:
++          '#reset-cells': false
++          mediatek,hardware-voter: false
++      else:
++        required:
++          - '#reset-cells'
++        properties:
++          mediatek,hardware-voter: false
++
++additionalProperties: false
++
++examples:
++  - |
++    clock-controller@11036000 {
++        compatible = "mediatek,mt6897-pericfg-ao", "syscon";
++        reg = <0x11036000 0x1000>;
++        mediatek,hardware-voter = <&hwv>;
++        #clock-cells = <1>;
++    };
++  - |
++    clock-controller@112bb000 {
++        compatible = "mediatek,mt6897-ufscfg-pdn", "syscon";
++        reg = <0x112bb000 0x1000>;
++        #clock-cells = <1>;
++        #reset-cells = <1>;
++    };
++  - |
++    clock-controller@14000000 {
++        compatible = "mediatek,mt6897-dispsys0", "syscon";
++        reg = <0x14000000 0x1000>;
++        mediatek,hardware-voter = <&hwv>;
++        #clock-cells = <1>;
++    };
++  - |
++    clock-controller@17000000 {
++        compatible = "mediatek,mt6897-vencsys", "syscon";
++        reg = <0x17000000 0x1000>;
++        #clock-cells = <1>;
++    };
+--- a/Documentation/devicetree/bindings/clock/mediatek,mt6897-sys-clock.yaml
++++ b/Documentation/devicetree/bindings/clock/mediatek,mt6897-sys-clock.yaml
+@@ -0,0 +1,87 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/clock/mediatek,mt6897-sys-clock.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: MediaTek System Clock Controller for MT6897
++
++maintainers:
++  - buntOS contributors <buntos@localhost>
++
++description: |
++  The clock architecture in MediaTek SoCs is structured like below:
++  PLLs -->
++          dividers -->
++                      muxes
++                           -->
++                              clock gate
++
++  The apmixedsys provides most of the PLLs, which are generated from the
++  SoC's 26MHz crystal oscillator. The topckgen and vlpckgen provide dividers
++  and muxes which provide the clock source to other IP blocks.
++
++  The identifiers of the clocks are in
++  include/dt-bindings/clock/mediatek,mt6897-clock.h.
++
++properties:
++  compatible:
++    items:
++      - enum:
++          - mediatek,mt6897-apmixedsys
++          - mediatek,mt6897-topckgen
++          - mediatek,mt6897-vlpckgen
++      - const: syscon
++
++  reg:
++    maxItems: 1
++
++  '#clock-cells':
++    const: 1
++
++  mediatek,hardware-voter:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description:
++      Phandle to the hardware voter (HWV) register block. The HWV is a
++      SoC-internal MCU that collects clock votes from the application
++      processor and the remote processors. On MT6897 it powers some PLLs up
++      and down and opens or closes the gates of some topckgen muxes. The
++      parent selection of those muxes and the rate of those PLLs are still
++      set through the clock controller registers.
++
++required:
++  - compatible
++  - reg
++  - '#clock-cells'
++
++allOf:
++  - if:
++      properties:
++        compatible:
++          contains:
++            enum:
++              - mediatek,mt6897-apmixedsys
++              - mediatek,mt6897-topckgen
++    then:
++      required:
++        - mediatek,hardware-voter
++    else:
++      properties:
++        mediatek,hardware-voter: false
++
++additionalProperties: false
++
++examples:
++  - |
++    clock-controller@1000c000 {
++        compatible = "mediatek,mt6897-apmixedsys", "syscon";
++        reg = <0x1000c000 0x1000>;
++        mediatek,hardware-voter = <&hwv>;
++        #clock-cells = <1>;
++    };
++  - |
++    clock-controller@1c013000 {
++        compatible = "mediatek,mt6897-vlpckgen", "syscon";
++        reg = <0x1c013000 0x1000>;
++        #clock-cells = <1>;
++    };
+--- a/Documentation/devicetree/bindings/i2c/i2c-mt65xx.yaml
++++ b/Documentation/devicetree/bindings/i2c/i2c-mt65xx.yaml
+@@ -53,6 +53,7 @@
+       - items:
+           - enum:
+               - mediatek,mt6878-i2c
++              - mediatek,mt6897-i2c
+               - mediatek,mt6991-i2c
+               - mediatek,mt8189-i2c
+               - mediatek,mt8196-i2c
+--- a/Documentation/devicetree/bindings/iio/adc/mediatek,mt6359-auxadc.yaml
++++ b/Documentation/devicetree/bindings/iio/adc/mediatek,mt6359-auxadc.yaml
+@@ -31,6 +31,9 @@
+               - mediatek,mt6365-auxadc
+           - const: mediatek,mt6359-auxadc
+ 
++  reg:
++    maxItems: 1
++
+   "#io-channel-cells":
+     const: 1
+ 
+@@ -39,3 +42,17 @@
+   - "#io-channel-cells"
+ 
+ additionalProperties: false
++
++if:
++  properties:
++    compatible:
++      contains:
++        enum:
++          - mediatek,mt6363-auxadc
++          - mediatek,mt6373-auxadc
++then:
++  required:
++    - reg
++else:
++  properties:
++    reg: false
+--- a/Documentation/devicetree/bindings/mfd/mediatek,mt6363.yaml
++++ b/Documentation/devicetree/bindings/mfd/mediatek,mt6363.yaml
+@@ -0,0 +1,160 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/mfd/mediatek,mt6363.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: MediaTek MT6363 series SPMI PMICs multi-function device
++
++maintainers:
++  - AngeloGioacchino Del Regno <angelogioacchino.delregno@collabora.com>
++
++description: |
++  Some MediaTek Power Management ICs (PMICs) found in board designs with
++  the Helio, Dimensity and/or Kompanio series of SoCs are interfaced to
++  the chip via the System Power Management Interface (SPMI) bus.
++
++  These PMICs are multi-function devices with various sub modules.
++  For example, those may include one, or more of the following:
++  - Auxiliary ADC Controller
++  - Clock Controller
++  - eFuses
++  - GPIO Controller
++  - Interrupt Controller
++  - Keys
++  - LEDs Controller
++  - Regulators
++  - RTC
++
++properties:
++  compatible:
++    enum:
++      - mediatek,mt6363
++      - mediatek,mt6368
++      - mediatek,mt6373
++
++  reg:
++    maxItems: 1
++
++  '#address-cells':
++    const: 1
++
++  '#size-cells':
++    const: 0
++
++  interrupts:
++    maxItems: 1
++
++  interrupt-controller: true
++
++  "#interrupt-cells":
++    const: 3
++
++  audio-codec:
++    type: object
++    $ref: /schemas/sound/mediatek,mt6368-sound.yaml#
++    unevaluatedProperties: false
++    description:
++      The audio codec of the MT6368.
++
++patternProperties:
++  "^adc@[0-9a-f]+$":
++    type: object
++    $ref: /schemas/iio/adc/mediatek,mt6359-auxadc.yaml#
++
++  "^regulators@[0-9a-f]+$":
++    type: object
++    oneOf:
++      - $ref: /schemas/regulator/mediatek,mt6363-regulator.yaml#
++      - $ref: /schemas/regulator/mediatek,mt6368-regulator.yaml#
++
++required:
++  - compatible
++  - reg
++  - '#address-cells'
++  - '#size-cells'
++
++allOf:
++  - if:
++      properties:
++        compatible:
++          not:
++            contains:
++              const: mediatek,mt6363
++    then:
++      properties:
++        keys: false
++
++additionalProperties: false
++
++examples:
++  - |
++    #include <dt-bindings/interrupt-controller/irq.h>
++    #include <dt-bindings/spmi/spmi.h>
++
++    spmi {
++      #address-cells = <2>;
++      #size-cells = <0>;
++
++      pmic@4 {
++        compatible = "mediatek,mt6363";
++        reg = <0x4 SPMI_USID>;
++        interrupts = <4 64 IRQ_TYPE_LEVEL_HIGH>;
++        interrupt-controller;
++        #address-cells = <1>;
++        #interrupt-cells = <3>;
++        #size-cells = <0>;
++
++        regulators@30 {
++          compatible = "mediatek,mt6363-regulator";
++          reg = <0x30>;
++
++          vio18 {
++            regulator-name = "pp1800-vio18-s3";
++            regulator-min-microvolt = <1800000>;
++            regulator-max-microvolt = <1800000>;
++            regulator-allowed-modes = <0 2>;
++            regulator-allow-set-load;
++            regulator-over-current-protection;
++          };
++        };
++
++        adc@1000 {
++          compatible = "mediatek,mt6363-auxadc";
++          reg = <0x1000>;
++          #io-channel-cells = <1>;
++        };
++      };
++    };
++
++  - |
++    #include <dt-bindings/interrupt-controller/irq.h>
++    #include <dt-bindings/spmi/spmi.h>
++
++    spmi {
++      #address-cells = <2>;
++      #size-cells = <0>;
++
++      pmic@5 {
++        compatible = "mediatek,mt6368";
++        reg = <0x5 SPMI_USID>;
++        interrupts = <5 48 IRQ_TYPE_LEVEL_HIGH>;
++        interrupt-controller;
++        #address-cells = <1>;
++        #interrupt-cells = <3>;
++        #size-cells = <0>;
++
++        regulators@30 {
++          compatible = "mediatek,mt6368-regulator";
++          reg = <0x30>;
++
++          vusb {
++            regulator-name = "vusb33";
++            regulator-min-microvolt = <3300000>;
++            regulator-max-microvolt = <3300000>;
++            regulator-allowed-modes = <0 2>;
++            regulator-over-current-protection;
++          };
++        };
++      };
++    };
+--- a/Documentation/devicetree/bindings/mfd/mediatek,mt6685.yaml
++++ b/Documentation/devicetree/bindings/mfd/mediatek,mt6685.yaml
+@@ -0,0 +1,42 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/mfd/mediatek,mt6685.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: MediaTek MT6685 SPMI PMIC
++
++maintainers:
++  - Matthias Brugger <matthias.bgg@gmail.com>
++  - AngeloGioacchino Del Regno <angelogioacchino.delregno@collabora.com>
++
++description:
++  The clock buffer of the SoC together with an RTC and some auxiliary functions.
++  Other devices read the state of the clock buffer from it.
++
++properties:
++  compatible:
++    const: mediatek,mt6685
++
++  reg:
++    maxItems: 1
++
++required:
++  - compatible
++  - reg
++
++additionalProperties: false
++
++examples:
++  - |
++    #include <dt-bindings/spmi/spmi.h>
++
++    spmi {
++        #address-cells = <2>;
++        #size-cells = <0>;
++
++        pmic@9 {
++            compatible = "mediatek,mt6685";
++            reg = <0x9 SPMI_USID>;
++        };
++    };
+--- a/Documentation/devicetree/bindings/mfd/mediatek,mt8195-scpsys.yaml
++++ b/Documentation/devicetree/bindings/mfd/mediatek,mt8195-scpsys.yaml
+@@ -21,6 +21,7 @@
+       - enum:
+           - mediatek,mt6795-scpsys
+           - mediatek,mt6893-scpsys
++          - mediatek,mt6897-scpsys
+           - mediatek,mt8167-scpsys
+           - mediatek,mt8173-scpsys
+           - mediatek,mt8183-scpsys
+--- a/Documentation/devicetree/bindings/net/wireless/mediatek,mt76.yaml
++++ b/Documentation/devicetree/bindings/net/wireless/mediatek,mt76.yaml
+@@ -18,11 +18,17 @@
+   node of the PCI controller to which the wireless chip is connected.
+   Alternatively, it can specify the wireless part of the MT7628/MT7688
+   or MT7622/MT7986 SoC.
++  The wireless part of the connectivity subsystem of the MT6897 SoC is an
++  MT7921 on the SoC bus, whose firmware the bootloader loads. The bootloader
++  finds that node by its path, /soc/wifi or /wifi with any unit address,
++  whatever its status, reads what it has to carve out from the emi properties
++  and writes memory-region.
+ 
+ properties:
+   compatible:
+     enum:
+       - mediatek,mt76
++      - mediatek,mt6897-wifi
+       - mediatek,mt7628-wmac
+       - mediatek,mt7622-wmac
+       - mediatek,mt7981-wmac
+@@ -48,6 +54,47 @@
+   memory-region:
+     maxItems: 1
+ 
++  firmware-name:
++    maxItems: 1
++    description:
++      The calibration data of this device, which the MT6897 keeps in a device
++      specific file. It has the MAC address in it, so no image can carry it.
++
++  emi-size:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description:
++      The size of the region all DMA has to stay in, for the bootloader
++
++  emi-alignment:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description: The alignment of that region, for the bootloader
++
++  emi-max-addr:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description: The end of the memory that region may be in, for the bootloader
++
++  mediatek,connsys:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description: The connectivity subsystem that powers this device
++
++  mediatek,fem-parts:
++    $ref: /schemas/types.yaml#/definitions/uint32-array
++    description:
++      The RF front end chips, by the vendor and part IDs of the firmware. No
++      property means none.
++    items:
++      - description: vendor of the 2.4 GHz chip
++      - description: part of the 2.4 GHz chip
++      - description: vendor of the 5 GHz chip
++      - description: part of the 5 GHz chip
++
++  mediatek,fem-pins:
++    $ref: /schemas/types.yaml#/definitions/uint8-array
++    description:
++      The control lines of the RF front end chips, each as the antenna selection
++      line, the function on it and its polarity. Their pads are in pinctrl-0.
++    maxItems: 96
++
+   resets:
+     maxItems: 1
+     description:
+@@ -291,6 +338,33 @@
+       properties:
+         compatible:
+           contains:
++            const: mediatek,mt6897-wifi
++    then:
++      properties:
++        reg:
++          items:
++            - description: The window of the connectivity subsystem on the bus
++            - description: The always-on infrastructure registers of the SoC
++      required:
++        - interrupts
++        - firmware-name
++        - emi-size
++        - emi-alignment
++        - emi-max-addr
++        - mediatek,connsys
++    else:
++      properties:
++        firmware-name: false
++        emi-size: false
++        emi-alignment: false
++        emi-max-addr: false
++        mediatek,connsys: false
++        mediatek,fem-parts: false
++        mediatek,fem-pins: false
++  - if:
++      properties:
++        compatible:
++          contains:
+             enum:
+               - mediatek,mt7981-wmac
+               - mediatek,mt7986-wmac
+@@ -307,6 +381,26 @@
+ 
+ examples:
+   - |
++    #include <dt-bindings/interrupt-controller/arm-gic.h>
++    #include <dt-bindings/interrupt-controller/irq.h>
++
++    soc {
++      #address-cells = <2>;
++      #size-cells = <2>;
++
++      wifi@18000000 {
++        compatible = "mediatek,mt6897-wifi";
++        reg = <0 0x18000000 0 0x700000>, <0 0x10001000 0 0x1000>;
++        interrupts = <GIC_SPI 889 IRQ_TYPE_LEVEL_HIGH 0>;
++        mediatek,connsys = <&consys>;
++        firmware-name = "lenovo/tb375fc/wifi-nvram.bin";
++        emi-size = <0x1400000>;
++        emi-alignment = <0x1000000>;
++        emi-max-addr = <0xc0000000>;
++      };
++    };
++
++  - |
+     pcie0 {
+       #address-cells = <3>;
+       #size-cells = <2>;
+--- a/Documentation/devicetree/bindings/pinctrl/mediatek,mt6897-pinctrl.yaml
++++ b/Documentation/devicetree/bindings/pinctrl/mediatek,mt6897-pinctrl.yaml
+@@ -0,0 +1,188 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/pinctrl/mediatek,mt6897-pinctrl.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: MediaTek MT6897 Pin Controller
++
++maintainers:
++  - buntOS contributors <buntos@localhost>
++
++description:
++  The MediaTek MT6897 (Dimensity 8300) pin controller is used to control SoC
++  pins. It also holds the five external interrupt (EINT) controller blocks.
++
++properties:
++  compatible:
++    const: mediatek,mt6897-pinctrl
++
++  reg:
++    items:
++      - description: pin controller base
++      - description: rt group IO
++      - description: rm group IO
++      - description: bl group IO
++      - description: bm group IO
++      - description: br group IO
++      - description: lb group IO
++      - description: lt group IO
++      - description: tm group IO
++      - description: tl group IO
++      - description: EINT controller E block
++      - description: EINT controller S block
++      - description: EINT controller W block
++      - description: EINT controller N block
++      - description: EINT controller C block
++
++  reg-names:
++    items:
++      - const: base
++      - const: rt
++      - const: rm
++      - const: bl
++      - const: bm
++      - const: br
++      - const: lb
++      - const: lt
++      - const: tm
++      - const: tl
++      - const: eint-e
++      - const: eint-s
++      - const: eint-w
++      - const: eint-n
++      - const: eint-c
++
++  gpio-controller: true
++
++  '#gpio-cells':
++    description:
++      Number of cells in GPIO specifier. Since the generic GPIO binding is used,
++      the amount of cells must be specified as 2. See the below mentioned gpio
++      binding representation for description of particular cells.
++    const: 2
++
++  gpio-ranges:
++    maxItems: 1
++
++  gpio-line-names:
++    maxItems: 250
++
++  interrupts:
++    description: The interrupt outputs to sysirq
++    maxItems: 1
++
++  interrupt-controller: true
++
++  '#interrupt-cells':
++    const: 2
++
++# PIN CONFIGURATION NODES
++patternProperties:
++  '-pins$':
++    type: object
++    additionalProperties: false
++
++    patternProperties:
++      '^pins':
++        type: object
++        allOf:
++          - $ref: /schemas/pinctrl/pincfg-node.yaml
++          - $ref: /schemas/pinctrl/pinmux-node.yaml
++        description:
++          A pinctrl node should contain at least one subnodes representing the
++          pinctrl groups available on the machine. Each subnode will list the
++          pins it needs, and how they should be configured, with regard to muxer
++          configuration, pullups, drive strength, input enable/disable and input
++          schmitt.
++
++        properties:
++          pinmux:
++            description:
++              Integer array, represents gpio pin number and mux setting.
++              Supported pin number and mux are defined as macros in
++              arch/arm64/boot/dts/mediatek/mt6897-pinfunc.h for this SoC.
++
++          drive-strength:
++            enum: [2, 4, 6, 8, 10, 12, 14, 16]
++
++          drive-strength-microamp:
++            enum: [125, 250, 500, 1000]
++
++          bias-pull-down: true
++
++          bias-pull-up: true
++
++          bias-disable: true
++
++          output-high: true
++
++          output-low: true
++
++          input-enable: true
++
++          input-disable: true
++
++          input-schmitt-enable: true
++
++          input-schmitt-disable: true
++
++        required:
++          - pinmux
++
++        additionalProperties: false
++
++required:
++  - compatible
++  - reg
++  - interrupts
++  - interrupt-controller
++  - '#interrupt-cells'
++  - gpio-controller
++  - '#gpio-cells'
++  - gpio-ranges
++
++additionalProperties: false
++
++examples:
++  - |
++    #include <dt-bindings/interrupt-controller/arm-gic.h>
++    #include <dt-bindings/pinctrl/mt65xx.h>
++    #define PINMUX_GPIO207__FUNC_UTXD0 (MTK_PIN_NO(207) | 1)
++    #define PINMUX_GPIO208__FUNC_URXD0 (MTK_PIN_NO(208) | 1)
++
++    pio: pinctrl@10005000 {
++        compatible = "mediatek,mt6897-pinctrl";
++        reg = <0x10005000 0x1000>,
++              <0x11b20000 0x1000>,
++              <0x11c00000 0x1000>,
++              <0x11d30000 0x1000>,
++              <0x11d40000 0x1000>,
++              <0x11d50000 0x1000>,
++              <0x11ea0000 0x1000>,
++              <0x11eb0000 0x1000>,
++              <0x11f20000 0x1000>,
++              <0x11f30000 0x1000>,
++              <0x11ce0000 0x1000>,
++              <0x11de0000 0x1000>,
++              <0x11e90000 0x1000>,
++              <0x11fe0000 0x1000>,
++              <0x1c01e000 0x1000>;
++        reg-names = "base", "rt", "rm", "bl", "bm", "br",
++                    "lb", "lt", "tm", "tl", "eint-e", "eint-s",
++                    "eint-w", "eint-n", "eint-c";
++        gpio-controller;
++        #gpio-cells = <2>;
++        gpio-ranges = <&pio 0 0 232>;
++        interrupt-controller;
++        interrupts = <GIC_SPI 309 IRQ_TYPE_LEVEL_HIGH 0>;
++        #interrupt-cells = <2>;
++
++        uart0-pins {
++            pins {
++                pinmux = <PINMUX_GPIO207__FUNC_UTXD0>,
++                         <PINMUX_GPIO208__FUNC_URXD0>;
++                bias-pull-up;
++            };
++        };
++    };
+--- a/Documentation/devicetree/bindings/power/mediatek,power-controller.yaml
++++ b/Documentation/devicetree/bindings/power/mediatek,power-controller.yaml
+@@ -27,6 +27,7 @@
+       - mediatek,mt6795-power-controller
+       - mediatek,mt6858-power-controller
+       - mediatek,mt6893-power-controller
++      - mediatek,mt6897-power-controller
+       - mediatek,mt8167-power-controller
+       - mediatek,mt8173-power-controller
+       - mediatek,mt8183-power-controller
+@@ -59,6 +60,14 @@
+     minItems: 1
+     maxItems: 6
+ 
++  mediatek,hardware-voter:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description:
++      Phandle to the hardware voter, the register interface through which some
++      of the domains of this controller are switched. One of them is the parent
++      of domains that are controlled directly, so they cannot be in a controller
++      of their own.
++
+ patternProperties:
+   "^power-domain@[0-9a-f]+$":
+     $ref: "#/$defs/power-domain-node"
+@@ -106,6 +115,7 @@
+               "include/dt-bindings/power/mt6795-power.h" - for MT8167 type power domain.
+               "include/dt-bindings/power/mediatek,mt6858-power.h" - for MT6858 type power domain.
+               "include/dt-bindings/power/mediatek,mt6893-power.h" - for MT6893 type power domain.
++              "include/dt-bindings/power/mediatek,mt6897-power.h" - for MT6897 type power domain.
+               "include/dt-bindings/power/mt8167-power.h" - for MT8167 type power domain.
+               "include/dt-bindings/power/mt8173-power.h" - for MT8173 type power domain.
+               "include/dt-bindings/power/mt8183-power.h" - for MT8183 type power domain.
+@@ -180,6 +190,7 @@
+         compatible:
+           contains:
+             enum:
++              - mediatek,mt6897-power-controller
+               - mediatek,mt8183-power-controller
+               - mediatek,mt8196-power-controller
+     then:
+@@ -190,6 +201,19 @@
+ 
+   - if:
+       properties:
++        compatible:
++          contains:
++            const: mediatek,mt6897-power-controller
++    then:
++      required:
++        - access-controllers
++        - mediatek,hardware-voter
++    else:
++      properties:
++        mediatek,hardware-voter: false
++
++  - if:
++      properties:
+         compatible:
+           contains:
+             enum:
+--- a/Documentation/devicetree/bindings/regulator/mediatek,mt6368-regulator.yaml
++++ b/Documentation/devicetree/bindings/regulator/mediatek,mt6368-regulator.yaml
+@@ -0,0 +1,88 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/regulator/mediatek,mt6368-regulator.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: MediaTek MT6368 PMIC Regulators
++
++maintainers:
++  - buntOS contributors <buntos@localhost>
++
++description:
++  The MT6368 SPMI PMIC provides six BUCK regulators, a BUCK for an RF power
++  amplifier (vpa) and LDO (Low DropOut) regulators, and can optionally
++  provide overcurrent warnings with one ocp interrupt for each of them.
++  VMCH can also be switched on and off by an external interrupt, such as
++  the card detect line of an SD card slot, through vmch-eint-high or
++  vmch-eint-low, named after the active level of that interrupt.
++
++properties:
++  compatible:
++    const: mediatek,mt6368-regulator
++
++  reg:
++    maxItems: 1
++
++patternProperties:
++  "^v(buck[1-6]|pa)$":
++    description: Buck regulators
++    type: object
++    $ref: regulator.yaml#
++    unevaluatedProperties: false
++    properties:
++      regulator-allowed-modes:
++        description: |
++          Allowed Buck regulator operating modes allowed. Valid values below.
++            0 - Normal mode with automatic power saving, reducing the switching
++                frequency when light load conditions are detected
++            1 - Forced Continuous Conduction mode (FCCM) for improved voltage
++                regulation accuracy with constant switching frequency but lower
++                regulator efficiency
++            2 - Forced Low Power mode for improved regulator efficiency, used
++                when no heavy load is expected, does not limit the maximum out
++                current but unless only a light load is applied, there will be
++                regulation accuracy and efficiency losses.
++        maxItems: 3
++        items:
++          enum: [ 0, 1, 2 ]
++
++  "^v(ant|aud|aux)18$":
++    $ref: "#/$defs/ldo-common"
++
++  "^v(cn33-[12]|efuse|fp|ibr|io28|tp|usb)$":
++    $ref: "#/$defs/ldo-common"
++
++  "^vmc(h)?$":
++    $ref: "#/$defs/ldo-common"
++
++  "^vmch-eint-(high|low)$":
++    $ref: "#/$defs/ldo-common"
++
++  "^vrf1[38]-aif$":
++    $ref: "#/$defs/ldo-common"
++
++$defs:
++  ldo-common:
++    type: object
++    $ref: regulator.yaml#
++    unevaluatedProperties: false
++    properties:
++      regulator-allowed-modes:
++        description: |
++          Allowed LDO regulator operating modes allowed. Valid values below.
++            0 - Normal mode with automatic power saving, reducing the switching
++                frequency when light load conditions are detected
++            2 - Forced Low Power mode for improved regulator efficiency, used
++                when no heavy load is expected, does not limit the maximum out
++                current but unless only a light load is applied, there will be
++                regulation accuracy and efficiency losses.
++        maxItems: 2
++        items:
++          enum: [ 0, 2 ]
++
++required:
++  - compatible
++  - reg
++
++additionalProperties: false
+--- a/Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6897-consys-carveouts.yaml
++++ b/Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6897-consys-carveouts.yaml
+@@ -0,0 +1,72 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/soc/mediatek/mediatek,mt6897-consys-carveouts.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: MediaTek MT6897 connectivity memory for the bootloader
++
++maintainers:
++  - Matthias Brugger <matthias.bgg@gmail.com>
++  - AngeloGioacchino Del Regno <angelogioacchino.delregno@collabora.com>
++
++description:
++  The bootloader of the MT6897 carves out memory for the GNSS and the SCP side of
++  the connectivity subsystem as well, and loads no radio firmware at all unless
++  it finds these two nodes with their sizes, by their paths. Nothing binds to
++  them. Leaving them out keeps the bootloader from doing any of this.
++
++select:
++  properties:
++    $nodename:
++      enum:
++        - connscp
++        - gps
++  required:
++    - $nodename
++
++properties:
++  $nodename:
++    enum:
++      - connscp
++      - gps
++
++  emi-size:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description: The size of the GNSS region
++
++  emi-alignment:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description: The alignment of the GNSS region
++
++  emi-max-addr:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description: The end of the memory the GNSS region may be in
++
++  scp-shm-size:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description: The size of the memory shared with the SCP
++
++  scp-remap-offset:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description: The offset of that memory, in the bootloader's log only
++
++  scp-remap-size:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description: The size of the remapped part, in the bootloader's log only
++
++additionalProperties: false
++
++examples:
++  - |
++    connscp {
++        scp-shm-size = <0x20000>;
++        scp-remap-offset = <0x2100000>;
++        scp-remap-size = <0x20000>;
++    };
++  - |
++    gps {
++        emi-size = <0x100000>;
++        emi-alignment = <0x100000>;
++        emi-max-addr = <0xc0000000>;
++    };
+--- a/Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6897-consys.yaml
++++ b/Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6897-consys.yaml
+@@ -0,0 +1,171 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/soc/mediatek/mediatek,mt6897-consys.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: MediaTek MT6897 connectivity subsystem
++
++maintainers:
++  - Matthias Brugger <matthias.bgg@gmail.com>
++  - AngeloGioacchino Del Regno <angelogioacchino.delregno@collabora.com>
++
++description: |
++  The common part of the Wi-Fi, Bluetooth and GNSS radios of the SoC, which
++  powers them and an RF chip on an internal SPI bus. The secure firmware does
++  most of the power-on sequence.
++
++  The bootloader loads the radio firmware into memory it carves out, opens
++  that memory to the connsys bus master and tells the secure firmware about it.
++  It finds this node by its path, /soc/consys or /consys with any unit address,
++  whatever its status, reads what it has to carve out from the emi and ro
++  properties and refuses to load anything if one is missing. It writes emi-addr
++  back only in the boot modes where it does load the firmware.
++
++properties:
++  compatible:
++    const: mediatek,mt6897-consys
++
++  reg:
++    items:
++      - description: always-on configuration registers of the common part
++      - description: pad configuration of the A-die interface pins
++
++  reg-names:
++    items:
++      - const: cfg-on
++      - const: iocfg-rt
++
++  power-domains:
++    maxItems: 1
++
++  vcn13-supply:
++    description: 1.35 V for the A-die
++
++  vrfio18-supply:
++    description: 1.7 V for the A-die I/O
++
++  vcn33-1-supply:
++    description: 3.3 V for the RF front end
++
++  vcn33-2-supply:
++    description: 3.3 V for the RF front end
++
++  vant18-supply:
++    description: 1.8 V for the antenna switches
++
++  mediatek,dcxo:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description:
++      The SPMI PMIC with the clock buffer of the A-die, which tells its
++      frequency.
++
++  pinctrl-names:
++    items:
++      - const: default
++      - const: active
++
++  pinctrl-0:
++    maxItems: 1
++    description: The pads of the A-die interface while powered off
++
++  pinctrl-1:
++    maxItems: 1
++    description: The pads of the A-die interface while powered
++
++  emi-addr:
++    $ref: /schemas/types.yaml#/definitions/uint64
++    description:
++      Where the firmware is, written by the bootloader. Zero until then.
++
++  emi-size:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description: The size of the firmware region, for the bootloader
++
++  ro-emi-size:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description: The part of it for the read-only sections, for the bootloader
++
++  rw-emi-size:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description: The part of it for the writable sections, for the bootloader
++
++  ro-bt-emi-size:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description: The read-only part for Bluetooth, for the bootloader
++
++  ro-gps-emi-size:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description: The read-only part for GNSS, for the bootloader
++
++  ro-wifi-emi-size:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description: The read-only part for Wi-Fi, for the bootloader
++
++  emi-alignment:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description: The alignment of the firmware region, for the bootloader
++
++  emi-max-addr:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description: The end of the memory the region may be in, for the bootloader
++
++required:
++  - compatible
++  - reg
++  - reg-names
++  - power-domains
++  - vcn13-supply
++  - vrfio18-supply
++  - vcn33-1-supply
++  - vcn33-2-supply
++  - vant18-supply
++  - mediatek,dcxo
++  - pinctrl-names
++  - pinctrl-0
++  - pinctrl-1
++  - emi-addr
++  - emi-size
++  - ro-emi-size
++  - rw-emi-size
++  - ro-bt-emi-size
++  - ro-gps-emi-size
++  - ro-wifi-emi-size
++  - emi-alignment
++  - emi-max-addr
++
++additionalProperties: false
++
++examples:
++  - |
++    #include <dt-bindings/power/mediatek,mt6897-power.h>
++
++    soc {
++        #address-cells = <2>;
++        #size-cells = <2>;
++
++        consys@18001000 {
++            compatible = "mediatek,mt6897-consys";
++            reg = <0 0x18001000 0 0x1000>, <0 0x11b20000 0 0x1000>;
++            reg-names = "cfg-on", "iocfg-rt";
++            power-domains = <&scpsys MT6897_POWER_DOMAIN_CONN>;
++            vcn13-supply = <&mt6363_vcn13>;
++            vrfio18-supply = <&mt6363_vrfio18>;
++            vcn33-1-supply = <&mt6368_vcn33_1>;
++            vcn33-2-supply = <&mt6368_vcn33_2>;
++            vant18-supply = <&mt6368_vant18>;
++            mediatek,dcxo = <&mt6685>;
++            pinctrl-names = "default", "active";
++            pinctrl-0 = <&conn_pins_off>;
++            pinctrl-1 = <&conn_pins_on>;
++            emi-addr = /bits/ 64 <0>;
++            emi-size = <0xc00000>;
++            ro-emi-size = <0x680000>;
++            rw-emi-size = <0x480000>;
++            ro-bt-emi-size = <0x2e0000>;
++            ro-gps-emi-size = <0xa0000>;
++            ro-wifi-emi-size = <0x300000>;
++            emi-alignment = <0x100000>;
++            emi-max-addr = <0x90000000>;
++        };
++    };
+--- a/Documentation/devicetree/bindings/sound/awinic,aw88395.yaml
++++ b/Documentation/devicetree/bindings/sound/awinic,aw88395.yaml
+@@ -32,6 +32,12 @@
+ 
+   reset-gpios:
+     maxItems: 1
++    description:
++      Optional hardware reset line (nRST).  The amplifier is held in reset
++      while the line is asserted and starts when it is released; the vendor
++      driver pulses it low for 1 ms and waits 2 ms after releasing it before
++      the first register access.  It is optional because some boards tie the
++      line to a pull-up.
+ 
+   dvdd-supply: true
+ 
+@@ -67,7 +73,6 @@
+             enum:
+               - awinic,aw88081
+               - awinic,aw88083
+-              - awinic,aw88261
+     then:
+       properties:
+         reset-gpios: false
+--- a/Documentation/devicetree/bindings/sound/mediatek,mt6368-sound.yaml
++++ b/Documentation/devicetree/bindings/sound/mediatek,mt6368-sound.yaml
+@@ -0,0 +1,77 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/sound/mediatek,mt6368-sound.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: MediaTek MT6368 Codec
++
++maintainers:
++  - Liam Girdwood <lgirdwood@gmail.com>
++  - Mark Brown <broonie@kernel.org>
++
++description:
++  The audio codec of the MT6368 PMIC, reached over SPMI. It must be a child
++  node of the PMIC.
++
++allOf:
++  - $ref: dai-common.yaml#
++
++properties:
++  compatible:
++    const: mediatek,mt6368-sound
++
++  '#sound-dai-cells':
++    const: 0
++
++  mediatek,dcxo:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description:
++      The PMIC with the clock buffer for the codec's 26 MHz, an MT6685.
++
++  vaud18-supply:
++    description: The 1.8 V supply of the analog part.
++
++  mediatek,mic-type-0:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description: The type of microphone on AIN0.
++    enum:
++      - 0 # IDLE - mic in turn-off status
++      - 1 # ACC - analog mic with alternating coupling
++      - 2 # DMIC - digital mic
++      - 3 # DCC - analog mic with direct coupling
++      - 4 # DCC_ECM_DIFF - analog electret condenser mic, differential
++      - 5 # DCC_ECM_SINGLE - analog electret condenser mic, single ended
++    default: 3
++
++  mediatek,mic-type-1:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description: The type of microphone on AIN1.
++    enum: [0, 1, 2, 3, 4, 5]
++    default: 3
++
++  mediatek,mic-type-2:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description: The type of microphone on AIN2 and AIN3.
++    enum: [0, 1, 2, 3, 4, 5]
++    default: 3
++
++required:
++  - compatible
++  - '#sound-dai-cells'
++  - mediatek,dcxo
++  - vaud18-supply
++
++unevaluatedProperties: false
++
++examples:
++  - |
++    audio-codec {
++        compatible = "mediatek,mt6368-sound";
++        #sound-dai-cells = <0>;
++        mediatek,dcxo = <&mt6685>;
++        vaud18-supply = <&mt6368_vaud18>;
++        mediatek,mic-type-0 = <3>;
++    };
++
++...
+--- a/Documentation/devicetree/bindings/sound/mediatek,mt6897-afe.yaml
++++ b/Documentation/devicetree/bindings/sound/mediatek,mt6897-afe.yaml
+@@ -0,0 +1,112 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/sound/mediatek,mt6897-afe.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: MediaTek Audio Front End PCM controller for MT6897
++
++maintainers:
++  - Liam Girdwood <lgirdwood@gmail.com>
++  - Mark Brown <broonie@kernel.org>
++
++properties:
++  compatible:
++    const: mediatek,mt6897-afe
++
++  reg:
++    maxItems: 1
++
++  interrupts:
++    maxItems: 1
++
++  power-domains:
++    maxItems: 1
++
++  clocks:
++    items:
++      - description: mux for the audio internal bus
++      - description: mux for audio h
++      - description: mux that takes APLL1
++      - description: mux that takes APLL2
++      - description: mux for audio engine 1
++      - description: mux for audio engine 2
++      - description: audio PLL 1
++      - description: audio PLL 2
++      - description: audio PLL 1 divided by 2
++      - description: audio PLL 2 divided by 2
++      - description: audio PLL 1 divided by 4
++      - description: audio PLL 2 divided by 4
++      - description: 26 MHz clock
++
++  clock-names:
++    items:
++      - const: top_aud_intbus
++      - const: top_aud_h
++      - const: top_aud_1
++      - const: top_aud_2
++      - const: top_aud_eng1
++      - const: top_aud_eng2
++      - const: apll1
++      - const: apll2
++      - const: apll1_d2
++      - const: apll2_d2
++      - const: apll1_d4
++      - const: apll2_d4
++      - const: clk26m
++
++  mediatek,topckgen:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description:
++      The clock controller with the test of the link to the PMIC codec.
++
++  pinctrl-0: true
++
++  pinctrl-names: true
++
++required:
++  - compatible
++  - reg
++  - interrupts
++  - power-domains
++  - clocks
++  - clock-names
++  - mediatek,topckgen
++
++additionalProperties: false
++
++examples:
++  - |
++    #include <dt-bindings/clock/mediatek,mt6897-clock.h>
++    #include <dt-bindings/interrupt-controller/arm-gic.h>
++    #include <dt-bindings/interrupt-controller/irq.h>
++    #include <dt-bindings/power/mediatek,mt6897-power.h>
++
++    audio-controller@11050000 {
++        compatible = "mediatek,mt6897-afe";
++        reg = <0x11050000 0x9000>;
++        interrupts = <GIC_SPI 257 IRQ_TYPE_LEVEL_HIGH 0>;
++        power-domains = <&scpsys MT6897_POWER_DOMAIN_AUDIO>;
++        clocks = <&topckgen CLK_TOP_AUD_INTBUS>,
++                 <&topckgen CLK_TOP_AUDIO_H>,
++                 <&topckgen CLK_TOP_AUD_1>,
++                 <&topckgen CLK_TOP_AUD_2>,
++                 <&topckgen CLK_TOP_AUD_ENGEN1>,
++                 <&topckgen CLK_TOP_AUD_ENGEN2>,
++                 <&apmixedsys CLK_APMIXED_APLL1>,
++                 <&apmixedsys CLK_APMIXED_APLL2>,
++                 <&topckgen CLK_TOP_APLL1_D2>,
++                 <&topckgen CLK_TOP_APLL2_D2>,
++                 <&topckgen CLK_TOP_APLL1_D4>,
++                 <&topckgen CLK_TOP_APLL2_D4>,
++                 <&clk26m>;
++        clock-names = "top_aud_intbus", "top_aud_h",
++                      "top_aud_1", "top_aud_2",
++                      "top_aud_eng1", "top_aud_eng2",
++                      "apll1", "apll2",
++                      "apll1_d2", "apll2_d2",
++                      "apll1_d4", "apll2_d4",
++                      "clk26m";
++        mediatek,topckgen = <&topckgen>;
++    };
++...
+--- a/Documentation/devicetree/bindings/sound/mediatek,mt6897-mt6368.yaml
++++ b/Documentation/devicetree/bindings/sound/mediatek,mt6897-mt6368.yaml
+@@ -0,0 +1,99 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/sound/mediatek,mt6897-mt6368.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: MediaTek MT6897 ASoC sound card with the MT6368 PMIC codec
++
++maintainers:
++  - Liam Girdwood <lgirdwood@gmail.com>
++  - Mark Brown <broonie@kernel.org>
++
++allOf:
++  - $ref: sound-card-common.yaml#
++
++properties:
++  compatible:
++    const: mediatek,mt6897-mt6368-sound
++
++  mediatek,platform:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description: The phandle of the MT6897 AFE platform.
++
++patternProperties:
++  "^dai-link-[0-9]+$":
++    type: object
++    description:
++      Container for dai-link level properties and the CODEC sub-nodes.
++
++    properties:
++      link-name:
++        description: The name of a back end link of the machine driver.
++        items:
++          enum:
++            - ADDA_BE
++            - I2SOUT4_BE
++            - I2SIN4_BE
++
++      dai-format:
++        description: The format of the link.
++        enum:
++          - i2s
++          - left_j
++          - right_j
++          - dsp_a
++          - dsp_b
++
++      mediatek,clk-provider:
++        $ref: /schemas/types.yaml#/definitions/string
++        description: Which end provides the clocks of the link.
++        enum:
++          - cpu
++          - codec
++
++      codec:
++        description: The CODECs of the link.
++        type: object
++
++        properties:
++          sound-dai:
++            minItems: 1
++            maxItems: 8
++            description: The phandles of the CODECs.
++
++        required:
++          - sound-dai
++
++        additionalProperties: false
++
++    required:
++      - link-name
++
++    unevaluatedProperties: false
++
++required:
++  - compatible
++  - mediatek,platform
++
++unevaluatedProperties: false
++
++examples:
++  - |
++    sound {
++        compatible = "mediatek,mt6897-mt6368-sound";
++        model = "TB375FC";
++        mediatek,platform = <&afe>;
++        audio-routing = "Speakers", "Amp0 DAC Output";
++
++        dai-link-0 {
++            link-name = "I2SOUT4_BE";
++            dai-format = "dsp_b";
++            mediatek,clk-provider = "cpu";
++
++            codec {
++                sound-dai = <&amp0>, <&amp1>;
++            };
++        };
++    };
++...

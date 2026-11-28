@@ -1,0 +1,39 @@
+# build outputs and local-only artifacts
+output/**
+!output/README.md
+!output/SHA256SUMS
+
+# kernel / firmware build trees
+*.o
+*.ko
+*.mod
+*.mod.c
+*.cmd
+*.order
+*.symvers
+*.a
+*.so
+*.dtb
+*.dtbo
+Image
+Image.gz
+vmlinux
+System.map
+.config
+.config.old
+*.log
+
+# Python
+__pycache__/
+*.pyc
+
+# editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# secrets and device-local data
+*.key
+*.pem
+id_ed25519*

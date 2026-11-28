@@ -1,0 +1,8 @@
+[Unit]
+Description=OPD USB-C data role watcher
+After=opd-charger.service
+[Service]
+ExecStart=/bin/sh /root/opd-dock-role.sh
+Restart=always
+[Install]
+WantedBy=multi-user.target

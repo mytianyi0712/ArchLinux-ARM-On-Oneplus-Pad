@@ -1,0 +1,9 @@
+[Unit]
+Description=Grant video group access to the DRM framebuffer
+After=systemd-udevd.service
+Before=display-manager.service
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'i=0; while [ $i -lt 20 ] && [ ! -e /dev/dri/card0 ]; do sleep 0.5; i=$((i+1)); done; chgrp video /dev/dri/card0 /dev/fb0 2>/dev/null; chmod 660 /dev/dri/card0 /dev/fb0 2>/dev/null'
+[Install]
+WantedBy=graphical.target

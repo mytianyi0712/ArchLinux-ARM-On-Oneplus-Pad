@@ -1,0 +1,15 @@
+{
+  "mac": "C0:87:06:03:D4:FC",
+  "device_name": "OnePlus Pencil",
+  "bindings": {
+    "single": "ctrl+z",
+    "double": "ctrl+shift+z",
+    "long": "super+s"
+  },
+  "long_press_ms": 700,
+  "double_click_ms": 250,
+  "grab_hid": true,
+  "auto_reconnect": true,
+  "poll_interval": 60,
+  "reconnect_interval": 60
+}

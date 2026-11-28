@@ -1,0 +1,507 @@
+#!/bin/busybox sh
+# OPD2407 (MT6897) Arch Linux initramfs - r34.
+#
+# Order matters (HANDOFF.md §20.5/§21.2): bring the USB ACM channel up *before*
+# touching storage, so a failed root mount still leaves a serial shell on the
+# host instead of a dead device with no in-band path back.
+#
+# r34 changes vs r33:
+#   * root is located by GPT partition name (PARTNAME=userdata), not by the
+#     hardcoded /dev/sd?87 index: the firmware restored by the service centre is
+#     an older build and may use a different partition layout.
+#   * every step prints its own status/errno to the console (tty0) so the panel
+#     alone is enough to diagnose a boot that never reaches userspace.
+#   * the ACM gadget keeps retrying its UDC bind in the background instead of
+#     blocking the whole boot for a fixed window.
+PATH=/bin:/sbin
+export PATH
+/bin/busybox --install -s /bin
+mount -t proc proc /proc 2>/dev/null || true
+mount -t sysfs sysfs /sys 2>/dev/null || true
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+[ -c /dev/console ] || /bin/busybox mknod /dev/console c 5 1
+[ -c /dev/null ] || /bin/busybox mknod /dev/null c 1 3
+mkdir -p /dev/pts
+mount -t devpts devpts /dev/pts 2>/dev/null || true
+exec </dev/console >/dev/console 2>&1
+
+# NB: no `local` in busybox ash - use a name the loops never touch, otherwise
+# this clobbers the caller's "$u" (that is how "[sd*[0-9]/uevent]s" got printed).
+opd_uptime() { read _opd_up _ < /proc/uptime; echo "${_opd_up%%.*}"; }
+
+# /dev/ttyGS0 exists as soon as the gadget serial driver loads, and writing to
+# it blocks forever while no host is attached, so only write once the UDC is
+# configured and never without a deadline.
+tty_ready() {
+  U=$(ls /sys/class/udc 2>/dev/null | head -n1)
+  [ -n "$U" ] || return 1
+  [ "$(cat /sys/class/udc/$U/state 2>/dev/null)" = configured ] || return 1
+  [ -c /dev/ttyGS0 ] || return 1
+  return 0
+}
+
+say() {
+  echo "[$(opd_uptime)s] $*"
+  if tty_ready; then
+    printf '%s\n' "$*" | timeout 2 cat > /dev/ttyGS0 2>/dev/null || true
+  fi
+  return 0
+}
+
+echo
+echo "OPD LINUX ARCH BOOT (r34)"
+echo "========================="
+uname -a
+echo "memory: $(grep MemTotal /proc/meminfo 2>/dev/null)"
+echo "EFI: $([ -d /sys/firmware/efi ] && echo yes || echo no)"
+echo "framebuffers: $(cat /proc/fb 2>/dev/null)"
+echo "cmdline: $(cat /proc/cmdline 2>/dev/null)"
+
+# ---------------------------------------------------------------- 1. serial --
+G=""
+mkdir -p /sys/kernel/config
+mount -t configfs none /sys/kernel/config 2>/dev/null || say "ARCH: configfs mount failed"
+if [ -d /sys/kernel/config/usb_gadget ]; then
+  G=/sys/kernel/config/usb_gadget/opd
+  mkdir -p "$G"
+  echo 0x1d6b > "$G/idVendor"
+  echo 0x0104 > "$G/idProduct"
+  mkdir -p "$G/strings/0x409"
+  echo OPD2407 > "$G/strings/0x409/serialnumber"
+  echo OnePlus > "$G/strings/0x409/manufacturer"
+  echo "OPD2407 USB serial + btrfs" > "$G/strings/0x409/product"
+  mkdir -p "$G/configs/c.1/strings/0x409"
+  echo "ACM + UMS" > "$G/configs/c.1/strings/0x409/configuration"
+  mkdir -p "$G/functions/acm.usb0"
+  ln -sf "$G/functions/acm.usb0" "$G/configs/c.1/acm.usb0" 2>/dev/null || true
+  say "GADGET: acm function created"
+  # Bounded inline bind: no background process may outlive switch_root (the
+  # initramfs binaries disappear at that point, so a lingering loop would spin
+  # on "sleep: not found").
+  gadget_bind() {
+    U=$(ls /sys/class/udc 2>/dev/null | head -n1)
+    [ -n "$U" ] || { echo "noudc"; return 1; }
+    [ -s "$G/UDC" ] && { echo "bound"; return 0; }
+    if echo "$U" > "$G/UDC" 2>/dev/null; then echo "bound"; return 0; fi
+    echo "fail"; return 1
+  }
+  i=0
+  while [ "$i" -lt 20 ]; do
+    R=$(gadget_bind)
+    [ "$R" = bound ] && { say "GADGET: acm bound to $(cat "$G/UDC")"; break; }
+    i=$((i + 1))
+    sleep 1
+  done
+  [ "$R" = bound ] || say "GADGET: acm not bound yet ($R), will retry after root mount"
+else
+  say "ARCH: no configfs/usb_gadget, continuing without serial"
+fi
+i=0
+while [ ! -c /dev/ttyGS0 ] && [ "$i" -lt 25 ]; do
+  sleep 1
+  i=$((i + 1))
+done
+say "ARCH: ttyGS0 $([ -c /dev/ttyGS0 ] && echo present || echo missing)"
+
+# ----------------------------------------------------------- 2. partition map --
+part_by_name() {
+  for u in /sys/class/block/*/uevent; do
+    [ -f "$u" ] || continue
+    grep -q "^PARTNAME=$1$" "$u" 2>/dev/null || continue
+    basename "${u%/uevent}"
+  done
+}
+
+say "ARCH: waiting for UFS (scsi_host)"
+i=0
+while [ ! -e /sys/class/scsi_host/host0 ] && [ "$i" -lt 20 ]; do
+  # virtio-blk (QEMU) has no scsi_host but does have /dev/vd*, so stop early.
+  [ -e /dev/vda ] && break
+  sleep 1
+  i=$((i + 1))
+done
+sleep 2
+NDISK=$(ls -d /sys/class/block/sd*[0-9] 2>/dev/null | wc -l)
+say "ARCH: scsi_host=$([ -e /sys/class/scsi_host/host0 ] && echo yes || echo no) partitions=$NDISK"
+for u in /sys/class/block/sd*[0-9]/uevent; do
+  [ -f "$u" ] || continue
+  n=$(basename "${u%/uevent}")
+  pnline=$(grep '^PARTNAME=' "$u" 2>/dev/null)
+  pn=${pnline#PARTNAME=}
+  case "$n" in
+    *87|sd?) echo "  block $n name=$pn size=$(cat /sys/class/block/$n/size 2>/dev/null)" ;;
+  esac
+done
+UD=$(part_by_name userdata)
+say "ARCH: userdata partitions: ${UD:-none}"
+for n in $UD; do
+  echo "  /dev/$n size=$(cat /sys/class/block/$n/size 2>/dev/null)"
+done
+
+# ------------------------------------------------------------- 3. misc BCB --
+BCB_CMD_OFFS="0 64"
+BCB_BLOCK=/tmp/opd-misc-block.bin
+
+bcb_misc_dev() {
+  for u in /sys/class/block/sd*[0-9]/uevent; do
+    [ -f "$u" ] || continue
+    grep -q '^PARTNAME=misc$' "$u" 2>/dev/null || continue
+    n=$(basename "${u%/uevent}")
+    if [ -b "/dev/$n" ]; then echo "/dev/$n"; return 0; fi
+  done
+  [ -b /dev/sdc1 ] && { echo /dev/sdc1; return 0; }
+  return 1
+}
+
+sanitize_bcb() {
+  BCB_DEV=$(bcb_misc_dev) || return 0
+  dd if="$BCB_DEV" of=$BCB_BLOCK bs=512 count=1 2>/dev/null || { rm -f $BCB_BLOCK; return 0; }
+  [ -s $BCB_BLOCK ] || { rm -f $BCB_BLOCK; return 0; }
+  for off in $BCB_CMD_OFFS; do
+    cmd=$(dd if=$BCB_BLOCK bs=1 skip="$off" count=32 2>/dev/null | tr -d '\000' | tr -c '[:print:]' '.')
+    case "$cmd" in
+      boot-recovery*|boot-fastboot*) ;;
+      *) continue ;;
+    esac
+    dd if=/dev/zero of=$BCB_BLOCK bs=32 count=1 seek=$((off / 32)) conv=notrunc 2>/dev/null || continue
+    dd if=$BCB_BLOCK of="$BCB_DEV" bs=512 count=1 conv=notrunc 2>/dev/null \
+      && say "opd-bcb: cleared '$cmd' ($BCB_DEV off=$off)"
+    break
+  done
+  rm -f $BCB_BLOCK
+  return 0
+}
+sanitize_bcb
+
+# ------------------------------------------------------------ 4. root mount --
+mkdir -p /newroot
+ROOT=""
+ATTEMPT=0
+
+mount_root() {
+  ATTEMPT=$((ATTEMPT + 1))
+  # 1) the partition whose GPT name says "userdata" (layout independent)
+  for n in $(part_by_name userdata); do
+    [ -b "/dev/$n" ] || continue
+    if out=$(mount -t btrfs -o rw "/dev/$n" /newroot 2>&1); then
+      ROOT="/dev/$n (userdata)"; return 0
+    fi
+    say "ARCH: mount /dev/$n failed: $out"
+  done
+  # 2) legacy layout from the handoff (UFS userdata was partition 87)
+  for d in /dev/sda87 /dev/sdb87 /dev/sdc87 /dev/sdd87 /dev/sde87 /dev/sdf87 \
+           /dev/vda87 /dev/vdb87 /dev/vdc87 /dev/vda /dev/vdb /dev/vdc; do
+    [ -b "$d" ] || continue
+    if out=$(mount -t btrfs -o rw "$d" /newroot 2>&1); then
+      ROOT="$d"; return 0
+    fi
+  done
+  # 3) by filesystem label
+  if out=$(mount -t btrfs -o rw LABEL=archroot /newroot 2>&1); then
+    ROOT="LABEL=archroot"; return 0
+  fi
+  return 1
+}
+
+rebind_ufs() {
+  [ -e /sys/bus/platform/drivers/ufshcd-mtk/bind ] || return 0
+  say "ARCH: rebinding UFS host"
+  echo 112b0000.ufshci > /sys/bus/platform/drivers/ufshcd-mtk/unbind 2>/dev/null || true
+  sleep 3
+  echo 112b0000.ufshci > /sys/bus/platform/drivers/ufshcd-mtk/bind 2>/dev/null || true
+  sleep 2
+}
+
+T=0
+while [ -z "$ROOT" ]; do
+  mount_root && break
+  if [ $((T % 20)) -eq 0 ]; then
+    say "ARCH: root mount failed ($ATTEMPT attempts, ${T}s), retrying"
+    sanitize_bcb
+    [ "$T" -gt 0 ] && rebind_ufs
+  fi
+  sleep 1
+  T=$((T + 1))
+done
+
+say "ARCH: mounted $ROOT"
+echo "ARCH: DRM: $(ls /dev/dri 2>/dev/null | tr '\n' ' ')"
+
+# --------------------------------------------------- 5. persistent root fixes --
+mkdir -p /newroot/usr/local/sbin /newroot/tmp
+cat > /newroot/usr/local/sbin/opd-rootfix.sh <<'EORF'
+#!/bin/sh
+# Idempotent OPD2407 rootfs fixes (HANDOFF.md §14.1, §17.1, §18.5, §19.5).
+# Run from the initramfs before switch_root; safe to run at any time.
+say() { echo "opd-rootfix: $*"; }
+
+# 1. simpledrm card0 must be tagged master-of-seat, and the rule has to sort
+#    before 73-seat-late.rules (hence 71-).
+printf '%s\n' 'SUBSYSTEM=="drm", KERNEL=="card[0-9]*", TAG+="master-of-seat"' \
+  > /etc/udev/rules.d/71-opd-seat.rules
+rm -f /etc/udev/rules.d/99-opd-seat.rules
+
+# 2. gdm: sysusers creates the group only; the greeter needs the user.
+if ! grep -q '^gdm:' /etc/passwd; then
+  grep -q '^gdm:' /etc/group || echo 'gdm:x:120:' >> /etc/group
+  useradd --system -u 120 -g 120 -d /var/lib/gdm -s /sbin/nologin -M gdm \
+    || echo 'gdm:x:120:120::/var/lib/gdm:/sbin/nologin' >> /etc/passwd
+  say "created gdm user"
+fi
+mkdir -p /var/lib/gdm
+chown 120:120 /var/lib/gdm
+usermod -aG video gdm 2>/dev/null || true
+
+# 3. Accounts appended by hand (e.g. gdm) have no shadow/gshadow entry, which
+#    makes shadow.service fail and leaves the system "degraded".
+while IFS=: read -r u _; do
+  [ -n "$u" ] || continue
+  grep -q "^$u:" /etc/shadow 2>/dev/null || echo "$u:!:::::::" >> /etc/shadow
+done < /etc/passwd
+while IFS=: read -r gg _; do
+  [ -n "$gg" ] || continue
+  grep -q "^$gg:" /etc/gshadow 2>/dev/null || echo "$gg:!::" >> /etc/gshadow
+done < /etc/group
+
+# 4. llvmpipe for the simpledrm framebuffer.
+grep -q '^LIBGL_ALWAYS_SOFTWARE=' /etc/environment 2>/dev/null || {
+  cat >> /etc/environment <<'EOE'
+LIBGL_ALWAYS_SOFTWARE=1
+GALLIUM_DRIVER=llvmpipe
+EOE
+  say "environment: software rendering"
+}
+grep -q '^XDG_SESSION_TYPE=' /etc/environment 2>/dev/null || {
+  cat >> /etc/environment <<'EOE'
+XDG_SESSION_TYPE=wayland
+XDG_CURRENT_DESKTOP=GNOME
+GDK_BACKEND=wayland
+MOZ_ENABLE_WAYLAND=1
+EOE
+  say "environment: wayland"
+}
+
+# 5. graphical default + GDM autologin.
+mkdir -p /etc/systemd/system/graphical.target.wants /etc/gdm
+ln -sf /usr/lib/systemd/system/graphical.target /etc/systemd/system/default.target
+ln -sf /usr/lib/systemd/system/gdm.service /etc/systemd/system/display-manager.service
+ln -sf /usr/lib/systemd/system/gdm.service /etc/systemd/system/graphical.target.wants/gdm.service
+grep -q '^AutomaticLogin=mytianyi' /etc/gdm/custom.conf 2>/dev/null || cat > /etc/gdm/custom.conf <<'EOG'
+[daemon]
+AutomaticLoginEnable=True
+AutomaticLogin=mytianyi
+EOG
+
+# 6. udev must not stay masked (it was masked in an early image).
+rm -f /etc/systemd/system/systemd-udevd.service
+
+# 7. No suspend: mtu3 suspend returns -EBUSY and hangs the kernel, the
+#    watchdog then reboots after ~31 s (§18.5, §19.5).
+for t in sleep suspend hibernate hybrid-sleep; do
+  ln -sf /dev/null /etc/systemd/system/$t.target
+done
+mkdir -p /etc/systemd/logind.conf.d
+cat > /etc/systemd/logind.conf.d/99-opd-no-idle.conf <<'EOL'
+[Login]
+IdleAction=ignore
+HandlePowerKey=ignore
+HandleSuspendKey=ignore
+HandleHibernateKey=ignore
+EOL
+
+# 8. GNOME defaults that would otherwise poke the broken suspend path.
+mkdir -p /usr/share/glib-2.0/schemas
+cat > /usr/share/glib-2.0/schemas/99-opd-session.gschema.override <<'EOG'
+[org.gnome.settings-daemon.plugins.power]
+sleep-inactive-ac-type='nothing'
+sleep-inactive-battery-type='nothing'
+
+[org.gnome.desktop.session]
+idle-delay=uint32 0
+
+[org.gnome.desktop.interface]
+enable-animations=false
+EOG
+if command -v glib-compile-schemas >/dev/null 2>&1; then
+  glib-compile-schemas /usr/share/glib-2.0/schemas || say "glib-compile-schemas failed"
+fi
+
+# 9. Device nodes must not depend on udev alone, and the seat fixup has to run
+#    before the display manager.
+cat > /etc/systemd/system/opd-drm-perm.service <<'EOS'
+[Unit]
+Description=Grant video group access to the DRM framebuffer
+After=systemd-udevd.service
+Before=display-manager.service
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'i=0; while [ $i -lt 20 ] && [ ! -e /dev/dri/card0 ]; do sleep 0.5; i=$((i+1)); done; chgrp video /dev/dri/card0 /dev/fb0 2>/dev/null; chmod 660 /dev/dri/card0 /dev/fb0 2>/dev/null'
+[Install]
+WantedBy=graphical.target
+EOS
+cat > /etc/systemd/system/opd-seat-fix.service <<'EOS'
+[Unit]
+Description=Tag simpledrm card0 for logind seat0
+After=systemd-udevd.service opd-drm-perm.service
+Before=display-manager.service
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'i=0; while [ $i -lt 40 ] && [ ! -e /dev/dri/card0 ]; do sleep 0.5; i=$((i+1)); done; udevadm trigger --subsystem-match=drm --action=change; sleep 1; [ "$(loginctl show-seat seat0 -p CanGraphical --value 2>/dev/null)" = yes ] || systemctl restart systemd-logind'
+[Install]
+WantedBy=graphical.target
+EOS
+mkdir -p /etc/systemd/system/graphical.target.wants
+ln -sf /etc/systemd/system/opd-drm-perm.service /etc/systemd/system/graphical.target.wants/opd-drm-perm.service
+ln -sf /etc/systemd/system/opd-seat-fix.service /etc/systemd/system/graphical.target.wants/opd-seat-fix.service
+
+# 10. The initramfs shell owns ttyGS0; userspace units must not fight for it.
+for u in opd-serial.service serial-debug.service serial-getty@ttyGS0.service; do
+  ln -sf /dev/null /etc/systemd/system/$u
+done
+rm -f /etc/systemd/system/multi-user.target.wants/opd-serial.service \
+      /etc/systemd/system/multi-user.target.wants/serial-debug.service \
+      /etc/systemd/system/multi-user.target.wants/opd-diag.service \
+      /etc/systemd/system/opd-diag.service
+
+# 11. Developer account (password 071212) and its home directory.
+if ! grep -q '^mytianyi:' /etc/passwd; then
+  useradd -m -G wheel,video,audio,input,render -s /bin/bash mytianyi && \
+    echo 'mytianyi:071212' | chpasswd
+  say "created mytianyi"
+fi
+chown -R 1001:1001 /home/mytianyi 2>/dev/null || true
+chmod 700 /home/mytianyi 2>/dev/null || true
+mkdir -p /etc/sudoers.d
+echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/10-wheel
+chmod 440 /etc/sudoers.d/10-wheel
+
+# 12. the flashed image is 12 GiB inside a 240 GB partition: grow to max.
+if command -v btrfs >/dev/null 2>&1; then
+  btrfs filesystem resize max / >/dev/null 2>&1 && say "btrfs grown to partition size"
+fi
+
+# 13. stale locks/progress markers from interrupted offline installs.
+rm -f /var/lib/pacman/db.lck
+echo done
+EORF
+chmod 755 /newroot/usr/local/sbin/opd-rootfix.sh
+say "ARCH: running opd-rootfix"
+chroot /newroot /bin/sh /usr/local/sbin/opd-rootfix.sh || say "ARCH: rootfix returned non-zero"
+say "ARCH: rootfix done"
+
+# Userspace must not steal the UDC from the initramfs ACM+UMS gadget.
+cat > /newroot/usr/local/bin/usb-gadget.sh <<'EOSH'
+#!/bin/sh
+# Keep the initramfs gadget (ACM + UMS). Only build one if nothing owns the UDC.
+set -e
+[ -d /sys/class/udc ] || { echo "no UDC, skip"; exit 0; }
+for g in /sys/kernel/config/usb_gadget/*; do
+  [ -d "$g" ] || continue
+  if [ -s "$g/UDC" ]; then
+    echo "UDC already bound to $(basename "$g"), skip"
+    exit 0
+  fi
+done
+modprobe mtu3 2>/dev/null || true
+modprobe phy_mtk_xsphy 2>/dev/null || true
+mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
+G=/sys/kernel/config/usb_gadget/g1
+[ -d "$G" ] || mkdir -p "$G"
+echo 0x1d6b > "$G/idVendor"
+echo 0x0104 > "$G/idProduct"
+mkdir -p "$G/strings/0x409"
+echo "OPD2407" > "$G/strings/0x409/manufacturer"
+echo "Arch Linux" > "$G/strings/0x409/product"
+echo "OPD2407ARCH" > "$G/strings/0x409/serialnumber"
+mkdir -p "$G/configs/c.1/strings/0x409"
+echo "ACM+ECM" > "$G/configs/c.1/strings/0x409/configuration"
+mkdir -p "$G/functions/acm.gs0"
+mkdir -p "$G/functions/ecm.usb0"
+ln -sf "$G/functions/acm.gs0" "$G/configs/c.1/acm.gs0" 2>/dev/null || true
+ln -sf "$G/functions/ecm.usb0" "$G/configs/c.1/ecm.usb0" 2>/dev/null || true
+UDC=$(ls /sys/class/udc 2>/dev/null | head -1)
+if [ -n "$UDC" ] && [ ! -s "$G/UDC" ]; then echo "$UDC" > "$G/UDC"; fi
+echo "gadget UDC=$UDC"
+EOSH
+chmod 755 /newroot/usr/local/bin/usb-gadget.sh
+
+# ------------------------------------------------------ 6. shared btrfs store --
+STORE=/newroot/var/lib/opd-usb.img
+if [ ! -e "$STORE" ]; then
+  say "ARCH: creating btrfs USB store (8G)"
+  mkdir -p /newroot/var/lib/opd-usb-stage/pkgs
+  chmod 777 /newroot/var/lib/opd-usb-stage/pkgs
+  truncate -s 8G "$STORE" 2>/dev/null
+  mkdir -p /newroot/dev
+  mount --bind /dev /newroot/dev 2>/dev/null || true
+  if chroot /newroot /sbin/mkfs.btrfs -f -L OPDUSB -r /var/lib/opd-usb-stage \
+       /var/lib/opd-usb.img >/dev/console 2>&1; then
+    say "ARCH: USB store ready"
+  else
+    say "ARCH: mkfs.btrfs failed"
+  fi
+  umount /newroot/dev 2>/dev/null || true
+fi
+
+# Attach the store as UMS so the host can push images without fastboot (§19.6).
+if [ -n "$G" ] && [ -e "$STORE" ] && [ -d /sys/kernel/config/usb_gadget ]; then
+  echo "" > "$G/UDC" 2>/dev/null || true
+  sleep 1
+  mkdir -p "$G/functions/mass_storage.0"
+  echo 0 > "$G/functions/mass_storage.0/lun.0/cdrom" 2>/dev/null || true
+  echo "$STORE" > "$G/functions/mass_storage.0/lun.0/file" 2>/dev/null || true
+  ln -sf "$G/functions/mass_storage.0" "$G/configs/c.1/mass_storage.0" 2>/dev/null || true
+  UDC=$(ls /sys/class/udc 2>/dev/null | head -n1)
+  if [ -n "$UDC" ] && echo "$UDC" > "$G/UDC" 2>/dev/null; then
+    say "GADGET: acm+ums bound to $UDC"
+  else
+    say "GADGET: ums rebind failed"
+  fi
+fi
+
+# ------------------------------------------------------------ 7. serial shell --
+# Serial shell: the watcher runs chrooted inside the new rootfs so that it
+# survives switch_root and respawns the shell whenever the host re-attaches.
+cat > /newroot/usr/local/sbin/opd-ttygs0-shell.sh <<'EOSH'
+#!/bin/sh
+# Keep an interactive root shell on the USB gadget serial port. agetty/systemd
+# cannot be relied on here (the device unit races the gadget), so watch the UDC
+# state ourselves and only start a shell while a host is attached.
+while :; do
+  U=$(ls /sys/class/udc 2>/dev/null | head -n1)
+  ST=""
+  [ -n "$U" ] && ST=$(cat /sys/class/udc/$U/state 2>/dev/null)
+  [ -n "$U" ] && [ -z "$ST" ] && ST=configured
+  if [ "$ST" = configured ] && [ -c /dev/ttyGS0 ]; then
+    setsid /bin/sh -i < /dev/ttyGS0 > /dev/ttyGS0 2>&1 &
+    child=$!
+    # An interactive sh ignores SIGTERM, so systemd-shutdown would wait its
+    # full 90 s for it.  Watch for a scheduled shutdown and SIGKILL the shell.
+    while kill -0 "$child" 2>/dev/null; do
+      if [ -e /run/systemd/shutdown/scheduled ]; then
+        kill -9 "$child" 2>/dev/null
+        exit 0
+      fi
+      sleep 1
+    done
+  fi
+  sleep 3
+done
+EOSH
+chmod 755 /newroot/usr/local/sbin/opd-ttygs0-shell.sh
+setsid chroot /newroot /bin/sh /usr/local/sbin/opd-ttygs0-shell.sh \
+  </dev/null >/dev/null 2>&1 &
+say "ARCH: serial shell watcher started (inside rootfs)"
+
+# Previous boot's userspace complaints, for the next debug session.
+chroot /newroot /bin/sh -c 'journalctl -b -1 --no-pager 2>/dev/null | grep -iE "not found|no such file|failed to start|failed to load" | tail -300 > /var/log/opd-diag-prev.txt; systemctl --failed --no-pager >> /var/log/opd-diag-prev.txt 2>&1' 2>/dev/null
+say "ARCH: previous boot diagnostics -> /var/log/opd-diag-prev.txt"
+
+say "ARCH: switching root"
+# Move the runtime filesystems so /dev/ttyGS0 exists for userspace from the start.
+# (Printed first: /proc is gone after the move, which blanks the uptime stamp.)
+mount --move /dev /newroot/dev 2>/dev/null || true
+mount --move /proc /newroot/proc 2>/dev/null || true
+mount --move /sys /newroot/sys 2>/dev/null || true
+
+exec switch_root /newroot /sbin/init

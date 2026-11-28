@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=OPPO 手写笔
+Comment=配置 OPPO / OnePlus 手写笔侧键
+Exec=/home/mytianyi/.local/bin/oplus-pen-config
+Icon=input-tablet
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=pen;stylus;tablet;oppo;oneplus;

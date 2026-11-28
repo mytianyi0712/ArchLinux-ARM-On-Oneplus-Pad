@@ -1,0 +1,1104 @@
+# OPD2407 Linux 7.3.4 patch series: 09-include
+# Generated from the r206 kernel tree (2026-11-28).
+--- a/include/dt-bindings/clock/mediatek,mt6897-cam.h
++++ b/include/dt-bindings/clock/mediatek,mt6897-cam.h
+@@ -0,0 +1,46 @@
++/* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
++/*
++ * Copyright (c) 2026 buntOS contributors
++ */
++
++#ifndef _DT_BINDINGS_CLK_MEDIATEK_MT6897_CAM_H
++#define _DT_BINDINGS_CLK_MEDIATEK_MT6897_CAM_H
++
++/* CAMSYS_MAIN */
++#define CLK_CAM_MAIN_LARB13_CON_0			0
++#define CLK_CAM_MAIN_LARB14_CON_0			1
++#define CLK_CAM_MAIN_LARB27_CON_0			2
++#define CLK_CAM_MAIN_LARB29_CON_0			3
++#define CLK_CAM_MAIN_CAM_CON_0				4
++#define CLK_CAM_MAIN_CAM_SUBA_CON_0			5
++#define CLK_CAM_MAIN_CAM_SUBB_CON_0			6
++#define CLK_CAM_MAIN_CAM_SUBC_CON_0			7
++#define CLK_CAM_MAIN_CAM_MRAW_CON_0			8
++#define CLK_CAM_MAIN_CAMTG_CON_0			9
++#define CLK_CAM_MAIN_SENINF_CON_0			10
++#define CLK_CAM_MAIN_CAMSV_TOP_CON_0			11
++#define CLK_CAM_MAIN_ADLRD_CON_0			12
++#define CLK_CAM_MAIN_ADLWR_CON_0			13
++#define CLK_CAM_MAIN_UISP_CON_0				14
++#define CLK_CAM_MAIN_FAKE_ENG_CON_0			15
++#define CLK_CAM_MAIN_CAM2MM0_GALS_CON_0			16
++#define CLK_CAM_MAIN_CAM2MM1_GALS_CON_0			17
++#define CLK_CAM_MAIN_CAM2SYS_GALS_CON_0			18
++#define CLK_CAM_MAIN_CAM2MM2_GALS_CON_0			19
++#define CLK_CAM_MAIN_CCUSYS_CON_0			20
++#define CLK_CAM_MAIN_IPS_CON_0				21
++#define CLK_CAM_MAIN_CAM_DPE_CON_0			22
++#define CLK_CAM_MAIN_CAM_ASG_CON_0			23
++#define CLK_CAM_MAIN_CAMSV_A_CON_1			24
++#define CLK_CAM_MAIN_CAMSV_B_CON_1			25
++#define CLK_CAM_MAIN_CAMSV_C_CON_1			26
++#define CLK_CAM_MAIN_CAMSV_D_CON_1			27
++#define CLK_CAM_MAIN_CAMSV_E_CON_1			28
++#define CLK_CAM_MAIN_CAMSV_CON_1			29
++#define CLK_CAM_MAIN_NR_CLK				30
++
++/* CAM_VCORE */
++#define CLK_CAM_VCORE_MM0_SUBCOMMON_DCM_DIS		0
++#define CLK_CAM_VCORE_NR_CLK				1
++
++#endif /* _DT_BINDINGS_CLK_MEDIATEK_MT6897_CAM_H */
+\ 文件末尾没有换行符
+--- a/include/dt-bindings/clock/mediatek,mt6897-clock.h
++++ b/include/dt-bindings/clock/mediatek,mt6897-clock.h
+@@ -0,0 +1,552 @@
++/* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
++/*
++ * Copyright (c) 2026 buntOS contributors
++ */
++
++#ifndef _DT_BINDINGS_CLK_MEDIATEK_MT6897_H
++#define _DT_BINDINGS_CLK_MEDIATEK_MT6897_H
++
++/* TOPCKGEN */
++#define CLK_TOP_AXI			0
++#define CLK_TOP_PERI_FAXI		1
++#define CLK_TOP_UFS_FAXI		2
++#define CLK_TOP_BUS_AXIMEM		3
++#define CLK_TOP_DISP0			4
++#define CLK_TOP_DISP1			5
++#define CLK_TOP_OVL0			6
++#define CLK_TOP_OVL1			7
++#define CLK_TOP_MDP0			8
++#define CLK_TOP_MDP1			9
++#define CLK_TOP_MMINFRA			10
++#define CLK_TOP_DSP			11
++#define CLK_TOP_MFG_REF			12
++#define CLK_TOP_MFGSC_REF		13
++#define CLK_TOP_CAMTG2			14
++#define CLK_TOP_CAMTG3			15
++#define CLK_TOP_CAMTG4			16
++#define CLK_TOP_CAMTG5			17
++#define CLK_TOP_CAMTG6			18
++#define CLK_TOP_CAMTG7			19
++#define CLK_TOP_CAMTG8			20
++#define CLK_TOP_UART			21
++#define CLK_TOP_MSDC_MACRO_1P		22
++#define CLK_TOP_MSDC_MACRO_2P		23
++#define CLK_TOP_MSDC30_1		24
++#define CLK_TOP_MSDC30_2		25
++#define CLK_TOP_AUD_INTBUS		26
++#define CLK_TOP_ATB			27
++#define CLK_TOP_DP			28
++#define CLK_TOP_DISP_PWM		29
++#define CLK_TOP_USB_TOP			30
++#define CLK_TOP_SSUSB_XHCI		31
++#define CLK_TOP_I2C			32
++#define CLK_TOP_SENINF			33
++#define CLK_TOP_SENINF1			34
++#define CLK_TOP_SENINF2			35
++#define CLK_TOP_SENINF3			36
++#define CLK_TOP_SENINF4			37
++#define CLK_TOP_SENINF5			38
++#define CLK_TOP_AUD_ENGEN1		39
++#define CLK_TOP_AUD_ENGEN2		40
++#define CLK_TOP_AES_UFSFDE		41
++#define CLK_TOP_UFS			42
++#define CLK_TOP_PEXTP_MBIST		43
++#define CLK_TOP_AUD_1			44
++#define CLK_TOP_AUD_2			45
++#define CLK_TOP_ADSP			46
++#define CLK_TOP_AUDIO_LOCAL_BUS		47
++#define CLK_TOP_DPMAIF_MAIN		48
++#define CLK_TOP_VENC			49
++#define CLK_TOP_VDEC			50
++#define CLK_TOP_PWM			51
++#define CLK_TOP_AUDIO_H			52
++#define CLK_TOP_MCUPM			53
++#define CLK_TOP_MEM_SUB			54
++#define CLK_TOP_PERI_FMEM_SUB		55
++#define CLK_TOP_UFS_FMEM_SUB		56
++#define CLK_TOP_EMI_N			57
++#define CLK_TOP_EMI_S			58
++#define CLK_TOP_CCU_AHB			59
++#define CLK_TOP_AP2CONN_HOST		60
++#define CLK_TOP_IMG1			61
++#define CLK_TOP_IPE			62
++#define CLK_TOP_MCU_ACP			63
++#define CLK_TOP_MCU_L3GIC		64
++#define CLK_TOP_MCU_INFRA		65
++#define CLK_TOP_TL			66
++#define CLK_TOP_PEXTP_FAXI		67
++#define CLK_TOP_PEXTP_FMEM_SUB		68
++#define CLK_TOP_EMI_IF_546		69
++#define CLK_TOP_SPI0			70
++#define CLK_TOP_SPI1			71
++#define CLK_TOP_SPI2			72
++#define CLK_TOP_SPI3			73
++#define CLK_TOP_SPI4			74
++#define CLK_TOP_SPI5			75
++#define CLK_TOP_SPI6			76
++#define CLK_TOP_SPI7			77
++#define CLK_TOP_MMUP			78
++#define CLK_TOP_DBGAO_26M		79
++#define CLK_TOP_CAM			80
++#define CLK_TOP_CAMTM			81
++#define CLK_TOP_DPE			82
++#define CLK_TOP_APLL_I2SIN0_MCK		83
++#define CLK_TOP_APLL_I2SIN1_MCK		84
++#define CLK_TOP_APLL_I2SIN2_MCK		85
++#define CLK_TOP_APLL_I2SIN3_MCK		86
++#define CLK_TOP_APLL_I2SIN4_MCK		87
++#define CLK_TOP_APLL_I2SIN6_MCK		88
++#define CLK_TOP_APLL_I2SOUT0_MCK	89
++#define CLK_TOP_APLL_I2SOUT1_MCK	90
++#define CLK_TOP_APLL_I2SOUT2_MCK	91
++#define CLK_TOP_APLL_I2SOUT3_MCK	92
++#define CLK_TOP_APLL_I2SOUT4_MCK	93
++#define CLK_TOP_APLL_I2SOUT6_MCK	94
++#define CLK_TOP_APLL_FMI2S_MCK		95
++#define CLK_TOP_APLL_TDMOUT_MCK		96
++#define CLK_TOP_APLL12_DIV_I2SIN0	97
++#define CLK_TOP_APLL12_DIV_I2SIN1	98
++#define CLK_TOP_APLL12_DIV_I2SIN2	99
++#define CLK_TOP_APLL12_DIV_I2SIN3	100
++#define CLK_TOP_APLL12_DIV_I2SIN4	101
++#define CLK_TOP_APLL12_DIV_I2SIN6	102
++#define CLK_TOP_APLL12_DIV_I2SOUT0	103
++#define CLK_TOP_APLL12_DIV_I2SOUT1	104
++#define CLK_TOP_APLL12_DIV_I2SOUT2	105
++#define CLK_TOP_APLL12_DIV_I2SOUT3	106
++#define CLK_TOP_APLL12_DIV_I2SOUT4	107
++#define CLK_TOP_APLL12_DIV_I2SOUT6	108
++#define CLK_TOP_APLL12_DIV_FMI2S	109
++#define CLK_TOP_APLL12_DIV_TDMOUT_M	110
++#define CLK_TOP_APLL12_DIV_TDMOUT_B	111
++#define CLK_TOP_MAINPLL_D3		112
++#define CLK_TOP_MAINPLL_D4		113
++#define CLK_TOP_MAINPLL_D4_D2		114
++#define CLK_TOP_MAINPLL_D4_D4		115
++#define CLK_TOP_MAINPLL_D4_D8		116
++#define CLK_TOP_MAINPLL_D5		117
++#define CLK_TOP_MAINPLL_D5_D2		118
++#define CLK_TOP_MAINPLL_D5_D4		119
++#define CLK_TOP_MAINPLL_D6		120
++#define CLK_TOP_MAINPLL_D6_D2		121
++#define CLK_TOP_MAINPLL_D7		122
++#define CLK_TOP_MAINPLL_D7_D2		123
++#define CLK_TOP_MAINPLL_D7_D4		124
++#define CLK_TOP_MAINPLL_D7_D8		125
++#define CLK_TOP_MAINPLL_D9		126
++#define CLK_TOP_UNIVPLL_D3		127
++#define CLK_TOP_UNIVPLL_D4		128
++#define CLK_TOP_UNIVPLL_D4_D2		129
++#define CLK_TOP_UNIVPLL_D4_D4		130
++#define CLK_TOP_UNIVPLL_D4_D8		131
++#define CLK_TOP_UNIVPLL_D5		132
++#define CLK_TOP_UNIVPLL_D5_D2		133
++#define CLK_TOP_UNIVPLL_D5_D4		134
++#define CLK_TOP_UNIVPLL_D6		135
++#define CLK_TOP_UNIVPLL_D6_D2		136
++#define CLK_TOP_UNIVPLL_D6_D4		137
++#define CLK_TOP_UNIVPLL_D6_D8		138
++#define CLK_TOP_UNIVPLL_D6_D16		139
++#define CLK_TOP_UNIVPLL_D7		140
++#define CLK_TOP_UNIVPLL_D7_D2		141
++#define CLK_TOP_UNIVPLL_192M_D4		142
++#define CLK_TOP_UNIVPLL_192M_D8		143
++#define CLK_TOP_UNIVPLL_192M_D10	144
++#define CLK_TOP_UNIVPLL_192M_D16	145
++#define CLK_TOP_UNIVPLL_192M_D32	146
++#define CLK_TOP_UNIVPLL_192M		147
++#define CLK_TOP_APLL1_D2		148
++#define CLK_TOP_APLL1_D4		149
++#define CLK_TOP_APLL1_D8		150
++#define CLK_TOP_APLL2_D2		151
++#define CLK_TOP_APLL2_D4		152
++#define CLK_TOP_APLL2_D8		153
++#define CLK_TOP_IMGPLL_D2		154
++#define CLK_TOP_IMGPLL_D5		155
++#define CLK_TOP_MMPLL_D3		156
++#define CLK_TOP_MMPLL_D4		157
++#define CLK_TOP_MMPLL_D4_D2		158
++#define CLK_TOP_MMPLL_D5		159
++#define CLK_TOP_MMPLL_D5_D2		160
++#define CLK_TOP_MMPLL_D6		161
++#define CLK_TOP_MMPLL_D6_D2		162
++#define CLK_TOP_MMPLL_D7		163
++#define CLK_TOP_MMPLL_D9		164
++#define CLK_TOP_TVDPLL_D2		165
++#define CLK_TOP_TVDPLL_D4		166
++#define CLK_TOP_TVDPLL_D8		167
++#define CLK_TOP_TVDPLL_D16		168
++#define CLK_TOP_MSDCPLL_D2		169
++#define CLK_TOP_F26M_D2			170
++#define CLK_TOP_OSC_D2			171
++#define CLK_TOP_OSC_D3			172
++#define CLK_TOP_OSC_D4			173
++#define CLK_TOP_OSC_D5			174
++#define CLK_TOP_OSC_D6			175
++#define CLK_TOP_OSC_D7			176
++#define CLK_TOP_OSC_D8			177
++#define CLK_TOP_OSC_D10			178
++#define CLK_TOP_OSC_D14			179
++#define CLK_TOP_OSC_D16			180
++#define CLK_TOP_OSC_D20			181
++#define CLK_TOP_OSC_D32			182
++#define CLK_TOP_OSC_D40			183
++
++/* APMIXEDSYS */
++#define CLK_APMIXED_MAINPLL		0
++#define CLK_APMIXED_UNIVPLL		1
++#define CLK_APMIXED_MSDCPLL		2
++#define CLK_APMIXED_MMPLL		3
++#define CLK_APMIXED_ADSPPLL		4
++#define CLK_APMIXED_TVDPLL		5
++#define CLK_APMIXED_APLL1		6
++#define CLK_APMIXED_APLL2		7
++#define CLK_APMIXED_MPLL		8
++#define CLK_APMIXED_EMIPLL		9
++#define CLK_APMIXED_IMGPLL		10
++
++/* VLPCKGEN */
++#define CLK_VLP_SCP			0
++#define CLK_VLP_SCP_SPI			1
++#define CLK_VLP_SCP_IIC			2
++#define CLK_VLP_SCP_SPI_HIGH_SPD	3
++#define CLK_VLP_SCP_IIC_HIGH_SPD	4
++#define CLK_VLP_PWRAP_ULPOSC		5
++#define CLK_VLP_SPMI_M_MST		6
++#define CLK_VLP_SPMI_P_MST		7
++#define CLK_VLP_DVFSRC			8
++#define CLK_VLP_PWM_VLP			9
++#define CLK_VLP_AXI_VLP			10
++#define CLK_VLP_SYSTIMER_26M		11
++#define CLK_VLP_SSPM			12
++#define CLK_VLP_SRCK			13
++#define CLK_VLP_SRAMRC			14
++#define CLK_VLP_CAMTG			15
++#define CLK_VLP_IPS			16
++#define CLK_VLP_26M_SSPM		17
++#define CLK_VLP_ULPOSC_SSPM		18
++#define CLK_VLP_CCUSYS			19
++#define CLK_VLP_CCUTM			20
++
++/* PERICFG_AO */
++#define CLK_PERI_AO_UART0		0
++#define CLK_PERI_AO_UART1		1
++#define CLK_PERI_AO_UART2		2
++#define CLK_PERI_AO_UART3		3
++#define CLK_PERI_AO_PWM_HCLK		4
++#define CLK_PERI_AO_PWM_BCLK		5
++#define CLK_PERI_AO_PWM_FBCLK1		6
++#define CLK_PERI_AO_PWM_FBCLK2		7
++#define CLK_PERI_AO_PWM_FBCLK3		8
++#define CLK_PERI_AO_PWM_FBCLK4		9
++#define CLK_PERI_AO_DISP_PWM0		10
++#define CLK_PERI_AO_DISP_PWM1		11
++#define CLK_PERI_AO_SPI0_BCLK		12
++#define CLK_PERI_AO_SPI1_BCLK		13
++#define CLK_PERI_AO_SPI2_BCLK		14
++#define CLK_PERI_AO_SPI3_BCLK		15
++#define CLK_PERI_AO_SPI4_BCLK		16
++#define CLK_PERI_AO_SPI5_BCLK		17
++#define CLK_PERI_AO_SPI6_BCLK		18
++#define CLK_PERI_AO_SPI7_BCLK		19
++#define CLK_PERI_AO_DMA_BCLK		20
++#define CLK_PERI_AO_SSUSB0_FRMCNT	21
++#define CLK_PERI_AO_MSDC1		22
++#define CLK_PERI_AO_MSDC1_FCLK		23
++#define CLK_PERI_AO_MSDC1_HCLK		24
++#define CLK_PERI_AO_MSDC2		25
++#define CLK_PERI_AO_MSDC2_FCLK		26
++#define CLK_PERI_AO_MSDC2_HCLK		27
++#define CLK_PERI_AO_AUDIO_SLV_CK	28
++#define CLK_PERI_AO_AUDIO_MST_CK	29
++#define CLK_PERI_AO_AUDIO_INTBUS_CK	30
++
++/* UFSCFG_AO */
++#define CLK_UFSAO_UNIPRO_TX_SYM		0
++#define CLK_UFSAO_UNIPRO_RX_SYM0	1
++#define CLK_UFSAO_UNIPRO_RX_SYM1	2
++#define CLK_UFSAO_UNIPRO_SYS		3
++
++/* UFSCFG_PDN */
++#define CLK_UFSPDN_UFSHCI_UFS		0
++#define CLK_UFSPDN_UFSHCI_AES		1
++
++/* DISPSYS0 */
++#define CLK_DISPSYS0_DISPSYS_CONFIG	0
++#define CLK_DISPSYS0_DISP_MUTEX0	1
++#define CLK_DISPSYS0_DISP_AAL0		2
++#define CLK_DISPSYS0_DISP_C3D0		3
++#define CLK_DISPSYS0_DISP_CCORR0	4
++#define CLK_DISPSYS0_DISP_CCORR1	5
++#define CLK_DISPSYS0_DISP_CHIST0	6
++#define CLK_DISPSYS0_DISP_CHIST1	7
++#define CLK_DISPSYS0_DISP_COLOR0	8
++#define CLK_DISPSYS0_DISP_DITHER0	9
++#define CLK_DISPSYS0_DISP_DITHER1	10
++#define CLK_DISPSYS0_DISP_DLI_ASYNC0	11
++#define CLK_DISPSYS0_DISP_DLI_ASYNC1	12
++#define CLK_DISPSYS0_DISP_DLI_ASYNC2	13
++#define CLK_DISPSYS0_DISP_DLI_ASYNC3	14
++#define CLK_DISPSYS0_DISP_DLI_ASYNC4	15
++#define CLK_DISPSYS0_DISP_DLI_ASYNC5	16
++#define CLK_DISPSYS0_DISP_DLO_ASYNC0	17
++#define CLK_DISPSYS0_DISP_DLO_ASYNC1	18
++#define CLK_DISPSYS0_DISP_DP_INTF0	19
++#define CLK_DISPSYS0_DISP_DSC_WRAP0	20
++#define CLK_DISPSYS0_DISP_DSI0		21
++#define CLK_DISPSYS0_DISP_GAMMA0	22
++#define CLK_DISPSYS0_MDP_AAL0		23
++#define CLK_DISPSYS0_MDP_RDMA0		24
++#define CLK_DISPSYS0_DISP_MERGE0	25
++#define CLK_DISPSYS0_DISP_MERGE1	26
++#define CLK_DISPSYS0_DISP_ODDMR0	27
++#define CLK_DISPSYS0_DISP_POSTALIGN0	28
++#define CLK_DISPSYS0_DISP_POSTMASK0	29
++#define CLK_DISPSYS0_DISP_RELAY0	30
++#define CLK_DISPSYS0_DISP_RSZ0		31
++#define CLK_DISPSYS0_DISP_SPR0		32
++#define CLK_DISPSYS0_DISP_TDSHP0	33
++#define CLK_DISPSYS0_DISP_TDSHP1	34
++#define CLK_DISPSYS0_DISP_UFBC_WDMA1	35
++#define CLK_DISPSYS0_DISP_VDCM0		36
++#define CLK_DISPSYS0_DISP_WDMA1		37
++#define CLK_DISPSYS0_SMI_SUB_COMM0	38
++#define CLK_DISPSYS0_DISP_Y2R0		39
++#define CLK_DISPSYS0_DISP_CCORR2	40
++#define CLK_DISPSYS0_DISP_CCORR3	41
++#define CLK_DISPSYS0_DISP_GAMMA1	42
++#define CLK_DISPSYS0_DSI_CLK		43
++#define CLK_DISPSYS0_DP_CLK		44
++#define CLK_DISPSYS0_26M_CLK		45
++
++/* DISPSYS1 */
++#define CLK_DISPSYS1_DISPSYS_CONFIG	0
++#define CLK_DISPSYS1_DISP_MUTEX0	1
++#define CLK_DISPSYS1_DISP_AAL0		2
++#define CLK_DISPSYS1_DISP_C3D0		3
++#define CLK_DISPSYS1_DISP_CCORR0	4
++#define CLK_DISPSYS1_DISP_CCORR1	5
++#define CLK_DISPSYS1_DISP_CHIST0	6
++#define CLK_DISPSYS1_DISP_CHIST1	7
++#define CLK_DISPSYS1_DISP_COLOR0	8
++#define CLK_DISPSYS1_DISP_DITHER0	9
++#define CLK_DISPSYS1_DISP_DITHER1	10
++#define CLK_DISPSYS1_DISP_DLI_ASYNC0	11
++#define CLK_DISPSYS1_DISP_DLI_ASYNC1	12
++#define CLK_DISPSYS1_DISP_DLI_ASYNC2	13
++#define CLK_DISPSYS1_DISP_DLI_ASYNC3	14
++#define CLK_DISPSYS1_DISP_DLI_ASYNC4	15
++#define CLK_DISPSYS1_DISP_DLI_ASYNC5	16
++#define CLK_DISPSYS1_DISP_DLO_ASYNC0	17
++#define CLK_DISPSYS1_DISP_DLO_ASYNC1	18
++#define CLK_DISPSYS1_DISP_DP_INTF0	19
++#define CLK_DISPSYS1_DISP_DSC_WRAP0	20
++#define CLK_DISPSYS1_DISP_DSI0		21
++#define CLK_DISPSYS1_DISP_GAMMA0	22
++#define CLK_DISPSYS1_MDP_AAL0		23
++#define CLK_DISPSYS1_MDP_RDMA0		24
++#define CLK_DISPSYS1_DISP_MERGE0	25
++#define CLK_DISPSYS1_DISP_MERGE1	26
++#define CLK_DISPSYS1_DISP_ODDMR0	27
++#define CLK_DISPSYS1_DISP_POSTALIGN0	28
++#define CLK_DISPSYS1_DISP_POSTMASK0	29
++#define CLK_DISPSYS1_DISP_RELAY0	30
++#define CLK_DISPSYS1_DISP_RSZ0		31
++#define CLK_DISPSYS1_DISP_SPR0		32
++#define CLK_DISPSYS1_DISP_TDSHP0	33
++#define CLK_DISPSYS1_DISP_TDSHP1	34
++#define CLK_DISPSYS1_DISP_UFBC_WDMA1	35
++#define CLK_DISPSYS1_DISP_VDCM0		36
++#define CLK_DISPSYS1_DISP_WDMA1		37
++#define CLK_DISPSYS1_SMI_SUB_COMM0	38
++#define CLK_DISPSYS1_DISP_Y2R0		39
++#define CLK_DISPSYS1_DISP_CCORR2	40
++#define CLK_DISPSYS1_DISP_CCORR3	41
++#define CLK_DISPSYS1_DISP_GAMMA1	42
++#define CLK_DISPSYS1_DSI_CLK		43
++#define CLK_DISPSYS1_DP_CLK		44
++#define CLK_DISPSYS1_26M_CLK		45
++
++/* OVLSYS0 */
++#define CLK_OVLSYS0_CONFIG		0
++#define CLK_OVLSYS0_DISP_FAKE_ENG0	1
++#define CLK_OVLSYS0_DISP_FAKE_ENG1	2
++#define CLK_OVLSYS0_DISP_MUTEX0		3
++#define CLK_OVLSYS0_OVL0_2L		4
++#define CLK_OVLSYS0_OVL1_2L		5
++#define CLK_OVLSYS0_OVL2_2L		6
++#define CLK_OVLSYS0_OVL3_2L		7
++#define CLK_OVLSYS0_DISP_RSZ1		8
++#define CLK_OVLSYS0_MDP_RSZ0		9
++#define CLK_OVLSYS0_DISP_WDMA0		10
++#define CLK_OVLSYS0_DISP_UFBC_WDMA0	11
++#define CLK_OVLSYS0_DISP_WDMA2		12
++#define CLK_OVLSYS0_DISP_DLI_ASYNC0	13
++#define CLK_OVLSYS0_DISP_DLI_ASYNC1	14
++#define CLK_OVLSYS0_DISP_DLI_ASYNC2	15
++#define CLK_OVLSYS0_DISP_DLO_ASYNC0	16
++#define CLK_OVLSYS0_DISP_DLO_ASYNC1	17
++#define CLK_OVLSYS0_DISP_DLO_ASYNC2	18
++#define CLK_OVLSYS0_DISP_DLO_ASYNC3	19
++#define CLK_OVLSYS0_DISP_DLO_ASYNC4	20
++#define CLK_OVLSYS0_DISP_DLO_ASYNC5	21
++#define CLK_OVLSYS0_DISP_DLO_ASYNC6	22
++#define CLK_OVLSYS0_INLINEROT		23
++#define CLK_OVLSYS0_SMI_SUB_COMMON0	24
++#define CLK_OVLSYS0_DISP_Y2R0		25
++#define CLK_OVLSYS0_DISP_Y2R1		26
++
++/* OVLSYS1 */
++#define CLK_OVLSYS1_CONFIG		0
++#define CLK_OVLSYS1_DISP_FAKE_ENG0	1
++#define CLK_OVLSYS1_DISP_FAKE_ENG1	2
++#define CLK_OVLSYS1_DISP_MUTEX0		3
++#define CLK_OVLSYS1_OVL0_2L		4
++#define CLK_OVLSYS1_OVL1_2L		5
++#define CLK_OVLSYS1_OVL2_2L		6
++#define CLK_OVLSYS1_OVL3_2L		7
++#define CLK_OVLSYS1_DISP_RSZ1		8
++#define CLK_OVLSYS1_MDP_RSZ0		9
++#define CLK_OVLSYS1_DISP_WDMA0		10
++#define CLK_OVLSYS1_DISP_UFBC_WDMA0	11
++#define CLK_OVLSYS1_DISP_WDMA2		12
++#define CLK_OVLSYS1_DISP_DLI_ASYNC0	13
++#define CLK_OVLSYS1_DISP_DLI_ASYNC1	14
++#define CLK_OVLSYS1_DISP_DLI_ASYNC2	15
++#define CLK_OVLSYS1_DISP_DLO_ASYNC0	16
++#define CLK_OVLSYS1_DISP_DLO_ASYNC1	17
++#define CLK_OVLSYS1_DISP_DLO_ASYNC2	18
++#define CLK_OVLSYS1_DISP_DLO_ASYNC3	19
++#define CLK_OVLSYS1_DISP_DLO_ASYNC4	20
++#define CLK_OVLSYS1_DISP_DLO_ASYNC5	21
++#define CLK_OVLSYS1_DISP_DLO_ASYNC6	22
++#define CLK_OVLSYS1_INLINEROT		23
++#define CLK_OVLSYS1_SMI_SUB_COMMON0	24
++#define CLK_OVLSYS1_DISP_Y2R0		25
++#define CLK_OVLSYS1_DISP_Y2R1		26
++
++/* MMINFRA */
++#define CLK_MMINFRA_GCE_D		0
++#define CLK_MMINFRA_GCE_M		1
++#define CLK_MMINFRA_SMI			2
++#define CLK_MMINFRA_GCE_26M		3
++
++/* MDPSYS0 */
++#define CLK_MDP0_MDP_MUTEX0		0
++#define CLK_MDP0_APB_BUS		1
++#define CLK_MDP0_SMI0			2
++#define CLK_MDP0_MDP_RDMA0		3
++#define CLK_MDP0_MDP_RDMA2		4
++#define CLK_MDP0_MDP_HDR0		5
++#define CLK_MDP0_MDP_AAL0		6
++#define CLK_MDP0_MDP_RSZ0		7
++#define CLK_MDP0_MDP_TDSHP0		8
++#define CLK_MDP0_MDP_COLOR0		9
++#define CLK_MDP0_MDP_WROT0		10
++#define CLK_MDP0_MDP_FAKE_ENG0		11
++#define CLK_MDP0_MDP_DLI_ASYNC0		12
++#define CLK_MDP0_MDP_DLI_ASYNC1		13
++#define CLK_MDP0_MDPSYS_CONFIG		14
++#define CLK_MDP0_MDP_RDMA1		15
++#define CLK_MDP0_MDP_RDMA3		16
++#define CLK_MDP0_MDP_HDR1		17
++#define CLK_MDP0_MDP_AAL1		18
++#define CLK_MDP0_MDP_RSZ1		19
++#define CLK_MDP0_MDP_TDSHP1		20
++#define CLK_MDP0_MDP_COLOR1		21
++#define CLK_MDP0_MDP_WROT1		22
++#define CLK_MDP0_MDP_FG0		23
++#define CLK_MDP0_MDP_RSZ2		24
++#define CLK_MDP0_MDP_WROT2		25
++#define CLK_MDP0_MDP_DLO_ASYNC0		26
++#define CLK_MDP0_MDP_FG1		27
++#define CLK_MDP0_MDP_RSZ3		28
++#define CLK_MDP0_MDP_WROT3		29
++#define CLK_MDP0_MDP_DLO_ASYNC1		30
++#define CLK_MDP0_MDP_DLI_ASYNC2		31
++#define CLK_MDP0_MDP_DLI_ASYNC3		32
++#define CLK_MDP0_MDP_DLO_ASYNC2		33
++#define CLK_MDP0_MDP_DLO_ASYNC3		34
++#define CLK_MDP0_MDP_BIRSZ0		35
++#define CLK_MDP0_MDP_BIRSZ1		36
++#define CLK_MDP0_IMG_DL_ASYNC0		37
++#define CLK_MDP0_IMG_DL_ASYNC1		38
++#define CLK_MDP0_HRE_TOP_MDPSYS		39
++
++/* MDPSYS1 */
++#define CLK_MDP1_MDP_MUTEX0		0
++#define CLK_MDP1_APB_BUS		1
++#define CLK_MDP1_SMI0			2
++#define CLK_MDP1_MDP_RDMA0		3
++#define CLK_MDP1_MDP_RDMA2		4
++#define CLK_MDP1_MDP_HDR0		5
++#define CLK_MDP1_MDP_AAL0		6
++#define CLK_MDP1_MDP_RSZ0		7
++#define CLK_MDP1_MDP_TDSHP0		8
++#define CLK_MDP1_MDP_COLOR0		9
++#define CLK_MDP1_MDP_WROT0		10
++#define CLK_MDP1_MDP_FAKE_ENG0		11
++#define CLK_MDP1_MDP_DLI_ASYNC0		12
++#define CLK_MDP1_MDP_DLI_ASYNC1		13
++#define CLK_MDP1_MDPSYS_CONFIG		14
++#define CLK_MDP1_MDP_RDMA1		15
++#define CLK_MDP1_MDP_RDMA3		16
++#define CLK_MDP1_MDP_HDR1		17
++#define CLK_MDP1_MDP_AAL1		18
++#define CLK_MDP1_MDP_RSZ1		19
++#define CLK_MDP1_MDP_TDSHP1		20
++#define CLK_MDP1_MDP_COLOR1		21
++#define CLK_MDP1_MDP_WROT1		22
++#define CLK_MDP1_MDP_FG0		23
++#define CLK_MDP1_MDP_RSZ2		24
++#define CLK_MDP1_MDP_WROT2		25
++#define CLK_MDP1_MDP_DLO_ASYNC0		26
++#define CLK_MDP1_MDP_FG1		27
++#define CLK_MDP1_MDP_RSZ3		28
++#define CLK_MDP1_MDP_WROT3		29
++#define CLK_MDP1_MDP_DLO_ASYNC1		30
++#define CLK_MDP1_MDP_DLI_ASYNC2		31
++#define CLK_MDP1_MDP_DLI_ASYNC3		32
++#define CLK_MDP1_MDP_DLO_ASYNC2		33
++#define CLK_MDP1_MDP_DLO_ASYNC3		34
++#define CLK_MDP1_MDP_BIRSZ0		35
++#define CLK_MDP1_MDP_BIRSZ1		36
++#define CLK_MDP1_IMG_DL_ASYNC0		37
++#define CLK_MDP1_IMG_DL_ASYNC1		38
++#define CLK_MDP1_HRE_TOP_MDPSYS		39
++
++/* VDECSYS_SOC */
++#define CLK_VDE1_LAT_CKEN		0
++#define CLK_VDE1_LAT_ACTIVE		1
++#define CLK_VDE1_LAT_CKEN_ENG		2
++#define CLK_VDE1_VDEC_CKEN		3
++#define CLK_VDE1_VDEC_ACTIVE		4
++#define CLK_VDE1_VDEC_CKEN_ENG		5
++
++/* VDECSYS */
++#define CLK_VDE2_LAT_CKEN		0
++#define CLK_VDE2_LAT_ACTIVE		1
++#define CLK_VDE2_LAT_CKEN_ENG		2
++#define CLK_VDE2_VDEC_CKEN		3
++#define CLK_VDE2_VDEC_ACTIVE		4
++#define CLK_VDE2_VDEC_CKEN_ENG		5
++
++/* VENCSYS */
++#define CLK_VEN1_CKE0_LARB		0
++#define CLK_VEN1_CKE1_VENC		1
++#define CLK_VEN1_CKE2_JPGENC		2
++#define CLK_VEN1_CKE3_JPGDEC		3
++#define CLK_VEN1_CKE4_JPGDEC_C1		4
++#define CLK_VEN1_CKE5_GALS		5
++#define CLK_VEN1_CKE6_GALS_SRAM		6
++
++/* VENCSYS_C1 */
++#define CLK_VEN2_CKE0_LARB		0
++#define CLK_VEN2_CKE1_VENC		1
++#define CLK_VEN2_CKE2_JPGENC		2
++#define CLK_VEN2_CKE3_JPGDEC		3
++#define CLK_VEN2_CKE4_JPGDEC_C1		4
++#define CLK_VEN2_CKE5_GALS		5
++#define CLK_VEN2_CKE6_GALS_SRAM		6
++
++#endif /* _DT_BINDINGS_CLK_MEDIATEK_MT6897_H */
+--- a/include/dt-bindings/memory/mtk-memory-port.h
++++ b/include/dt-bindings/memory/mtk-memory-port.h
+@@ -6,11 +6,24 @@
+ #ifndef __DT_BINDINGS_MEMORY_MTK_MEMORY_PORT_H_
+ #define __DT_BINDINGS_MEMORY_MTK_MEMORY_PORT_H_
+ 
+-#define MTK_LARB_NR_MAX			32
++#define MTK_LARB_NR_MAX			64
+ 
++
++#define MTK_M4U_DOM_NR_MAX		16
++#define MTK_M4U_TAB_NR_MAX		16
++
++/* tab_id[23:20] + dom[19:16] + larb[10:5] + port[4:0] */
++#define TAB_ID				(0)
++
++#define MTK_M4U_PORT_ID(tab, dom, larb, port)	(((tab & 0xf) << 20) | ((dom & 0xf) << 16) |\
++						((larb & 0x3f) << 5) | (port & 0x1f))
++
++#define MTK_M4U_DOM_ID(dom, larb, port)	MTK_M4U_PORT_ID(TAB_ID, dom, larb, port)
+ #define MTK_M4U_ID(larb, port)		(((larb) << 5) | (port))
+-#define MTK_M4U_TO_LARB(id)		(((id) >> 5) & 0x1f)
++#define MTK_M4U_TO_LARB(id)		(((id) >> 5) & 0x3f)
+ #define MTK_M4U_TO_PORT(id)		((id) & 0x1f)
++#define MTK_M4U_TO_DOM(id)		(((id) >> 16) & 0xf)
++#define MTK_M4U_TO_TAB(id)		(((id) >> 20) & 0xf)
+ 
+ #define MTK_IFAIOMMU_PERI_ID(port)	MTK_M4U_ID(0, port)
+ 
+--- a/include/dt-bindings/power/mediatek,mt6897-power.h
++++ b/include/dt-bindings/power/mediatek,mt6897-power.h
+@@ -0,0 +1,42 @@
++/* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
++/*
++ * Copyright (c) 2026 buntOS contributors
++ */
++
++#ifndef _DT_BINDINGS_POWER_MEDIATEK_MT6897_POWER_H
++#define _DT_BINDINGS_POWER_MEDIATEK_MT6897_POWER_H
++
++#define MT6897_POWER_DOMAIN_MD			0
++#define MT6897_POWER_DOMAIN_CONN		1
++#define MT6897_POWER_DOMAIN_PEXTP_MAC0		2
++#define MT6897_POWER_DOMAIN_PEXTP_PHY0		3
++#define MT6897_POWER_DOMAIN_AUDIO		4
++#define MT6897_POWER_DOMAIN_ADSP_AO		5
++#define MT6897_POWER_DOMAIN_ADSP_TOP_DORMANT	6
++#define MT6897_POWER_DOMAIN_MM_INFRA		7
++#define MT6897_POWER_DOMAIN_MM_PROC_DORMANT	8
++#define MT6897_POWER_DOMAIN_ISP_VCORE		9
++#define MT6897_POWER_DOMAIN_ISP_MAIN		10
++#define MT6897_POWER_DOMAIN_ISP_DIP1		11
++#define MT6897_POWER_DOMAIN_VDE0		12
++#define MT6897_POWER_DOMAIN_VDE1		13
++#define MT6897_POWER_DOMAIN_VEN0		14
++#define MT6897_POWER_DOMAIN_VEN1		15
++#define MT6897_POWER_DOMAIN_CAM_VCORE		16
++#define MT6897_POWER_DOMAIN_CAM_MAIN		17
++#define MT6897_POWER_DOMAIN_CAM_MRAW		18
++#define MT6897_POWER_DOMAIN_CAM_SUBA		19
++#define MT6897_POWER_DOMAIN_CAM_SUBB		20
++#define MT6897_POWER_DOMAIN_CAM_SUBC		21
++#define MT6897_POWER_DOMAIN_CAM_CCU		22
++#define MT6897_POWER_DOMAIN_CAM_CCU_AO		23
++#define MT6897_POWER_DOMAIN_MDP0_SHUTDOWN	24
++#define MT6897_POWER_DOMAIN_MDP1_SHUTDOWN	25
++#define MT6897_POWER_DOMAIN_DIS0_SHUTDOWN	26
++#define MT6897_POWER_DOMAIN_DIS1_SHUTDOWN	27
++#define MT6897_POWER_DOMAIN_OVL0_SHUTDOWN	28
++#define MT6897_POWER_DOMAIN_OVL1_SHUTDOWN	29
++#define MT6897_POWER_DOMAIN_CSI_RX		30
++#define MT6897_POWER_DOMAIN_DP_TX		31
++
++#endif /* _DT_BINDINGS_POWER_MEDIATEK_MT6897_POWER_H */
+--- a/include/dt-bindings/reset/mediatek,mt6897-resets.h
++++ b/include/dt-bindings/reset/mediatek,mt6897-resets.h
+@@ -0,0 +1,17 @@
++/* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
++/*
++ * Copyright (c) 2026 buntOS contributors
++ */
++
++#ifndef _DT_BINDINGS_RESET_CONTROLLER_MT6897
++#define _DT_BINDINGS_RESET_CONTROLLER_MT6897
++
++/* UFSCFG_AO resets */
++#define MT6897_UFSAO_RST_UFS_MPHY		0
++
++/* UFSCFG_PDN resets */
++#define MT6897_UFSPDN_RST_UFS_UNIPRO		0
++#define MT6897_UFSPDN_RST_UFS_CRYPTO		1
++#define MT6897_UFSPDN_RST_UFSHCI		2
++
++#endif  /* _DT_BINDINGS_RESET_CONTROLLER_MT6897 */
+--- a/include/linux/mfd/mt6375.h
++++ b/include/linux/mfd/mt6375.h
+@@ -0,0 +1,14 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef __LINUX_MFD_MT6375_H
++#define __LINUX_MFD_MT6375_H
++
++#define MT6375_IRQ_PWR_RDY	0
++#define MT6375_IRQ_DETACH	1
++#define MT6375_IRQ_VBUS_OV	8
++#define MT6375_IRQ_CHG_TOUT	11
++#define MT6375_IRQ_PD_EVT	120
++
++#define MT6375_TCPC_BANK	0x000
++#define MT6375_PMU_BANK	0x100
++
++#endif
+--- a/include/linux/mfd/mt63x3_spmi/registers.h
++++ b/include/linux/mfd/mt63x3_spmi/registers.h
+@@ -0,0 +1,45 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Copyright (c) 2021 MediaTek Inc.
++ * Copyright (c) 2025 Collabora Ltd
++ */
++
++#ifndef __MFD_MT63X3_SPMI_REGISTERS_H__
++#define __MFD_MT63X3_SPMI_REGISTERS_H__
++
++/* MT6363 PMIC Registers */
++#define MT6363_REG_MISC_TOP_INT_CON0		0x37
++#define MT6363_REG_MISC_TOP_INT_STATUS0		0x43
++#define MT6363_REG_TOP_INT_STATUS1		0x4e
++#define MT6363_REG_PSC_TOP_INT_CON0		0x90f
++#define MT6363_REG_PSC_TOP_INT_STATUS0		0x91b
++#define MT6363_REG_BM_TOP_INT_CON0		0xc24
++#define MT6363_REG_BM_TOP_INT_STATUS0		0xc36
++#define MT6363_REG_HK_TOP_INT_CON0		0xf92
++#define MT6363_REG_HK_TOP_INT_STATUS0		0xf9e
++#define MT6363_REG_BUCK_TOP_INT_CON0		0x1411
++#define MT6363_REG_BUCK_TOP_INT_STATUS0		0x141d
++#define MT6363_REG_LDO_TOP_INT_CON0		0x1b11
++#define MT6363_REG_LDO_TOP_INT_STATUS0		0x1b29
++
++/* MT6368 PMIC Registers */
++#define MT6368_REG_MISC_TOP_INT_CON0		0x3b
++#define MT6368_REG_MISC_TOP_INT_STATUS0		0x47
++#define MT6368_REG_TOP_INT_STATUS1		0x52
++#define MT6368_REG_BUCK_TOP_INT_CON0		0x1411
++#define MT6368_REG_BUCK_TOP_INT_STATUS0		0x1417
++#define MT6368_REG_LDO_TOP_INT_CON0		0x1b12
++#define MT6368_REG_LDO_TOP_INT_STATUS0		0x1b24
++#define MT6368_REG_AUD_TOP_INT_CON0		0x231d
++#define MT6368_REG_AUD_TOP_INT_STATUS0		0x2323
++
++/* MT6373 PMIC Registers */
++#define MT6373_REG_MISC_TOP_INT_CON0		0x3c
++#define MT6373_REG_MISC_TOP_INT_STATUS0		0x48
++#define MT6373_REG_TOP_INT_STATUS1		0x53
++#define MT6373_REG_BUCK_TOP_INT_CON0		0x1411
++#define MT6373_REG_BUCK_TOP_INT_STATUS0		0x141d
++#define MT6373_REG_LDO_TOP_INT_CON0		0x1b10
++#define MT6373_REG_LDO_TOP_INT_STATUS0		0x1b22
++
++#endif /* __MFD_MT63X3_SPMI_REGISTERS_H__ */
+--- a/include/linux/regulator/mt6363-regulator.h
++++ b/include/linux/regulator/mt6363-regulator.h
+@@ -138,6 +138,7 @@
+ #define MT6363_RG_LDO_VSRAM_APU_VOSEL_ADDR	0x1b17
+ #define MT6363_RG_LDO_VSRAM_APU_VOSEL_MASK	GENMASK(6, 0)
+ #define MT6363_RG_VEMC_VOCAL_ADDR		0x1b1b
++#define MT6363_RG_VEMC_VOCAL_1_ADDR		0x1b1c
+ #define MT6363_RG_VEMC_VOCAL_MASK		GENMASK(3, 0)
+ #define MT6363_RG_LDO_VCN15_ADDR		0x1b57
+ #define MT6363_RG_LDO_VCN15_EN_BIT		0
+--- a/include/linux/regulator/mt6368-regulator.h
++++ b/include/linux/regulator/mt6368-regulator.h
+@@ -0,0 +1,113 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Copyright (c) 2021 MediaTek Inc.
++ * Copyright (c) 2026 buntOS contributors
++ */
++
++#include <linux/bits.h>
++
++#ifndef __LINUX_REGULATOR_MT6368_H
++#define __LINUX_REGULATOR_MT6368_H
++
++/* Register, relative to the regulators node */
++#define MT6368_TOP_CFG_ELR5			0x11b
++#define MT6368_TOP_CFG_ELR5_SHUTDOWN		BIT(0)
++#define MT6368_RG_BUCK0_EN_ADDR			0x210
++#define MT6368_RG_BUCK_VBUCK1_EN_BIT		1
++#define MT6368_RG_BUCK_VBUCK2_EN_BIT		2
++#define MT6368_RG_BUCK_VBUCK3_EN_BIT		3
++#define MT6368_RG_BUCK_VBUCK4_EN_BIT		4
++#define MT6368_RG_BUCK_VBUCK5_EN_BIT		5
++#define MT6368_RG_BUCK_VBUCK6_EN_BIT		6
++#define MT6368_RG_BUCK1_EN_ADDR			0x213
++#define MT6368_RG_BUCK_VPA_EN_BIT		3
++#define MT6368_RG_BUCK0_LP_ADDR			0x216
++#define MT6368_RG_BUCK_VBUCK1_LP_BIT		1
++#define MT6368_RG_BUCK_VBUCK2_LP_BIT		2
++#define MT6368_RG_BUCK_VBUCK3_LP_BIT		3
++#define MT6368_RG_BUCK_VBUCK4_LP_BIT		4
++#define MT6368_RG_BUCK_VBUCK5_LP_BIT		5
++#define MT6368_RG_BUCK_VBUCK6_LP_BIT		6
++#define MT6368_RG_BUCK1_LP_ADDR			0x219
++#define MT6368_RG_BUCK_VPA_LP_BIT		3
++#define MT6368_RG_BUCK_VBUCK1_VOSEL_ADDR	0x21d
++#define MT6368_RG_BUCK_VBUCK1_VOSEL_MASK	GENMASK(7, 0)
++#define MT6368_RG_BUCK_VBUCK2_VOSEL_ADDR	0x21e
++#define MT6368_RG_BUCK_VBUCK2_VOSEL_MASK	GENMASK(7, 0)
++#define MT6368_RG_BUCK_VBUCK3_VOSEL_ADDR	0x21f
++#define MT6368_RG_BUCK_VBUCK3_VOSEL_MASK	GENMASK(7, 0)
++#define MT6368_RG_BUCK_VBUCK4_VOSEL_ADDR	0x220
++#define MT6368_RG_BUCK_VBUCK4_VOSEL_MASK	GENMASK(7, 0)
++#define MT6368_RG_BUCK_VBUCK5_VOSEL_ADDR	0x221
++#define MT6368_RG_BUCK_VBUCK5_VOSEL_MASK	GENMASK(7, 0)
++#define MT6368_RG_BUCK_VBUCK6_VOSEL_ADDR	0x222
++#define MT6368_RG_BUCK_VBUCK6_VOSEL_MASK	GENMASK(7, 0)
++#define MT6368_RG_BUCK_VPA_VOSEL_ADDR		0x227
++#define MT6368_RG_BUCK_VPA_VOSEL_MASK		GENMASK(6, 0)
++#define MT6368_BUCK_TOP_KEY_PROT_LO		0x13f1
++#define MT6368_RG_BUCK0_FCCM_ADDR		0x1803
++#define MT6368_RG_VBUCK1_FCCM_BIT		0
++#define MT6368_RG_VBUCK2_FCCM_BIT		1
++#define MT6368_RG_VBUCK3_FCCM_BIT		2
++#define MT6368_RG_VBUCK4_FCCM_BIT		3
++#define MT6368_RG_VBUCK5_FCCM_ADDR		0x1863
++#define MT6368_RG_VBUCK5_FCCM_BIT		0
++#define MT6368_RG_VBUCK6_FCCM_ADDR		0x1872
++#define MT6368_RG_VBUCK6_FCCM_BIT		0
++/* The VPA mode set bit forces continuous conduction as FCCM does */
++#define MT6368_RG_VPA_FCCM_ADDR			0x1876
++#define MT6368_RG_VPA_FCCM_BIT			1
++#define MT6368_RG_LDO_VUSB_ADDR			0x1b91
++#define MT6368_RG_LDO_VAUX18_ADDR		0x1b9f
++#define MT6368_RG_LDO_VRF13_AIF_ADDR		0x1bd7
++#define MT6368_RG_LDO_VRF18_AIF_ADDR		0x1be5
++#define MT6368_RG_LDO_VANT18_ADDR		0x1bf3
++#define MT6368_RG_LDO_VIBR_ADDR			0x1c01
++#define MT6368_RG_LDO_VIO28_ADDR		0x1c0f
++#define MT6368_RG_LDO_VFP_ADDR			0x1c1d
++#define MT6368_RG_LDO_VTP_ADDR			0x1c57
++#define MT6368_RG_LDO_VMCH_ADDR			0x1c65
++#define MT6368_RG_LDO_VMCH_EINT_ADDR		0x1c73
++#define MT6368_RG_LDO_VMCH_EINT_EN		BIT(0)
++#define MT6368_RG_LDO_VMCH_EINT_POL		BIT(2)
++#define MT6368_RG_LDO_VMC_ADDR			0x1c74
++#define MT6368_RG_LDO_VAUD18_ADDR		0x1c82
++#define MT6368_RG_LDO_VCN33_1_ADDR		0x1c90
++#define MT6368_RG_LDO_VCN33_2_ADDR		0x1c9e
++#define MT6368_RG_LDO_VEFUSE_ADDR		0x1cd7
++#define MT6368_RG_LDO_EN_BIT			0
++#define MT6368_RG_LDO_LP_BIT			1
++#define MT6368_RG_VAUX18_VOCAL_ADDR		0x1d58
++#define MT6368_RG_VAUX18_VOSEL_ADDR		0x1d59
++#define MT6368_RG_VUSB_VOCAL_ADDR		0x1d64
++#define MT6368_RG_VUSB_VOSEL_ADDR		0x1d65
++#define MT6368_RG_VIBR_VOCAL_ADDR		0x1d68
++#define MT6368_RG_VIBR_VOSEL_ADDR		0x1d69
++#define MT6368_RG_VIO28_VOCAL_ADDR		0x1d6c
++#define MT6368_RG_VIO28_VOSEL_ADDR		0x1d6d
++#define MT6368_RG_VFP_VOCAL_ADDR		0x1d70
++#define MT6368_RG_VFP_VOSEL_ADDR		0x1d71
++#define MT6368_RG_VTP_VOCAL_ADDR		0x1d74
++#define MT6368_RG_VTP_VOSEL_ADDR		0x1d75
++#define MT6368_RG_VMCH_VOCAL_ADDR		0x1d78
++#define MT6368_RG_VMCH_VOSEL_ADDR		0x1d79
++#define MT6368_RG_VMC_VOCAL_ADDR		0x1d7c
++#define MT6368_RG_VMC_VOSEL_ADDR		0x1d7d
++#define MT6368_RG_VCN33_1_VOCAL_ADDR		0x1d80
++#define MT6368_RG_VCN33_1_VOSEL_ADDR		0x1d81
++#define MT6368_RG_VCN33_2_VOCAL_ADDR		0x1d84
++#define MT6368_RG_VCN33_2_VOSEL_ADDR		0x1d85
++#define MT6368_RG_VAUD18_VOCAL_ADDR		0x1d88
++#define MT6368_RG_VAUD18_VOSEL_ADDR		0x1d89
++#define MT6368_RG_VANT18_VOCAL_ADDR		0x1dd8
++#define MT6368_RG_VANT18_VOSEL_ADDR		0x1dd9
++#define MT6368_RG_VEFUSE_VOCAL_ADDR		0x1ddc
++#define MT6368_RG_VEFUSE_VOSEL_ADDR		0x1ddd
++#define MT6368_RG_VRF18_AIF_VOCAL_ADDR		0x1de0
++#define MT6368_RG_VRF18_AIF_VOSEL_ADDR		0x1de1
++#define MT6368_RG_VRF13_AIF_VOCAL_ADDR		0x1de9
++#define MT6368_RG_VRF13_AIF_VOSEL_ADDR		0x1dea
++#define MT6368_RG_LDO_VOCAL_MASK		GENMASK(3, 0)
++#define MT6368_RG_LDO_VOSEL_MASK		GENMASK(3, 0)
++
++#endif /* __LINUX_REGULATOR_MT6368_H */
+--- a/include/linux/remoteproc/mtk_vcp.h
++++ b/include/linux/remoteproc/mtk_vcp.h
+@@ -0,0 +1,64 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef __LINUX_MTK_VCP_H
++#define __LINUX_MTK_VCP_H
++#include <linux/types.h>
++
++struct device;
++struct mtk_vcp;
++#define MTK_VCP_IPI_MAX_PAYLOAD 64
++
++enum mtk_vcp_codec {
++	MTK_VCP_DECODER,
++	MTK_VCP_ENCODER,
++	MTK_VCP_CODEC_COUNT,
++};
++
++enum mtk_vcp_mem_id {
++	MTK_VCP_MEM_VDEC,
++	MTK_VCP_MEM_VENC,
++	MTK_VCP_MEM_LOGGER,
++	MTK_VCP_MEM_VDEC_PROP,
++	MTK_VCP_MEM_VENC_PROP,
++	MTK_VCP_MEM_VDEC_LOG,
++	MTK_VCP_MEM_VENC_LOG,
++	MTK_VCP_MEM_GCE,
++	MTK_VCP_MEM_COUNT,
++};
++
++struct mtk_vcp_mem {
++	void *cpu;
++	dma_addr_t dma;
++	size_t size;
++};
++
++/* Callbacks run in a threaded IRQ and must not register/unregister handlers. */
++typedef void (*mtk_vcp_ipi_handler_t)(void *priv, const void *data, size_t len);
++struct mtk_vcp *mtk_vcp_get(struct device *dev);
++void mtk_vcp_put(struct mtk_vcp *vcp);
++/* Reserve the codec engine before boot. The VCP serves several codec
++ * instances at once, so this is a reference count: every successful claim
++ * must be paired with exactly one release. Keep the reservation across
++ * reset/DRC and failed cleanup; release only after firmware and codec DMA
++ * are confirmed stopped.
++ */
++int mtk_vcp_claim(struct mtk_vcp *vcp, const void *owner);
++void mtk_vcp_release(struct mtk_vcp *vcp, const void *owner);
++int mtk_vcp_boot(struct mtk_vcp *vcp);
++int mtk_vcp_shutdown(struct mtk_vcp *vcp);
++bool mtk_vcp_is_offline(struct mtk_vcp *vcp);
++/* The caller holds a boot reference during allocation and retains the
++ * returned record until firmware release or confirmed processor shutdown.
++ */
++int mtk_vcp_alloc_workmem(struct mtk_vcp *vcp, size_t size, struct mtk_vcp_mem *mem);
++void mtk_vcp_free_workmem(struct mtk_vcp *vcp, struct mtk_vcp_mem *mem);
++/* Caller must keep a boot reference; callbacks during boot may also query SHM. */
++int mtk_vcp_get_mem(struct mtk_vcp *vcp, unsigned int id, struct mtk_vcp_mem *mem);
++int mtk_vcp_ipi_register(struct mtk_vcp *vcp, unsigned int codec,
++			 mtk_vcp_ipi_handler_t handler, void *priv);
++void mtk_vcp_ipi_unregister(struct mtk_vcp *vcp, unsigned int codec);
++int mtk_vcp_ipi_send(struct mtk_vcp *vcp, unsigned int codec,
++		     const void *data, size_t len);
++/* Decoder FRAME_BUFFER resource service; uses the decoder receive handler. */
++int mtk_vcp_vdec_resource_send(struct mtk_vcp *vcp,
++			       const void *data, size_t len);
++#endif
+--- a/include/linux/soc/mediatek/mtk-connsys.h
++++ b/include/linux/soc/mediatek/mtk-connsys.h
+@@ -0,0 +1,28 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * MediaTek connectivity subsystem (connsys) base power driver
++ */
++
++#ifndef __SOC_MEDIATEK_MTK_CONNSYS_H
++#define __SOC_MEDIATEK_MTK_CONNSYS_H
++
++#include <linux/types.h>
++
++struct device;
++struct mtk_connsys;
++
++/* The numbers are the bits of the status words passed to the secure firmware */
++enum mtk_connsys_radio {
++	MTK_CONNSYS_RADIO_BT = 0,
++	MTK_CONNSYS_RADIO_FM = 1,
++	MTK_CONNSYS_RADIO_GPS = 2,
++	MTK_CONNSYS_RADIO_WIFI = 3,
++};
++
++struct mtk_connsys *devm_mtk_connsys_get(struct device *dev);
++int mtk_connsys_power_on(struct mtk_connsys *cs, enum mtk_connsys_radio radio);
++void mtk_connsys_power_off(struct mtk_connsys *cs,
++			   enum mtk_connsys_radio radio);
++void mtk_connsys_get_emi(struct mtk_connsys *cs, phys_addr_t *addr, u32 *size);
++
++#endif /* __SOC_MEDIATEK_MTK_CONNSYS_H */
+--- a/include/linux/soc/mediatek/mtk-mutex.h
++++ b/include/linux/soc/mediatek/mtk-mutex.h
+@@ -69,6 +69,7 @@
+ 
+ struct mtk_mutex *mtk_mutex_get(struct device *dev);
+ int mtk_mutex_prepare(struct mtk_mutex *mutex);
++void mtk_mutex_clear(struct mtk_mutex *mutex);
+ void mtk_mutex_add_comp(struct mtk_mutex *mutex,
+ 			enum mtk_ddp_comp_id id);
+ void mtk_mutex_enable(struct mtk_mutex *mutex);
+--- a/include/linux/usb/tcpci.h
++++ b/include/linux/usb/tcpci.h
+@@ -216,6 +216,38 @@
+ 	unsigned char vbus_vsafe0v:1;
+ 	unsigned char cable_comm_capable:1;
+ 	unsigned char set_orientation:1;
++	/* Quirk: DRP toggling must present Rd on both CC pins (MT6375). */
++	unsigned int drp_cc_rd:1;
++	/*
++	 * Quirk: keep the same termination on both CC pins after polarity is
++	 * resolved.  MT6375's vendor driver leaves Rd/Rd (0x0A) on a sink;
++	 * the generic tcpci opens the unused CC (0x0E), and its BMC then
++	 * never receives a GoodCRC.
++	 */
++	unsigned int keep_cc_terminated:1;
++	/* Quirk: 0x30..0x4F must be read in one burst (MT6375). */
++	unsigned int rx_burst_32:1;
++	/*
++	 * Quirk: the chip discards a frame that is kicked while its PD PHY is
++	 * still finishing the previous message (vendor flag
++	 * TCPC_FLAGS_RETRY_CRC_DISCARD).  Re-kick the same buffer instead of
++	 * reporting the discard to tcpm.
++	 */
++	unsigned int retry_crc_discard:1;
++	/* Optional: serialise PD TX against the polled IRQ handler. */
++	struct mutex *io_lock;
++	/*
++	 * Optional: the TCPC lost its standard register block (e.g. MT6375
++	 * after VBUS attach).  Return true if the caller should skip the
++	 * tcpm reset because the config was restored in place.
++	 */
++	bool (*recover)(struct tcpci *tcpci, struct tcpci_data *data);
++	/*
++	 * Called before every PD TX and before enabling PD RX.  MT6375 needs
++	 * its BMC PHY LDO/oscillator re-armed and PRLRSTB pulsed here; the
++	 * vendor does the same when leaving low power.
++	 */
++	int (*pre_transfer)(struct tcpci *tcpci, struct tcpci_data *data);
+ 
+ 	int (*init)(struct tcpci *tcpci, struct tcpci_data *data);
+ 	int (*set_vconn)(struct tcpci *tcpci, struct tcpci_data *data,
+@@ -237,6 +269,9 @@
+ struct tcpm_port;
+ struct tcpm_port *tcpci_get_tcpm_port(struct tcpci *tcpci);
+ 
++/* OPD: MT6375 TCPC instance, used by the charger driver for BC1.2 gating. */
++struct tcpm_port *mt6375_tcpm_port(void);
++
+ static inline enum typec_cc_status tcpci_to_typec_cc(unsigned int cc, bool sink)
+ {
+ 	switch (cc) {
+--- a/include/linux/usb/tcpm.h
++++ b/include/linux/usb/tcpm.h
+@@ -29,7 +29,13 @@
+ };
+ 
+ /* Time to wait for TCPC to complete transmit */
+-#define PD_T_TCPC_TX_TIMEOUT	100		/* in ms	*/
++/*
++ * MT6375 over the 100 kHz i2c-pio bus reports TX completion 100-350 ms
++ * after the frame.  The 100 ms upstream budget made tcpm treat a late
++ * TX_SUCCESS/TX_FAILED as -ETIMEDOUT and escalate to HardReset, merging
++ * the real alert into the next exchange.
++ */
++#define PD_T_TCPC_TX_TIMEOUT	500		/* in ms	*/
+ #define PD_ROLE_SWAP_TIMEOUT	(MSEC_PER_SEC * 10)
+ #define PD_AUG_PSY_CTRL_TIMEOUT	(MSEC_PER_SEC * 10)
+ 
+@@ -142,6 +148,8 @@
+ 			enum typec_cc_polarity polarity);
+ 	int (*get_cc)(struct tcpc_dev *dev, enum typec_cc_status *cc1,
+ 		      enum typec_cc_status *cc2);
++	/* TCPCI CC_STATUS.TERM: cable/partner termination detected */
++	bool (*get_cc_term)(struct tcpc_dev *dev);
+ 	int (*set_polarity)(struct tcpc_dev *dev,
+ 			    enum typec_cc_polarity polarity);
+ 	int (*set_orientation)(struct tcpc_dev *dev,
+@@ -190,6 +198,9 @@
+ void tcpm_tcpc_reset(struct tcpm_port *port);
+ void tcpm_port_clean(struct tcpm_port *port);
+ bool tcpm_port_is_toggling(struct tcpm_port *port);
++
++/* OPD: let the out-of-tree charger driver gate BC1.2 on the power role. */
++bool tcpm_pwr_role_is_sink(struct tcpm_port *port);
+ void tcpm_port_error_recovery(struct tcpm_port *port);
+ 
+ #endif /* __LINUX_USB_TCPM_H */
+--- a/include/soc/mediatek/smi.h
++++ b/include/soc/mediatek/smi.h
+@@ -25,6 +25,14 @@
+ 	unsigned char  bank[32];
+ };
+ 
++/* The vendor SMI debug helper is not part of the mainline driver; the
++ * MT6895/MT6897 IOMMU port calls it only on TLB-flush timeouts.
++ */
++static inline s32 mtk_smi_dbg_hang_detect(const char *user)
++{
++	return 0;
++}
++
+ #endif
+ 
+ #endif

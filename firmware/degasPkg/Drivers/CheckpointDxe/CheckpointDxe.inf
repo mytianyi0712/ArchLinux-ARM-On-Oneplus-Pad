@@ -1,0 +1,68 @@
+[Defines]
+ INF_VERSION=0x00010005
+ BASE_NAME=DegasCheckpointDxe
+ FILE_GUID=8637a751-179a-4e47-9367-a37133710e0e
+ MODULE_TYPE=DXE_DRIVER
+ ENTRY_POINT=CheckpointEntry
+[Sources]
+ Checkpoint.c
+ CpuProbe.S
+ CpuProbe.h
+ CpuCacheVisibility.S
+ CpuCacheVisibility.h
+ CpuCoherentProbe.S
+ CpuCoherentTest.h
+ CpuObserverMap.h
+ NativeTranslation.S
+ CpuDvfsSnapshot.h
+ UefiCsramSnapshot.h
+ UefiCsramJournal.h
+ DvfsPmuRead.S
+ CpuDvfsStep.h
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  SiliciumPkg/SiliciumPkg.dec
+[LibraryClasses]
+ UefiDriverEntryPoint
+ UefiBootServicesTableLib
+ SerialPortLib
+ TimerLib
+ DebugLib
+ PrintLib
+ ArmSmcLib
+ ArmLib
+ CacheMaintenanceLib
+ BaseLib
+ IoLib
+ MemoryAllocationLib
+ BaseMemoryLib
+ DevicePathLib
+ UefiBootManagerLib
+ FdtLib
+[Protocols]
+ gEfiCpuArchProtocolGuid
+ gEfiBdsArchProtocolGuid
+ gEfiGraphicsOutputProtocolGuid
+ gEfiTimerArchProtocolGuid
+ gEfiMetronomeArchProtocolGuid
+ gEfiBlockIoProtocolGuid
+ gEfiDevicePathProtocolGuid
+ gEfiPartitionInfoProtocolGuid
+ gEfiSimpleFileSystemProtocolGuid
+  gEfiLoadedImageProtocolGuid
+ gEfiSimpleTextOutProtocolGuid
+ gEfiDxeSmmReadyToLockProtocolGuid
+  gEfiLoadFile2ProtocolGuid
+  gDegasUfsBootProtocolGuid
+[Guids]
+ gEfiSmbiosTableGuid
+ gEfiSmbios3TableGuid
+ gEfiEndOfDxeEventGroupGuid
+ gEfiEventExitBootServicesGuid
+ gEfiEventBeforeExitBootServicesGuid
+ gEventExitBootServicesFailedGuid
+ gFdtTableGuid
+ gLinuxEfiInitrdMediaGuid
+[Depex]
+ gEfiGraphicsOutputProtocolGuid AND gEfiTimerArchProtocolGuid AND gEfiMetronomeArchProtocolGuid

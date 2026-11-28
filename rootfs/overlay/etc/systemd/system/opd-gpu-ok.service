@@ -1,0 +1,7 @@
+[Unit]
+Description=OPD2407 GPU: retired fixed-delay counter clear (no-op)
+After=opd-gpu.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/true

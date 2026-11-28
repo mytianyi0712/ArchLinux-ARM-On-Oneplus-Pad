@@ -1,0 +1,20 @@
+# License
+
+This repository contains work under different licenses. The license of a file is
+the one stated in its SPDX header, or the one that applies to its directory:
+
+| Path | License |
+|---|---|
+| `firmware/` (UEFI platform package and Mu patches) | BSD-2-Clause-Patent, see `firmware/LICENSE` |
+| `kernel/`, `initramfs/`, `rootfs/`, `scripts/` | GPL-2.0-only, see `LICENSES/GPL-2.0-only.txt` |
+| `userspace/` | GPL-2.0-or-later unless a file says otherwise |
+| `docs/` | CC BY-SA 4.0 |
+
+The UEFI code is derived from Project Mu, Mu-Silicium and EDK2 and keeps the
+copyright notices of those projects. The Linux patches and drivers are derived
+from the Linux kernel (GPL-2.0-only) and from the vendors' GPL-2.0 releases;
+original copyright notices remain in force. Third-party components keep their
+own licenses.
+
+This project is not affiliated with or endorsed by OnePlus, OPPO, MediaTek or
+Microsoft. Device firmware and vendor code remain the property of their owners.

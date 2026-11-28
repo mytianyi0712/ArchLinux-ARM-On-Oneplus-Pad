@@ -1,0 +1,264 @@
+#!/bin/sh
+# OPD2407 boot-time WiFi association doctor.
+#
+# Some boots come up with wlan0, firmware running and scans working, but every
+# authentication frame goes unacknowledged on both bands until the machine is
+# rebooted.  NetworkManager then waits for its next scheduled scan (about 60 s)
+# before it even tries, which is exactly the window in which the failure shows
+# up; boots that associate on the first scan (about 8 s after boot) have never
+# shown it.
+#
+# This runs once per boot and:
+#   1. asks NetworkManager to associate immediately if it is still idle;
+#   2. if auth frames time out, records the state, resets the WF part through
+#      mt76's chip_reset, and lets NetworkManager retry;
+#   3. if that does not help, retries once with a temporary cloned MAC, to tell
+#      an AP-side client entry apart from a local RF/firmware state;
+#   4. if that still does not help, reloads mt7921soc once (full probe, PHY
+#      calibration and firmware start) and lets NetworkManager retry.
+#
+# It never reboots and never runs more than once per boot.  Every decision is
+# appended to /var/log/opd-wifi-doctor.log, and the pre-recovery state goes to
+# /var/log/wifi-boot-diag.log through wifi-boot-diag --force.
+set -u
+
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+LOG=/var/log/opd-wifi-doctor.log
+CON=${OPD_WIFI_CONNECTION:-华风夏韵}
+DBG=/sys/kernel/debug/ieee80211/phy0/mt76
+MARK=/run/opd-wifi-doctor.done
+DRY=${OPD_WIFI_DOCTOR_DRY_RUN:-0}
+BOOT=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo unknown)
+
+log() {
+	echo "$(date -Is) boot=$BOOT uptime=$(cut -d. -f1 /proc/uptime)s $*" >>"$LOG" 2>&1
+}
+
+size_cap() {
+	[ -f "$LOG" ] || return 0
+	[ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -gt 1000000 ] && : >"$LOG"
+	return 0
+}
+
+connected() {
+	iw dev wlan0 link 2>/dev/null | grep -q '^Connected to'
+}
+
+nm_state() {
+	nmcli -t -g GENERAL.STATE device show wlan0 2>/dev/null | cut -d' ' -f1
+}
+
+auth_timeouts() {
+	journalctl -b -k --no-pager 2>/dev/null |
+		grep -c 'authentication with .* timed out' 2>/dev/null || true
+}
+
+activating() {
+	case "$1" in
+	40|50|60|70|80|90|110) return 0 ;;
+	esac
+	return 1
+}
+
+capture() {
+	# wifi-boot-diag --force writes link/queues/tx_stats/scan/dmesg.
+	timeout 40 /usr/local/sbin/wifi-boot-diag --force >/dev/null 2>&1 || true
+	{
+		echo "==== opd-wifi-doctor capture: $1 $(date -Is) boot=$BOOT"
+		echo "-- link";     iw dev wlan0 link 2>&1
+		echo "-- info";     iw dev wlan0 info 2>&1
+		echo "-- power";    iw dev wlan0 get power_save 2>&1
+		echo "-- nm";       nmcli device status 2>&1
+		echo "-- addr";     ip -4 addr show wlan0 2>&1
+		echo "-- timeouts"; auth_timeouts
+		echo "-- kernel wifi"
+		journalctl -b -k --no-pager 2>/dev/null |
+			grep -E 'mt7921soc|wlan0:|ieee80211 phy0' | tail -400
+	} >>"$LOG" 2>&1
+}
+
+wait_connected() {
+	# $1: seconds
+	i=0
+	while [ "$i" -lt "$1" ]; do
+		connected && return 0
+		sleep 1
+		i=$((i + 1))
+	done
+	connected
+}
+
+do_reset() {
+	if [ "$DRY" = 1 ]; then log "dry-run: would write 1 to chip_reset"; return 1; fi
+	[ -w "$DBG/chip_reset" ] || { log "chip_reset not writable"; return 1; }
+	log "step 1: chip_reset"
+	echo 1 >"$DBG/chip_reset" 2>>"$LOG" || { log "chip_reset write failed"; return 1; }
+	wait_connected 35 && { log "step 1: connected after chip_reset"; return 0; }
+	log "step 1: still not connected after chip_reset"
+	return 1
+}
+
+do_mac() {
+	newmac=$(od -An -N6 -tu1 /dev/urandom |
+		awk '{printf "02:%02x:%02x:%02x:%02x:%02x", $2, $3, $4, $5, $6}')
+	log "step 2: temporary cloned MAC $newmac"
+	if [ "$DRY" = 1 ]; then log "dry-run: would try cloned MAC"; return 1; fi
+	nmcli connection modify "$CON" 802-11-wireless.cloned-mac-address "$newmac" >>"$LOG" 2>&1 || {
+		log "step 2: could not set cloned MAC"
+		return 1
+	}
+	nmcli --wait 25 connection up "$CON" >>"$LOG" 2>&1 || true
+	if wait_connected 25; then
+		nmcli connection modify "$CON" 802-11-wireless.cloned-mac-address "" >>"$LOG" 2>&1 || true
+		log "step 2: connected with cloned MAC (AP-side state suspected); property restored"
+		return 0
+	fi
+	nmcli connection modify "$CON" 802-11-wireless.cloned-mac-address "" >>"$LOG" 2>&1 || true
+	log "step 2: still not connected with cloned MAC; property restored"
+	return 1
+}
+
+do_reload() {
+	log "step 3: reload mt7921soc"
+	if [ "$DRY" = 1 ]; then log "dry-run: would reload mt7921soc"; return 1; fi
+	timeout 25 systemctl stop NetworkManager wpa_supplicant >>"$LOG" 2>&1 || true
+	if ! timeout 25 modprobe -r mt7921soc >>"$LOG" 2>&1; then
+		log "step 3: mt7921soc did not unload; restarting NetworkManager"
+		timeout 25 systemctl start NetworkManager >>"$LOG" 2>&1 || true
+		return 1
+	fi
+	if ! timeout 25 modprobe mt7921soc >>"$LOG" 2>&1; then
+		log "step 3: mt7921soc did not load again"
+		timeout 25 systemctl start NetworkManager >>"$LOG" 2>&1 || true
+		return 1
+	fi
+	i=0
+	while [ ! -e /sys/class/net/wlan0 ] && [ "$i" -lt 40 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	timeout 25 systemctl start NetworkManager >>"$LOG" 2>&1 || true
+	if [ ! -e /sys/class/net/wlan0 ]; then
+		log "step 3: wlan0 did not come back after reload"
+		return 1
+	fi
+	nmcli --wait 20 connection up "$CON" >>"$LOG" 2>&1 || true
+	if wait_connected 45; then
+		log "step 3: connected after module reload"
+		return 0
+	fi
+	log "step 3: still not connected after module reload"
+	return 1
+}
+
+main() {
+	size_cap
+
+	if [ -e "$MARK" ]; then
+		log "already handled in this boot; exit"
+		return 0
+	fi
+	: >"$MARK"
+
+	if ! nmcli radio wifi 2>/dev/null | grep -qi 'enabled'; then
+		i=0
+		while [ "$i" -lt 10 ]; do
+			state=$(nmcli radio wifi 2>/dev/null || true)
+			case "$state" in
+			enabled) break ;;
+			disabled)
+				log "wifi radio is disabled; leaving it alone"
+				return 0
+				;;
+			esac
+			sleep 1
+			i=$((i + 1))
+		done
+	fi
+
+	i=0
+	while [ ! -e /sys/class/net/wlan0 ] && [ "$i" -lt 45 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	if [ ! -e /sys/class/net/wlan0 ]; then
+		log "wlan0 did not appear within 45 s; nothing to recover"
+		return 0
+	fi
+
+	# Give NetworkManager its normal chance first: a healthy boot associates
+	# about 3 s after wlan0 appears.  Never step in before 25 s of uptime, so
+	# a normal first activation is not raced; a failed boot is still idle at
+	# 40 s, which leaves plenty of room.
+	i=0
+	while [ "$i" -lt 25 ]; do
+		connected && { log "connected without help"; return 0; }
+		[ "$(cut -d. -f1 /proc/uptime)" -ge 25 ] && break
+		sleep 1
+		i=$((i + 1))
+	done
+	connected && { log "connected without help"; return 0; }
+
+	# Only step in when NetworkManager is idle and has not started an
+	# activation of its own.
+	i=0
+	while [ "$i" -lt 6 ]; do
+		connected && { log "connected without help"; return 0; }
+		st=$(nm_state)
+		case "$st" in
+		10|20|30|100|'') ;;	# unavailable/disconnected/activated: not activating
+		*) sleep 5; i=$((i + 1)); continue ;;
+		esac
+		break
+	done
+	connected && { log "connected without help"; return 0; }
+	if activating "$(nm_state)"; then
+		log "NetworkManager is still activating; leaving it alone"
+		return 0
+	fi
+
+	if [ "$DRY" = 1 ]; then
+		log "dry-run: nm state ${st:-?}; would force association"
+	else
+		log "nm state ${st:-?} after wlan0 appeared; forcing one association"
+		nmcli device wifi rescan >>"$LOG" 2>&1 || true
+		nmcli --wait 25 connection up "$CON" >>"$LOG" 2>&1 || true
+	fi
+	connected && { log "connected after forced association"; return 0; }
+
+	# An auth attempt either connects or times out within a second or two.
+	# Wait for one more activation window before deciding that nothing was
+	# attempted at all.
+	i=0
+	while [ "$i" -lt 4 ] && [ "$(auth_timeouts)" -eq 0 ]; do
+		connected && { log "connected after forced association"; return 0; }
+		activating "$(nm_state)" || break
+		sleep 5
+		i=$((i + 1))
+	done
+	connected && { log "connected after forced association"; return 0; }
+
+	if [ "$(auth_timeouts)" -eq 0 ]; then
+		log "not connected and no auth timed out; leaving it alone"
+		return 0
+	fi
+
+	capture "before recovery"
+	log "auth timed out $(auth_timeouts) time(s); starting bounded recovery"
+
+	do_reset && return 0
+	capture "after chip_reset"
+	do_mac && return 0
+	capture "after cloned MAC"
+	do_reload && return 0
+	capture "after module reload"
+
+	if connected; then
+		log "connected at the end of recovery"
+	else
+		log "recovery exhausted; leaving the machine alone (no reboot)"
+	fi
+	return 0
+}
+
+main "$@"

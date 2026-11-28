@@ -1,0 +1,8 @@
+[Unit]
+Description=OPD xhci role binder
+After=opd-charger.service
+[Service]
+ExecStart=/bin/sh /root/opd-xhci-role.sh
+Restart=always
+[Install]
+WantedBy=multi-user.target

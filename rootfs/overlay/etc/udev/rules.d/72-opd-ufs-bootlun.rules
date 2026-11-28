@@ -1,0 +1,11 @@
+# OPD2407: all UFS logical units report the same ID_MODEL/ID_SERIAL, so UDisks
+# merges them into one Drive (VPD = model + serial). Its Size is taken from
+# whichever LUN is added first, which can be the 4 MiB boot LUN -> GNOME
+# Settings -> About showed "4.2 MB".
+#
+# Give LUN0/LUN1 (boot LUNs) their own shared ID_SERIAL so they always form a
+# separate Drive and never shadow the real disk. LUN2 keeps the original
+# udev identity and gets its own Drive of ~255.9 GB, which is what About sums.
+# UDISKS_IGNORE also hides the boot LUN block devices from GNOME Disks.
+ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="sd*", KERNELS=="0:0:0:0", ENV{UDISKS_IGNORE}="1", ENV{ID_SERIAL}="1SKhynix-bootlun"
+ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="sd*", KERNELS=="0:0:0:1", ENV{UDISKS_IGNORE}="1", ENV{ID_SERIAL}="1SKhynix-bootlun"

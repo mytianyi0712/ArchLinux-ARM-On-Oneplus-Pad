@@ -1,0 +1,13 @@
+[Unit]
+Description=OPD2407 NT36532 touch firmware (after the panel modeset)
+After=display-manager.service
+Wants=display-manager.service
+
+[Service]
+Type=simple
+Restart=always
+RestartSec=5
+ExecStart=/usr/local/bin/opd-touch-load
+
+[Install]
+WantedBy=graphical.target

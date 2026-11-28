@@ -1,0 +1,7 @@
+{
+  "uuid": "oplus-pen@mytianyi",
+  "name": "OPPO Pen",
+  "description": "OPPO / OnePlus Pencil battery level, connection state and side button settings",
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
+  "version": 1
+}

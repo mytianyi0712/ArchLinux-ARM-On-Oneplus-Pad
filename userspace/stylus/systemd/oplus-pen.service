@@ -1,0 +1,13 @@
+[Unit]
+Description=OPPO / OnePlus Pencil daemon
+After=bluetooth.service
+
+[Service]
+Type=simple
+ExecStart=/home/mytianyi/.local/bin/oplus-pen-daemon.py
+Restart=on-failure
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

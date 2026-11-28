@@ -1,0 +1,16 @@
+[Unit]
+Description=OPD2407 camera stack (IOMMU + SENINF + CAMSV)
+After=local-fs.target systemd-modules-load.service
+Before=display-manager.service
+ConditionPathExists=/root/cam-app/cam-libcamera.sh
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh /root/cam-app/cam-libcamera.sh
+StandardOutput=append:/root/cam/camera-boot.log
+StandardError=append:/root/cam/camera-boot.log
+TimeoutStartSec=90
+
+[Install]
+WantedBy=multi-user.target

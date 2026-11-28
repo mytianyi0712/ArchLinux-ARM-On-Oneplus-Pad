@@ -1,0 +1,8 @@
+[Unit]
+Description=Read-only WiFi state snapshot (no module rollback)
+After=opd-wifi.service NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/opd-wifi-rollback.sh
+Nice=10

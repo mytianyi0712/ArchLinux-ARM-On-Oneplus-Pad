@@ -1,0 +1,11 @@
+[Unit]
+Description=OPD2407 MT6363 power key (KEY_WAKEUP)
+After=systemd-udevd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/opd-keys-load
+
+[Install]
+WantedBy=multi-user.target

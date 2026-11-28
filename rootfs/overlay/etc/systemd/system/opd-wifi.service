@@ -1,0 +1,9 @@
+[Unit]
+Description=OPD2407 WiFi bring-up
+After=systemd-modules-load.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/opd-wifi-up.sh
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target

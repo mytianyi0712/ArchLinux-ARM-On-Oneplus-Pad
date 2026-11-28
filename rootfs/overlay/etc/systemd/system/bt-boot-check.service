@@ -1,0 +1,16 @@
+[Unit]
+Description=Bluetooth boot health check (read-only)
+Documentation=file:/var/log/bt-doctor.log
+After=bluetooth.service
+Wants=bluetooth.service
+
+[Service]
+Type=oneshot
+# Read-only check.  --fix is reserved for a human: the boot path must never
+# restart bluetoothd, reset HCI or unload the driver just because no device is
+# nearby or the user powered the adapter off.
+ExecStart=/bin/sh -c 'sleep 45; exec /usr/local/sbin/bt-doctor'
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

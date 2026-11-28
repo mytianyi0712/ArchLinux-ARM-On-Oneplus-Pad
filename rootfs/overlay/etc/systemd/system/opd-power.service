@@ -1,0 +1,11 @@
+[Unit]
+Description=OPD2407 idle lock + backlight-off (TDDI-safe screen off)
+After=systemd-user-sessions.service
+
+[Service]
+ExecStart=/usr/local/bin/opd-power
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

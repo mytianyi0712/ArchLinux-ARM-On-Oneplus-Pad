@@ -1,0 +1,16 @@
+[Unit]
+Description=OPD2407 GPU: GPUEB power-on, MFG clock gate, panthor
+After=systemd-udevd.service local-fs.target
+Before=display-manager.service
+ConditionPathExists=/usr/local/lib/opd-gpu/opd_gpu_pwr.ko
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/usr/local/sbin/opd-gpu-guard.sh
+ExecStart=/sbin/insmod /usr/local/lib/opd-gpu/opd_gpu_pwr.ko
+ExecStart=/usr/sbin/modprobe panthor
+ExecStartPost=/usr/local/sbin/opd-gpu-verify.sh
+
+[Install]
+WantedBy=graphical.target
