@@ -16,6 +16,17 @@ sudo pacman -S android-tools git python clang lld llvm aarch64-linux-gnu-binutil
 - 主机没有 `bc` 时，用一个只生成 `timeconst.h` 的 shim 放到 `PATH` 前面。
 - 构建至少给主机留 4 个线程：16 核用 `-j12`。
 
+### 构建坑（已踩过）
+
+- **复制 `O=` 构建树后清理 `built-in.a`**：某个驱动以前是 `=y`、后来改 `=m` 时，
+  `build/<dir>/built-in.a` 和 `.built-in.a.cmd` 仍保留旧对象；重链 `vmlinux` 会继续
+  把它内置，随后 `make modules` 的 modpost 报
+  `symbol ... exported twice. Previous export was in vmlinux`。处理：删掉对应目录的
+  `built-in.a`，跑 `make ... vmlinux` 重链，再 `make ... modules`。
+- **单模块 `.ko` 目标会 modpost 失败**：用 `make modules`，不要只 `make path/foo.ko`。
+- **Mu_Basecore 必须是 LF**：CRLF 会让 EDK2 BaseTools 解析失败；`BaseTools` 的
+  `-Werror` 建议去掉。`aarch64-linux-gnu-` 前缀的工具可从 Arch `extra` 包提取。
+
 ## 1. Linux 内核
 
 ```bash

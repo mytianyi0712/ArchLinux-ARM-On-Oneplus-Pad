@@ -83,6 +83,15 @@ mu/Build/degasPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd
 把它放回 boot 镜像的 UEFI payload（`0x200000`，gzip 后回填 `kernel_size`），
 或直接使用 `output/images/*.img`（已包含 UEFI + 内核 + DTB）。
 
+### 构建提示
+
+- `Mu_Basecore` 必须是 LF 行尾；CRLF 会让 BaseTools 解析失败。
+- `BaseTools` 的 `-Werror` 建议去掉；`aarch64-linux-gnu-` 前缀工具可用 Arch
+  `extra` 包里的 aarch64 binutils。
+- FD 基址 `0x40200000`、大小 2 MiB；boot 镜像里的 UEFI console 可通过
+  pstore/ramoops 读取（`/sys/fs/pstore/console-ramoops-0`）。
+- 自建 shim 把 FD 放在 boot 镜像的 `0x200000`（解压后 payload 内）。
+
 ## 已知限制
 
 顶层 Mu 的三个 donor 补丁——SEC 栈交接、framebuffer stride、SEC 显示区保留——
