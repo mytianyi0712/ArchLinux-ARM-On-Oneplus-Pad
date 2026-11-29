@@ -1,175 +1,181 @@
 # 安装、刷写与回滚
 
-> 刷写会改写启动分区。**先备份**，再确认镜像 SHA256，再确认设备当前槽位。
-> 本机原厂 Android 的完整分区备份在仓库外的 `备份/partitions/`，清单是
-> `备份/manifest.tsv`。
+刷写过程会改写设备的启动分区。在动手之前，请务必完成三项准备：**完整备份原厂分区**、**核对目标镜像的 SHA256**、**确认两个 A/B 槽位写入的是各自对应的镜像变体**。
 
-## 0. 风险与前提
+---
 
-- bootloader 已解锁（`secure:no`）。设备不支持 `fastboot boot` / `fastboot fetch`，
-  只能 `flash`。
-- 不要执行 `fastboot reboot recovery`：它会把 `misc` 的 BCB 写成 `boot-recovery`，
-  而 Linux 不消费该标志，LK 又会先处理 BCB，最终 fastboot 入口会永久消失。
-- 不要在没有带内通道（UMS / 串口 / SSH）时写 `misc`。
-- 不要把 `userdata`、`super`、`metadata`、`vbmeta` 当作普通分区反复重刷；
-  每次写之前确认分区名、大小和镜像 SHA256。
-- 两个槽必须刷同一份完整镜像。UEFI 按当前槽读 OPDL/Image/DTB。
+## 刷写前须知
 
-## 1. 主机准备
+- **Bootloader 状态**：需要已解锁 Bootloader（`secure:no`）。OPD2407 的 fastboot **不支持** `fastboot boot` 或 `fastboot fetch`，只能通过 `fastboot flash` 写入分区。
+- **切勿执行 `fastboot reboot recovery`**：该命令会在 `misc` 分区写入 `boot-recovery` BCB 标志；Linux 系统启动后不会清除这一标志，而原厂 LK 会优先解析它，最终导致设备每次重启都尝试进 recovery 并丢失正常的 fastboot 入口。
+- **谨慎操作 `misc` 分区**：在没有串口、UMS 或 SSH 等有效应急通道的情况下，不要主动修改 `misc`。
+- **双槽载荷一致、UEFI 各自保留**：UEFI 会读取 `misc` 中记录的当前活动槽位并从对应分区加载内核和 DTB，因此两槽的 `Image`/`DTB` 必须相同。r221 起 `boot_a` 与 `boot_b` 各有一个镜像变体，内嵌的 UEFI FD 分别沿用两槽原值；不要用 `-a` 变体刷 `boot_b`，也不要用单个文件 `both` 覆盖两槽。
+- **`misc` 只在必要时动**：当前 `misc` 记录 slot=b，刷写脚本不读写 `misc`；只有此前手动改过槽位时才需要从备份恢复 `misc.img`，且必须确保有串口/UMS 等应急通道。
+- **切勿随意覆盖关键原厂分区**：`vbmeta`、`dtbo`、`init_boot`、`vendor_boot` 与 `super` 等分区在刷写前请反复核对名称与大小。
+
+---
+
+## 1. 主机环境准备
+
+在 Arch Linux 主机上安装 `adb` 与 `fastboot`（如需自行编译内核/固件，也可一并安装编译链）：
 
 ```bash
-# Arch Linux
 sudo pacman -S android-tools git python clang lld llvm aarch64-linux-gnu-binutils \
                dtc bc flex bison openssl
 ```
 
-需要能访问设备的 `adb` / `fastboot`。如果 `ssh pad` 报
-`Bad owner or permissions on /etc/ssh/ssh_config.d/...`，用：
+---
+
+## 2. 备份原厂分区（首次刷机必做）
+
+如果平板仍运行原厂 Android 且已获取 root 权限（例如 SukiSU），可以通过 USB 调试直接导出原厂分区镜像（请将备份目录放在仓库之外，例如 `~/opd2407-backup`）：
 
 ```bash
-ssh -F /dev/null -i ~/.ssh/opd2407_ed25519 -o StrictHostKeyChecking=no root@10.0.0.202
-```
-
-## 2. 备份原厂分区（第一次刷机前必做）
-
-设备运行原厂 Android、已 root（SukiSU）时：
-
-```bash
-# 在仓库目录外准备一个备份目录
 ./scripts/backup-partitions.sh ~/opd2407-backup
 ```
 
-脚本会：
-
-1. 用 `adb shell su -c dd` 逐个 dump 分区；
-2. 记录 `name / size / sha256 / device_size / status` 到 `manifest.tsv`；
-3. 失败自动重试 3 次，已完成的文件跳过。
-
-至少要确认以下分区是 `ok`：
-
-```text
-boot_a boot_b vbmeta_a vbmeta_b init_boot_a init_boot_b dtbo_a dtbo_b
-misc boot_para super userdata
-```
-
-`super` 和 `userdata` 很大（约 12 GB + 240 GB），如果不打算回 Android 可以只备份
-前 9 个；但 `boot_a`/`boot_b`/`vbmeta_*` 必须完整。
-
-没有 root 时，用 UMS：UEFI 的 initramfs 会建一个 UMS gadget，主机上出现
-`/dev/sdX`，用 `dd` 读整个分区并记录 SHA256。两种方式都要保留 `manifest.tsv`。
-
-## 3. 获取或构建镜像
-
-当前版本产物在 `output/images/`：
-
-```text
-boot-r220-larb29.img                 # 完整 boot 镜像（A/B 通用）
-SILICIUM_UEFI-opd2407-r214.fd        # 仅 UEFI FD，调试用
-Image-r206                           # 内核
-opd2407-r220.dtb                     # DTB
-```
-
-自己构建见 [`build.md`](build.md)。刷之前核对：
+脚本会通过 `adb exec-out` 逐个读取分区并生成 `manifest.tsv` 记录大小与 SHA256（失败会自动重试 3 次，已完整备份的分区会自动跳过）。若希望同时备份约 12 GB 的 `super` 与 240 GB 的 `userdata` 以便日后无损还原完整 Android 系统，可加上 `--full` 参数：
 
 ```bash
-sha256sum output/images/boot-r220-larb29.img
-# 7c030d2e0e3aa1de19ac77e61ffc50812bc3ab5b675c640b4341cf190885c354
+./scripts/backup-partitions.sh ~/opd2407-backup --full
 ```
 
-## 4. 进入 fastboot
+至少应确保以下核心分区在 `manifest.tsv` 中的状态全部为 `ok`：
+
+```text
+boot_a boot_b vbmeta_a vbmeta_b init_boot_a init_boot_b dtbo_a dtbo_b misc boot_para
+```
+
+> 若 Android 侧没有 root 权限，也可先保留一份可进系统的环境，在进入 Linux initramfs 后通过暴露出来的 USB UMS 块设备（`/dev/sdX`）用 `dd` 读出整盘或分区镜像并计算 SHA256。无论采用哪种方式，请妥善保存 `manifest.tsv`。
+
+---
+
+## 3. 准备并校验镜像
+
+当前基线版本的预编译产物位于 `output/images/` 与 `output/dtb/`：
+
+```text
+output/images/boot-r221-thermal.img            # 完整 boot 镜像（保留 boot_b 原 UEFI FD，64 MiB）
+output/images/boot-r221-thermal-a.img          # 完整 boot 镜像（保留 boot_a 原 UEFI FD，64 MiB）
+output/images/Image-r206                       # 内核 Image（两槽相同）
+output/dtb/opd2407-r221.dtb                    # 设备树 DTB（含 30 个 LVTS 温区）
+output/modules/thermal/lvts_thermal.ko         # LVTS 模块（需另装到 /lib/modules/7.3.4/extra/thermal）
+```
+
+如需从源码自行构建，请先参考 [`build.md`](build.md)。刷机前核对两个 boot 变体的校验和：
+
+```bash
+sha256sum output/images/boot-r221-thermal.img output/images/boot-r221-thermal-a.img
+# 02298b6f23cbdec9ea618485a2af92cf66e3b973cafdfb1fa1e4e22038435664  boot-r221-thermal.img    (boot_b)
+# cb66dd5e2c5c3b191d0d1de7756dd1a93f40d36ecc7b7c4c1293bcf414cc42dc  boot-r221-thermal-a.img  (boot_a)
+```
+
+---
+
+## 4. 进入 fastboot 模式
 
 ```bash
 adb reboot bootloader
-# 或关机后按住音量键 + 电源，具体组合随固件版本变化
+# 也可在关机状态下通过物理按键组合进入 bootloader
 fastboot devices
-fastboot getvar current-slot   # 只读，用于记录；切换槽位用 misc，不靠 set-active
+fastboot getvar current-slot   # 仅查看当前槽位；不要用 fastboot set_active 依赖单槽切换
 ```
 
-正常启动用 `fastboot reboot`，不要 `fastboot reboot recovery`。
+---
 
-## 5. 首次安装：处理 vbmeta
+## 5. 首次安装：关闭 AVB 校验（`vbmeta_a`）
 
-原厂 `vbmeta_a` 的 flags 可能为 0（校验开启），而我们的 boot 镜像没有对应的
-AVB 签名，会触发复位循环。本项目设备上的做法是用 `vbmeta_b` 的内容覆盖
-`vbmeta_a`（flags=`0x3`，关闭校验和哈希树）：
+原厂 `vbmeta_a` 默认的 flags 可能为 `0`（启用 AVB 校验），直接刷入未签名的自制 `boot` 镜像会触发校验失败并导致设备反复重启。在确认已备份 `vbmeta_a` 与 `vbmeta_b` 的前提下，可以使用原厂 `vbmeta_b`（flags 为 `0x3`，已禁用 verity 与校验）覆盖 `vbmeta_a`：
 
 ```bash
-# 只有在你已经备份 vbmeta_a 的前提下执行
-fastboot --disable-verity --disable-verification flash vbmeta_a 备份/partitions/vbmeta_b.img
+# 请确保已提前备份 ~/opd2407-backup/partitions/vbmeta_a.img
+fastboot --disable-verity --disable-verification flash vbmeta_a ~/opd2407-backup/partitions/vbmeta_b.img
 ```
 
-这一步因设备状态而异；如果设备本来就已经关闭校验，不要重复写。写之前用
-`fastboot getvar` 和 `备份/manifest.tsv` 核对原厂哈希。
+如果设备当前已经关闭校验，则不需要重复写入；刷写前建议先核对备份清单中的原厂哈希。
 
-## 6. 刷 boot（两个槽）
+---
+
+## 6. 刷写 boot 镜像（按槽位写对应变体）
+
+r221 的两个 boot 文件内核与 DTB 完全相同，只保留各自槽位原有的 UEFI FD，因此**不能用一个文件同时刷两槽**：把 `-a` 变体写进 `boot_b` 会把 `boot_a` 的 UEFI FD 带到 b 槽，反之亦然。
 
 ```bash
-IMG=output/images/boot-r220-larb29.img
-fastboot flash boot_a "$IMG"
-fastboot flash boot_b "$IMG"
+./scripts/flash-boot.sh output/images/boot-r221-thermal-a.img a
+./scripts/flash-boot.sh output/images/boot-r221-thermal.img   b
 fastboot reboot
 ```
 
-写完可以读回校验：
+脚本会校验镜像大小是否为完整的 64 MiB（67,108,864 字节），并只写指定的 `boot_*` 分区，不碰 `misc`、`vbmeta` 与 `userdata`。当前设备的 `misc` 记录 slot=b，所以实际从 `boot_b` 启动；两槽的 `Image`/`DTB` 一致，切换到 a 槽同样带有热管理。
+
+进入系统后，可以通过 Linux 下的分区节点再次读取校验，确认两个槽位写入无误：
 
 ```bash
-# 主机 fastboot 没有直接读回命令时，启动 Linux 后用 UMS/dd
-sha256sum /dev/disk/by-partlabel/boot_a
-sha256sum /dev/disk/by-partlabel/boot_b
+sha256sum /dev/disk/by-partlabel/boot_a /dev/disk/by-partlabel/boot_b
+# boot_a 应以 cb66dd5e… 开头，boot_b 应以 02298b6f… 开头
 ```
 
-首次启动会进入自定义 initramfs：
+首次启动会先进入内嵌的 initramfs，其执行流程为：
+1. 优先初始化 USB ACM 串口与 UMS 大容量存储（即使后续挂根失败，也保留了应急调试通道）；
+2. 清理 `misc` 分区中可能残留的 BCB 启动标志；
+3. 等待板载 UFS 完成枚举，按 `PARTNAME=userdata` 或 `LABEL=archroot` 查找根分区；
+4. 以 `nodiscard` 选项挂载 Btrfs 根文件系统并执行 `switch_root` 进入 systemd。
 
-1. 建 USB ACM 串口和 UMS 盘（带内通道优先）；
-2. 清掉 `misc` 里残留的 BCB；
-3. 等 UFS attach，按 label `archroot` 找根；
-4. 挂 `userdata`（btrfs，`nodiscard`），`switch_root` 到 systemd。
+若根分区尚未准备好或挂载失败，initramfs 会每隔 20 秒自动重试一次，并在屏幕和串口输出具体原因。
 
-如果根挂载失败，initramfs 会每 20 s 重试，并在串口打印原因。
+### 6.1 回滚到 r220
 
-## 7. 安装 rootfs
-
-仓库不附带 12 GB 的 rootfs 镜像。两种方式：
-
-**A. 复用已有镜像**：把 `archroot-host.btrfs.img`（btrfs，label `archroot`）
-用 UMS/dd 写到 `userdata`，再 `btrfs filesystem resize max`。镜像的历史 SHA256
-在工作记录附录 B。
-
-**B. 从 Arch Linux ARM 安装**：
+r220 是单文件 A/B 通用镜像，回滚时两槽刷同一个文件，内嵌 UEFI 与内核/DTB 一起退回 r220 基线：
 
 ```bash
-# 主机侧解压到 userdata（可以是镜像文件或 UMS 块设备）
-sudo mount /dev/sdX /mnt
-sudo tar -xpf ArchLinuxARM-aarch64-latest.tar.gz -C /mnt
-# 然后 chroot 或首次启动后安装基础包
-```
-
-再把 `rootfs/overlay/` 覆盖到根文件系统，安装 KDE、NetworkManager、BlueZ、
-PipeWire、libcamera 等包。设备首次启动后通过 SSH 继续配置：
-
-```bash
-ssh -F /dev/null -i ~/.ssh/opd2407_ed25519 root@10.0.0.202
-```
-
-## 8. 回到 Android
-
-```bash
-fastboot flash boot_a 备份/partitions/boot_a.img
-fastboot flash boot_b 备份/partitions/boot_b.img
-fastboot --disable-verity --disable-verification flash vbmeta_a 备份/partitions/vbmeta_a.img
-fastboot flash vbmeta_b 备份/partitions/vbmeta_b.img
-fastboot erase userdata     # Android 会重新格式化 /data
+./scripts/flash-boot.sh output/images/boot-r220-larb29.img both
 fastboot reboot
 ```
 
-`userdata` 现在是 Arch 的 btrfs，Android 首次启动会要求格式化，这是预期行为。
-如果原厂 `vbmeta_a` 的 flags 本身有问题，按备份原样写回；不要用空 vbmeta 替代。
+`misc` 不需要改动：当前 `slot_suffix` 指向 b，而 r220 两槽内容一致，从任一槽都能启动。只有在此前手动改写过 `misc`（例如为了切槽）时才需要从备份恢复，且务必确认手头有串口或 UMS 应急通道：
 
-## 9. 绝对不要做
+```bash
+fastboot flash misc ~/opd2407-backup/partitions/misc.img   # 仅当此前改写过 misc
+```
 
-- 不要 `fastboot reboot recovery`。
-- 不要在没有备份时写 `misc`、`vbmeta`、`dtbo`、`vendor_boot`、`init_boot`。
-- 不要在只验证了一个槽的情况下重启；两个槽要么都刷，要么都不刷。
-- 不要用 `/dev/mem` 读写物理寄存器；读错一次就可能整机挂死。
-- 不要在 `mtu3` suspend 未修好时启用 `sleep.target`。
-- 不要在构建时漏掉 `ARCH=arm64 LLVM=1`，否则会按 x86 重写 `.config`。
+不要手工编辑 `misc` 的 `bootloader_control`，也不要写入 `boot-recovery` BCB 标志（见 `fastboot reboot recovery` 的说明）。
+
+---
+
+## 7. 部署 Arch Linux ARM 根文件系统
+
+由于体积较大（超过 10 GB），仓库不直接附带完整的 rootfs 镜像。你可以通过以下方式在 `userdata` 分区部署系统：
+
+1. 将设备启动至 `initramfs`（或借助 UMS 模式将 `userdata` 暴露到主机为 `/dev/sdX`）；
+2. 将 `userdata` 格式化为 Btrfs（标签设为 `archroot`），或直接将现成的 `btrfs` 根镜像写入后扩容至分区上限（`btrfs filesystem resize max /mnt`）；
+3. 从官方源解压 `ArchLinuxARM-aarch64-latest.tar.gz` 到挂载目录，并将本仓库的 `rootfs/overlay/` 覆盖至根目录；
+4. 首次启动进入系统或 `chroot` 后，安装桌面及常用依赖包（如 `plasma-meta`、`kwin`、`networkmanager`、`bluez`、`pipewire`、`wireplumber`、`libcamera`、`plasma-camera`、`alsa-ucm-conf` 等，完整列表见 [`../rootfs/README.md`](../rootfs/README.md)），同时建议在 `/etc/pacman.conf` 中添加 `DisableSandbox`（当前内核未启用 Landlock）。
+5. 安装设备专属模块与服务：把 `lvts_thermal.ko` 放到 `/lib/modules/7.3.4/extra/thermal/` 并执行 `depmod -a 7.3.4`，启用 `opd-thermal.service`；`opd-sched` 用 `userspace/opd-sched/install.sh` 安装（详见 [`build.md`](build.md) 的 2.1 / 2.2 节）。
+
+日常维护时通过 SSH 登录平板即可（例如 `ssh root@<tablet-ip>`）。
+
+---
+
+## 8. 恢复回原厂 Android
+
+如果需要恢复到原厂 Android 系统，在 fastboot 模式下刷回此前备份的原厂镜像，并擦除已改为 Btrfs 的 `userdata` 分区：
+
+```bash
+fastboot flash boot_a ~/opd2407-backup/partitions/boot_a.img
+fastboot flash boot_b ~/opd2407-backup/partitions/boot_b.img
+fastboot --disable-verity --disable-verification flash vbmeta_a ~/opd2407-backup/partitions/vbmeta_a.img
+fastboot flash vbmeta_b ~/opd2407-backup/partitions/vbmeta_b.img
+fastboot erase userdata     # Android 首次启动时会重新初始化 /data
+fastboot reboot
+```
+
+---
+
+## 刷写与使用禁忌
+
+- 不要执行 `fastboot reboot recovery`。
+- 不要在没有完整备份时修改 `misc`、`vbmeta`、`dtbo`、`vendor_boot` 或 `init_boot`。
+- 不要在刷机时只更新其中一个槽位，请保持 `boot_a` 与 `boot_b` 完全一致。
+- 不要在用户态通过 `/dev/mem` 直接读写未知的物理寄存器地址，误读安全保留区会导致整机立即挂死。
+- 在 `mtu3` 休眠问题解决前，不要解除 `sleep.target` / `suspend.target` 的屏蔽状态。
+- 手动编译内核时切勿遗漏 `ARCH=arm64 LLVM=1`。

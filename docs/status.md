@@ -1,105 +1,124 @@
-# 状态与验收
+# 硬件支持状态
 
-更新：2026-11-28 · 基线 r220 / 内核 7.3.4 r206 / UEFI FD r214。
+本文档记录当前基线版本（**r221**，热管理增量；内核 `Image` 仍为 Linux 7.3.4 r206，UEFI FD r214）在 OPD2407 上的各子系统支持情况、核心验证结论以及已知遗留问题。
 
-## 功能矩阵
+## 子系统支持矩阵
 
-| 子系统 | 状态 | 验收方式 / 证据 |
+| 子系统 | 当前状态 | 实测情况与说明 |
 |---|---|---|
-| UEFI | 可用 | 枚举 UFS/GOP/输入，LinuxBoot 读当前槽 OPDL；`dmidecode`、`hostnamectl` 正确 |
-| 显示 | 可用 | `mediatek-drm` 接管 2800×2000，120 Hz；KWin Wayland `gl2`/panthor |
-| 触摸 | 可用 | NT36532 多点；面板 prepare 后重下固件；`libinput` 事件正常 |
-| 背光 | 可用 | 双 KTZ8866，`dual=1` 均匀；重启后亮度恢复 |
-| WiFi | 基本可用 | 2.4G/5G、WPA2、DHCP、ping；单跳 4 流 654/519 Mbps |
-| 蓝牙 | 可用 | BLE 键鼠；A2DP 音响出声；HFP SCO 未验 |
-| 音频 | 可用 | 四扬声器、两路麦；PipeWire/UCM |
-| GPU | 可用 | panthor + GPUEB；56 档 OPP；空闲 443 MHz / 负载 1.4 GHz |
-| 手写笔 | 可用 | BLE 配对、电量、侧键 → uinput |
-| 相机 | 可用（单流） | 前后摄 3264×2448@30；AF 锁定；libcamera/plasma-camera |
-| USB-C 坞 | 部分 | source+host 键鼠/NVMe；PD 电源下 USB2 失效 |
-| 充电 | 部分 | 原厂 5 V；PD 9 V / SuperVOOC 不可用 |
-| 电量计 | 可用 | 原厂 ZCV + IR 补偿 + 库仑计数 |
-| 关机 | 可用 | PSCI 真掉电；VBUS 在位会被充电开机 |
-| suspend | 不可用 | `mtu3` 返回 `-EBUSY`，会触发看门狗；已 mask |
-| 硬件视频解码 | 未完成 | VDEC 注册；VCP 固件需 UEFI 预载 |
-| 双摄并发 | 不支持 | libcamera simple pipeline 单实例 |
+| UEFI 引导 | 可用 | 完成 UFS、GOP 显示及输入枚举；LinuxBoot 从当前活动槽位读取 OPDL；`dmidecode` 与 `hostnamectl` 硬件信息正常 |
+| 显示输出 | 可用 | `mediatek-drm` 接管 2800×2000 @ 120 Hz；KWin Wayland 配合 `panthor` 正常合成渲染 |
+| 触摸屏 | 可用 | Novatek NT36532 多点触控正常；每次屏幕 modeset/reset 后由驱动自动重载固件 |
+| 背光控制 | 可用 | 双 KTZ8866 驱动屏幕左右两半（`dual=1`），亮度分布均匀且支持开机恢复 |
+| Wi-Fi | 基本可用 | 支持 2.4G/5G、WPA2 与 DHCP；单跳 4 流 iperf3 实测下行 654 Mbps / 上行 519 Mbps。校准缓存（`05b`）已合入，偶发认证无响应已收敛为“有界自愈” |
+| 蓝牙 | 可用 | 支持 BLE 键鼠与 A2DP 音频播放；HFP 通话麦克风（SCO 数据通路）尚待测试 |
+| 音频 | 可用 | 四扬声器与双麦克风均已接通，由 PipeWire 配合 UCM 管理输出与路由 |
+| GPU | 可用 | `panthor` 配合 GPUEB 正常工作，支持 56 档 OPP 调频（空闲 443 MHz，满载 1.4 GHz）；devfreq 同时作为 `cooling_device3` 参与 GPU 温区节流 |
+| 温度传感器与热管理 | 可用 | LVTS 三域驱动 + r221 DTB：31 个温区（30 个 LVTS + `mt6375-battery`），16 个 CPU/DSU、12 个 SoC/MD、2 个 GPU 类型；12 个 CPU 温区与 2 个 GPU 温区为 75/85/95 °C passive + 119 °C critical（其余 DSU/SoC/MD 仅 119 °C critical），共 42 条 cooling-device 映射；空闲轻载 33–41 °C |
+| CPU 调度与亲和性 | 可用（可选启用） | `opd-sched` 守护进程按 TOML 白名单接管进程；默认 `/etc/opd/sched.toml` 全部规则 `enabled=false`，不改变任何进程 |
+| 手写笔 | 可用 | OnePlus Pencil 支持 BLE 配对、电量上报及侧键通过 `uinput` 映射 |
+| 摄像头 | 部分可用 | 前后摄均可输出 3264×2448 @ 30 fps 画面并完成自动对焦，适配 libcamera / PipeWire / `plasma-camera`；暂不支持双摄并发 |
+| USB-C 扩展坞 | 部分可用 | 平板供电模式（source + host）下键鼠与 NVMe 硬盘正常；接入 PD 电源后 USB 2.0 端口会失效 |
+| 充电 | 部分可用 | 支持原厂 5 V 充电；9 V PD 与 SuperVOOC 暂不可用 |
+| 电量计 | 可用 | 采用原厂 ZCV 查表、IR 内阻补偿与库仑计数，电量读数与电压匹配 |
+| 关机 | 可用 | 通过 PSCI 实现完整掉电；若关机时仍插着充电线，PMIC 会按充电逻辑重新拉起开机 |
+| 系统休眠（suspend） | 不可用 | `mtu3` 在休眠流程中返回 `-EBUSY` 并触发看门狗复位，当前系统已屏蔽相关 target |
+| 硬件视频解码 | 进行中 | VDEC 设备节点已注册；UEFI 已加入只读 `vcp_a/vcp_b` 校验驱动。VCP 启动失败仍需用探针区分“镜像缺失 / 指针映射错误 / release 未生效”，预载写入尚未启用，见 [`vcp-preload.md`](vcp-preload.md) |
+| 双摄同时开启 | 不支持 | 受限于 libcamera simple pipeline 的单实例限制 |
+
+---
 
 ## 当前基线产物
 
+下表列出当前基线版本的核心镜像及部分关键组件的 SHA256 校验值；音频、GPU、Wi-Fi 与蓝牙等其余模块的校验和请参见 [`output/SHA256SUMS`](../output/SHA256SUMS)。
+
 | 文件 | SHA256 |
 |---|---|
-| `output/images/boot-r220-larb29.img` | `7c030d2e0e3aa1de19ac77e61ffc50812bc3ab5b675c640b4341cf190885c354` |
+| `output/images/boot-r221-thermal.img`（刷 `boot_b`） | `02298b6f23cbdec9ea618485a2af92cf66e3b973cafdfb1fa1e4e22038435664` |
+| `output/images/boot-r221-thermal-a.img`（刷 `boot_a`） | `cb66dd5e2c5c3b191d0d1de7756dd1a93f40d36ecc7b7c4c1293bcf414cc42dc` |
+| `output/dtb/opd2407-r221.dtb` | `e2a7410493afb4d4442f4f12af2a3da1d98ba26640d17c0977fdbaf3e4b550c9` |
+| `output/modules/thermal/lvts_thermal.ko` | `a6154318901d8f47a5b91a94258d5f44a1b612554f93d03e1f7d9a2e28095b51` |
+| `output/images/boot-r220-larb29.img`（回滚基线） | `7c030d2e0e3aa1de19ac77e61ffc50812bc3ab5b675c640b4341cf190885c354` |
 | `output/images/Image-r206` | `e45fc25f202df5cc085bb428d619951e6357a5fd7af95bc658a4c05a10326a34` |
 | `output/dtb/opd2407-r220.dtb` | `efec29b26694b9548d7bc268342be63fea6f35da1901235cd93feb14a5f36f30` |
 | `output/images/SILICIUM_UEFI-opd2407-r214.fd` | `4d2ecd02a2e3bffcb70a03b1e04ac0d6c966fe8973a9d9fec9375ab305bf3f52` |
-| 相机 `mtk-camsv.ko` | `202e0ff74963ba9991b99dcf0a08ee385780bc7ce6b8be4823c75498b8e46201` |
-| 相机 `mtk-seninf.ko` | `2688e04746faef9312ca4733ae2bb15041b4051454f470baac191d8023513b9f` |
-| 相机 `gt9779.ko` | `8ba1078622e42987e7a56f006bff0c73a92b4980c08e20016b9fefb52dc00ec9` |
-| 相机 `hi846.ko` | `a7d475219a0270d23c4018e1367b94b59870f6aae5e6fff00610e59bf6dd6af7` |
-| `cam-libcamera.sh` | `a55d4b95e9b8b70de03d193f2408a4a12206b76eddf8001b5b0d6f9152604947` |
+| `output/modules/camera/mtk-camsv.ko` | `202e0ff74963ba9991b99dcf0a08ee385780bc7ce6b8be4823c75498b8e46201` |
+| `output/modules/camera/mtk-seninf.ko` | `2688e04746faef9312ca4733ae2bb15041b4051454f470baac191d8023513b9f` |
+| `output/modules/camera/gt9779.ko` | `8ba1078622e42987e7a56f006bff0c73a92b4980c08e20016b9fefb52dc00ec9` |
+| `output/modules/camera/hi846.ko` | `a4324e2d7a543d04884572ef11e546dbceaaa66cb8a988eefba03a04f8abc942` |
+| `rootfs/overlay/root/cam-app/cam-libcamera.sh` | `a55d4b95e9b8b70de03d193f2408a4a12206b76eddf8001b5b0d6f9152604947` |
 
-设备上当前 WiFi 模块是 `mt7921soc fdc3db53…`（回滚目录是 `480d20b9…`）；
-音频、GPU、BT 模块的校验和见 `output/SHA256SUMS`。
+---
 
-## 已验证的关键结论
+## 关键技术说明
 
-- **槽位**：UEFI 从 `misc` 的 `bootloader_control` 读 `slot_suffix`，两个槽刷同一镜像。
-  旧的“boot_a 是 UEFI、boot_b 是内核”模型自 r214 起作废。
-- **UFS**：`D0b` 让内核接管 6 个门控时钟和 3 个复位；5/5 冷启动首 probe 干净。
-- **内存**：`reserved-memory` 用本机 43 个 mblock 重建后，逐页写 / tmpfs / 全盘 sha256
-  压测通过；`MemTotal 6.22 GiB` 是预期值。
-- **相机**：mdp IOMMU 的 larb 列表不能包含 disp 的 larb13/14；否则 mdp master 永久
-  deferred，larb29 的 `mmu` 为 NULL，CAMSV C resume 时 oops。r220 已改 DTB。
-- **GPU**：GPUEB 的 OPP 索引是压缩索引（0=1.4 GHz、55=443 MHz）；`CMD_COMMIT(8)`
-  返回成功但不生效，必须用 `CMD_FIX_TARGET_OPPIDX`。
-- **WiFi**：DMA 窗口只有 20 MiB，环必须减半并封顶 TCP 队列；扫描 done 丢失后 30 s
-  自愈，否则只能重启。
-- **触摸**：面板每次 prepare/reset 都会清掉 NT36532 固件；必须在 modeset 之后重下。
-- **关机**：`pm_power_off` 来自 PSCI，不是缺 MT6363 驱动；VBUS 在位时会被 PMIC
-  充电开机，看起来像重启。
+在移植和调试过程中，有几项与平台特性密切相关的结论需要留意，修改对应模块时不要轻易推翻：
 
-## 已知问题与临时处置
+- **A/B 槽位选择机制**：UEFI 从 `misc` 分区的 `bootloader_control` 读取 `slot_suffix`，两槽的 `Image`/`DTB` 必须相同。早期“一个槽放 UEFI、另一个槽放内核”的方案自 r214 起已彻底废弃；r221 起两个 `boot-r221-thermal*.img` 只保留各自槽位的 UEFI FD，因此需按槽写对应变体，不能用一个文件 `both` 覆盖。
+- **UFS 稳定性**：在接管 UFS 的 6 个门控时钟与 3 个复位信号后，冷启动首次探测已经稳定，正常启动不再需要额外 rebind。
+- **8 GB 物理内存与 `MemTotal`**：按本机 43 个 mblock 重建 `reserved-memory` 并经全盘与内存压测验证后，Linux 可见内存 `MemTotal ≈ 6.22 GiB` 属于正常现象。其余部分为固件、安全世界页表与帧缓冲保留区，切勿随意删除保留节点。
+- **相机 IOMMU 与 LARB 分配**：`mdp` IOMMU 的 `mediatek,larbs` 列表不能包含显示侧已占用的 larb13/14，否则会导致 component 框架拒绝绑定 `mdp` 主设备，使 larb29 的 `mmu` 指针为空并在 CAMSV C 唤醒时触发 oops。r220 的设备树已修正此配置。
+- **GPU DVFS 索引方式**：GPUEB 接受的是压缩后的 OPP 索引（`0` 对应 1.4 GHz，`55` 对应 443 MHz），且 `CMD_COMMIT(8)` 虽然返回成功但实际不生效，调频必须发送 `CMD_FIX_TARGET_OPPIDX`。
+- **LVTS 三域与 golden 温度**：MT6897 的 LVTS 拆成 MCU（`0x10316000`，IRQ 265）、AP（`0x10315000`，无中断）、GPU（`0x13ff0000`，IRQ 592）三个实例；efuse word0 按 32 位字节序交换后 golden=57，传感器校准 count 从 EDATA 读取——bootloader 已写好 EDATA，驱动不得回写。AP 域请求 IRQ 264 会触发 vendor reboot WA，因此其 12 个温区只用 1000 ms 轮询，其余温区 `polling-delay=0` 走中断。
+- **LVTS 加载顺序**：udev 按 OF modalias 在开机早期（约 9.5 s）自动加载 `lvts_thermal`，此时 GPUEB 还没给 MFG 域上电，GPU 域 probe 返回 `-EIO`；`opd-thermal.service`（`After=opd-gpu.service`，约 10.4 s）执行 `modprobe -r lvts_thermal; modprobe lvts_thermal` 后 30 个 LVTS 温区全部注册。冷启动已复验两次，无 `-EAGAIN`、无 oops。
+- **opd-sched 的接管边界**：`whitelist_only` 默认开启，只处理显式命中的进程；优先使用 cgroup v2 cpuset，失败回退 `sched_setaffinity`；per-policy 频率取所有命中规则的交集；proc connector 不可用时退化为 1 s 轮询，配置经 inotify 或 SIGHUP 热加载；退出或规则消失时恢复接管前的亲和性、nice 与频率。实测临时规则 `name="^opdspin$" cpus="0" nice=5` 后目标进程 `Cpus_allowed_list=0`、policy0 上限 1.4 GHz，SIGTERM 后恢复 `0-7`、nice 0、480000/2200000。
+- **Wi-Fi DMA 窗口限制**：connsys 预留的 DMA 窗口仅有 20 MiB，因此收发环深度与 TCP 队列上限需要收敛控制，避免大流量下耗尽窗口；驱动内已加入扫描完成超时（30 s）后的取消与复位自愈逻辑。
+- **触控固件重载**：面板每次 `prepare` 或复位都会清空 NT36532 内部 SRAM 固件，因此必须在每次显示模式设置（modeset）完成后由合并后的面板驱动重新下发固件。
+- **PSCI 关机与充电唤醒**：系统的 `pm_power_off` 由 ATF PSCI 提供，并不依赖额外 PMIC 关机驱动；关机状态下只要检测到 VBUS 供电，PMIC 就会自动开机进入充电流程，这属于硬件预期行为。
 
-### WiFi 偶发 auth 无 ACK（P0）
+---
 
-约 12% 的启动出现 `wlan0` 和固件正常、扫描正常，但 2.4G/5G auth 都无 ACK。
-当前由 `opd-wifi-doctor.service` 做一次关联，仍失败则按
-`chip_reset → 克隆 MAC → 重载模块` 逐级恢复（每个 boot 一次）。根因调查见
-工作记录 §0 第 41 条；下一步是改 `MT7921_SOC_DBDC_AUTO_BAND` 和 PHY action 校准。
+## 已知问题与后续方向
 
-### 坞 USB2（P0）
+### Wi-Fi 偶发认证失败 / 连上无 IP
 
-插上坞的 PD 电源时 USB 角色变成 sink+host，xHCI 被拆掉重建，USB2 端口停在
-Polling。临时处置：拔掉坞电源，或用 USB3 设备。长期方案是按角色创建/销毁 xhci
-子设备，并移植厂商的 PHY 断电重来流程。
+在约 12% 的冷启动中，虽然 `wlan0` 接口、固件状态和周边网络扫描都完全正常，但发起 2.4 GHz 或 5 GHz 连接时认证帧收不到任何 ACK，也有部分启动能连上 AP 却拿不到 IPv4。
 
-### suspend（P0）
+根因是 ROM 每次启动都会重新执行一遍 EMI 校准，返回的 176 KB 校准负载可能“结构完整但校准值错误”：旧驱动只校验 MCU 响应的头与长度，无法区分健康与失校的负载。仅比较前 4 KB 的 `crc4k` 也不是有效判据——健康的启动同样会出现相同的前 4 KB 形态，判定的单位必须是完整的 176128 字节负载。
 
-`systemctl suspend` 会让 `mtu3` 返回 `-EBUSY`，随后看门狗复位。rootfs 已 mask
-`sleep/suspend/hibernate`，`logind IdleAction=ignore`。修 suspend 之前不要启用。
+`kernel/patches/05b-wifi-calibration-cache.patch` 因此以整个负载为单位做缓存：
 
-### 相机
+- 首次启动没有缓存，驱动仍强制完整校准，这一次仍可能失败；在拿到 IPv4 且 RSSI 优于 -75 dBm 的健康连接后，`opd-wifi-doctor` 从 debugfs 读出完整负载并保存到 `/lib/firmware/mediatek/mt6897/opd-wifi-cal.bin`。
+- 后续启动驱动以 `PHY_ACTION` 的 `USE_BACKUP 0x02` 请求 ROM 恢复缓存的校准结果；ROM 拒绝恢复或负载不可用时，回退到 ROM `RECAL` 重新校准。
+- 缓存状态可在 debugfs `/sys/kernel/debug/mt7921soc/cal_cache` 查看。
 
-- 颜色偏绿：缺 `hi846.yaml`，走未标定 AWB/CCM。
-- 双流：libcamera simple pipeline 单实例，第二路 EBUSY。
-- CAMSV A（disp larb14）仍然坏，已用 CAMSV C 绕开。
-- `mtk_smi_larb_config_port_gen2_general()` 还没有 `larb->mmu == NULL` 保护，
-  需要重编 Image；当前靠正确 DTB 避免。
+`opd-wifi-doctor.service` 仍然负责兜底：单次启动失败时会删除缓存（避免下一次继续恢复坏负载）并请求重启，连续最多 2 次；用尽后不再重启，留待人工处理，以免陷入开机循环。决策记录见 `/var/log/opd-wifi-doctor.log`。完整的定位过程、官方驱动对照、上机验证与回滚步骤见 [`wifi-calibration-cache.md`](wifi-calibration-cache.md)。
 
-### 电量与充电
+### 扩展坞外接 PD 电源时 USB 2.0 失效
 
-PD 9 V 在原厂 Android 下可用，Linux 侧 TCPC 轮询拿不到合约；不要继续盲调寄存器，
-需要原厂抓包。SuperVOOC 是私有协议，未实现。
+当扩展坞接入 PD 电源并将平板切换为 `sink + host` 角色时，xHCI 控制器会被重建，随后 USB 2.0 端口往往停留在 `Polling` 状态无法枚举设备（USB 3.0 设备仍可工作）。目前临时解决办法是拔掉扩展坞供电，让平板保持在 `source + host` 模式。长期需要重构 `mtu3` 按角色创建/销毁 xHCI 子设备的生命周期，并补全厂商的 PHY 断电重初始化流程。
 
-## 回归检查
+### 系统休眠（suspend）与功耗管理
 
-每次换 boot 镜像后至少跑：
+当前执行 `systemctl suspend` 会因 `mtu3` 返回 `-EBUSY` 导致流程中止并触发硬件看门狗复位，因此 `rootfs` 覆盖层已经 mask 了 `sleep` / `suspend` / `hibernate` 相关服务，同时将 `logind` 的 `IdleAction` 设为 `ignore`。
+
+功耗优化目前完成了 GPU DVFS 与 LVTS 热节流（75/85/95 °C 依次压低 CPU 三簇与 GPU 上限），后续拟按以下顺序推进：先验证纯息屏（DPMS off）与默认 60 Hz 模式的稳定性，再解决 `mtu3` 休眠阻塞打通 `s2idle`，之后跟进 GPU runtime 下电、VCP/VDEC 硬件解码以及更细粒度的调频调压。
+
+### 硬件视频解码（VCP / VDEC）
+
+VDEC 设备节点已能注册，但 VCP 核在 Linux 触发 `RESET_SET/RELEASE` 后会在固件拷贝前进入异常循环。历史记录同时显示 LK 冷启动时已填好 `vcp_region_info` 并启动过 VCP，因此不能直接把原因归结为“UEFI 没有预载”。当前已在 UEFI 中加入只读的 `vcp_a/vcp_b` 分区校验驱动（默认不访问 `0xbe300000`），并保留 `DEGAS_VCP_PROBE=1` 探针用于区分三种可能：镜像缺失、region 指针/映射错误、release 未真正起核。完整地址布局、预载写入序列与回滚方式见 [`vcp-preload.md`](vcp-preload.md)。在探针结果出来前，不启用写入路径。
+
+### 摄像头画质与驱动加固
+
+- **色彩偏绿**：缺少 `hi846.yaml` 标定文件，当前使用 libcamera 默认软件 ISP 参数。
+- **双摄并发**：受限于 libcamera simple pipeline 单实例设计，同时打开两路会返回 `-EBUSY`。
+- **CAMSV A（larb14）**：目前仍无法正常写回数据，前摄已固定绕行至 CAMSV C。
+- **SMI 空指针防护**：`mtk_smi_larb_config_port_gen2_general()` 尚未合入 `larb->mmu == NULL` 防护补丁，目前依靠正确的 DTB 配置规避触发，后续重编内核时建议一并补上。
+
+### PD 9 V 快充与私有协议
+
+原厂 Android 下可正常触发 9 V PD 充电，但在 Linux 下通过现有 TCPC 轮询逻辑无法完成合约协商。由于缺乏关键寄存器的握手时序，继续在 Linux 侧盲试意义不大，后续需要借助原厂环境抓包分析；SuperVOOC 属于私有协议，目前暂无实现计划。
+
+---
+
+## 基础回归检查
+
+每次更新 `boot` 镜像或关键内核模块后，建议在设备上运行以下检查确认各主要子系统状态正常：
 
 ```bash
-/root/opd-boot-check.sh          # GPU/WiFi/BT/相机/DRM/触摸/音频/背光
-systemctl --failed
-dmesg -l err,crit,alert
+/root/opd-boot-check.sh          # 检查 GPU、Wi-Fi、蓝牙、相机、DRM、触摸、音频与背光
+systemctl --failed               # 确认无异常失败的 systemd 服务
+systemctl status opd-thermal opd-sched   # 热管理 30 个温区、调度守护进程状态
+dmesg -l err,crit,alert          # 查看本次启动的内核错误日志
+dmesg | grep lvts                # 三个域 probe 结果（GPU 域在 reload 后才成功）
 ```
-
-连续重启验收用 `rootfs/overlay/root/opd-boot-check.sh`，历史上 10/10 通过
-（2026-11-28，12% WiFi 失败率下置信度约 72%）。

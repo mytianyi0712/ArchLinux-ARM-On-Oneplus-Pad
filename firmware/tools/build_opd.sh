@@ -37,6 +37,10 @@ common_args=(-p Platforms/Xiaomi/degasPkg/degas.dsc -a AARCH64 -t CLANGPDB -n 8
     -D DEGAS_WINDOWS_BUGCHECK_MONITOR="${DEGAS_WINDOWS_BUGCHECK_MONITOR:-0}"
     -D DEGAS_NATIVE_CONTEXT_BRIDGE="${DEGAS_NATIVE_CONTEXT_BRIDGE:-0}"
     -D DEGAS_CPU_TOPOLOGY="${DEGAS_CPU_TOPOLOGY:-0}"
+    # EDK2 does not track BuildOptions changes: touch DegasVcp.c (or remove its
+    # build directory) after toggling this flag.
+    -D DEGAS_VCP_PROBE="${DEGAS_VCP_PROBE:-0}"
+    -D DEGAS_VCP_PROBE_RESV="${DEGAS_VCP_PROBE_RESV:-0}"
     --pcd gSiliciumPkgTokenSpaceGuid.PcdFrameBufferWidth=2800
     --pcd gSiliciumPkgTokenSpaceGuid.PcdFrameBufferHeight=2000
     --pcd gSiliciumPkgTokenSpaceGuid.PcdFrameBufferColorDepth=32

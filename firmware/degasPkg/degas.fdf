@@ -104,6 +104,7 @@ READ_LOCK_STATUS   = TRUE
   INF EmbeddedPkg/RealTimeClockRuntimeDxe/RealTimeClockRuntimeDxe.inf
   INF degasPkg/Drivers/DegasGopDxe/DegasGopDxe.inf
   INF degasPkg/Drivers/CheckpointDxe/CheckpointDxe.inf
+  INF degasPkg/Drivers/DegasVcpDxe/DegasVcpDxe.inf
   INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf
   INF MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenuApp.inf
   INF MdeModulePkg/Universal/HiiDatabaseDxe/HiiDatabaseDxe.inf

@@ -1,0 +1,540 @@
+# OPD2407 WiFi calibration cache (on top of 05-net-wireless)
+#
+# The mt7921soc driver let the ROM recalibrate EMI on every boot: the MCU
+# still answers the PHY_ACTION CAL1 request with a 176128-byte payload, but
+# the blob can be structurally valid and miscalibrated, which shows up as
+# random authentication timeouts (no beacon -> no IPv4).
+#
+# This patch keeps the full 176 KB payload in
+# /lib/firmware/mediatek/mt6897/opd-wifi-cal.bin once a boot with a
+# force-calibrated blob has reached a healthy IPv4/RSSI > -75 dBm connection.
+# Later boots restore it with PHY_ACTION CAL1 USE_BACKUP 0x02; if the ROM
+# cannot restore the saved result it falls back to a full RECAL.  A
+# debugfs view of the cache state lives at /sys/kernel/debug/mt7921soc/cal_cache.
+#
+# Applies after 05-net-wireless (05- sorts before 05b-).
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
+@@ -1765,6 +1765,7 @@
+ 	timer_setup(&soc->rx_retry, mt7921_soc_rx_retry, 0);
+ 	skb_queue_head_init(&soc->ba_events);
+ 	INIT_WORK(&soc->ba_work, mt7921_soc_ba_work);
++	mutex_init(&soc->cal_mutex);
+ 
+ 	ret = mt7921_soc_parse_fem(soc, d);
+ 	if (ret)
+@@ -1834,6 +1835,8 @@
+ 	if (ret)
+ 		goto err_cleanup_dma;
+ 
++	mt7921_soc_cal_cache_debugfs(dev);
++
+ 	return 0;
+ 
+ err_cleanup_dma:
+@@ -1858,6 +1861,7 @@
+ err_power_off:
+ 	mtk_connsys_power_off(connsys, MTK_CONNSYS_RADIO_WIFI);
+ err_free_dev:
++	mt7921_soc_cal_cleanup(dev);
+ 	mt76_free_device(&dev->mt76);
+ 
+ 	return ret;
+@@ -1927,6 +1931,7 @@
+ 
+ 	skb_queue_purge(&dev->mt76.mcu.res_q);
+ 	mtk_connsys_power_off(soc->connsys, MTK_CONNSYS_RADIO_WIFI);
++	mt7921_soc_cal_cleanup(dev);
+ 	mt76_free_device(&dev->mt76);
+ }
+ 
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
+@@ -7,6 +7,7 @@
+ 
+ struct mtk_connsys;
+ struct platform_device;
++struct dentry;
+ 
+ #define MT7921_SOC_FEM_MAX_PINS		32
+ /* struct CMD_SET_BSS_INFO of the vendor, 116 bytes; soc_mcu.c fills it */
+@@ -79,6 +80,22 @@
+ 	void __iomem *infra;
+ 	void __iomem *emi;
+ 	u32 emi_size;
++	/* Where the last calibration result sits in EMI, for the CRC log */
++	u32 cal_ofs;
++	u32 cal_len;
++	/* The result last read from EMI, header and payload as the cache has it */
++	u8 *cal_blob;
++	u32 cal_crc;
++	bool cal_cacheable;
++	bool cal_from_backup;
++	/* The saved result from an earlier boot, restored before the PHY action */
++	u8 *cal_cache_blob;
++	u32 cal_cache_len;
++	u32 cal_cache_ofs;
++	/* cal_blob is replaced by a calibration and read by debugfs */
++	struct mutex cal_mutex;
++	/* Our own debugfs root: /sys/kernel/debug/mt7921soc */
++	struct dentry *cal_debugfs_dir;
+ 	u8 *nvram;
+ 	size_t nvram_size;
+ 	size_t nvram_total;
+@@ -100,6 +117,9 @@
+ int mt7921_soc_dma_window_init(struct platform_device *pdev);
+ void mt7921_soc_dma_full(struct device *d);
+ int mt7921_soc_nvram_load(struct mt792x_dev *dev);
++int mt7921_soc_cal_cache_load(struct mt792x_dev *dev);
++void mt7921_soc_cal_cache_debugfs(struct mt792x_dev *dev);
++void mt7921_soc_cal_cleanup(struct mt792x_dev *dev);
+ int mt7921_soc_load_firmware(struct mt792x_dev *dev);
+ int mt7921_soc_set_nvram(struct mt792x_dev *dev);
+ void mt7921_soc_set_mac_addr(struct mt792x_dev *dev);
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c
+@@ -9,11 +9,15 @@
+  * command headers and the unified command numbers are the ones of the MT7921.
+  */
+ 
++#include <linux/crc32.h>
++#include <linux/debugfs.h>
+ #include <linux/etherdevice.h>
+ #include <linux/firmware.h>
+ #include <linux/ktime.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/slab.h>
++#include <linux/unaligned.h>
+ 
+ #include "mt7921.h"
+ #include "soc.h"
+@@ -74,8 +78,31 @@
+ #define MT7921_SOC_PHY_ACTION_FORCE_CAL	0x01
+ /* The answer to that request, and the only status that goes with it */
+ #define MT7921_SOC_PHY_ACTION_FORCE_CAL_RSP	0x81
++/* Restores the calibration result the driver puts back in EMI first */
++#define MT7921_SOC_PHY_ACTION_USE_BACKUP	0x02
++#define MT7921_SOC_PHY_ACTION_USE_BACKUP_RSP	0x82
++/* The ROM did not accept the saved result and calibrated again */
++#define MT7921_SOC_PHY_ACTION_STATUS_RECAL	0x02
+ #define MT7921_SOC_PHY_ACTION_STATUS_SUCCESS	0x00
+ 
++/* The calibration result kept across boots, written by userspace */
++#define MT7921_SOC_CAL_CACHE_PATH	"mediatek/mt6897/opd-wifi-cal.bin"
++#define MT7921_SOC_CAL_CACHE_MAGIC	0x314c4143 /* "CAL1" */
++#define MT7921_SOC_CAL_CACHE_VERSION	1
++#define MT7921_SOC_CAL_CACHE_MAX_LEN	SZ_256K
++#define MT7921_SOC_CAL_CACHE_FLAG_BACKUP	BIT(0)
++#define MT7921_SOC_CAL_CACHE_FLAG_CACHEABLE	BIT(1)
++
++struct mt7921_soc_cal_cache {
++	__le32 magic;
++	__le32 version;
++	__le32 ofs;	/* EMI offset, from the PHY action response */
++	__le32 len;	/* full payload */
++	__le32 crc;	/* crc32_le(~0, payload, len) */
++	__le32 flags;	/* bit0: from backup; bit1: cacheable */
++	u8 payload[];
++} __packed;
++
+ enum {
+ 	MT7921_SOC_PHY_TAG_NVRAM,
+ 	MT7921_SOC_PHY_TAG_CAL,
+@@ -259,22 +286,280 @@
+ }
+ 
+ /*
++ * The metadata of a calibration answer can be right while the payload the ROM
++ * leaves in EMI is not, and that payload is what the firmware runs on. This
++ * reads it and keeps it: the result is what the cache file carries to the next
++ * boot, and the vendor's ROM is the only judge of whether it is good.
++ *
++ * It reads the EMI window only where mt7921_soc_phy_action() has found a
++ * result and this device's own mapping says it is inside the window.
++ */
++static int mt7921_soc_cal_read(struct mt792x_dev *dev, u32 ofs, u32 len,
++			       bool from_backup, const char *tag)
++{
++	struct mt7921_soc *soc = mt7921_soc_of(dev);
++	size_t head = min_t(u32, len, 4096);
++	u32 crc_4k, crc, n_cr = 0;
++	bool cacheable = false;
++	u8 *buf;
++
++	if (!soc->emi || !len || ofs > soc->emi_size ||
++	    len > soc->emi_size - ofs) {
++		mutex_lock(&soc->cal_mutex);
++		soc->cal_cacheable = false;
++		mutex_unlock(&soc->cal_mutex);
++		return -EINVAL;
++	}
++
++	buf = kvzalloc(len, GFP_KERNEL);
++	if (!buf) {
++		dev_warn(dev->mt76.dev,
++			 "%s: no %u byte buffer for the calibration\n",
++			 tag, len);
++		return -ENOMEM;
++	}
++
++	memcpy_fromio(buf, soc->emi + ofs, len);
++	crc = crc32_le(~0, buf, len);
++	crc_4k = crc32_le(~0, buf, head);
++
++	dev_info(dev->mt76.dev, "%s: cal crc %08x len %u at %#x\n",
++		 tag, crc, len, ofs);
++	dev_info(dev->mt76.dev, "%s: cal crc4k %08x\n", tag, crc_4k);
++	if (len >= 32) {
++		u32 w[8];
++
++		memcpy(w, buf, 16);
++		memcpy(w + 4, buf + len - 16, 16);
++		dev_info(dev->mt76.dev,
++			 "%s: cal head %08x %08x %08x %08x tail %08x %08x %08x %08x\n",
++			 tag, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
++	}
++
++	/*
++	 * The payload is a header and a list of calibration records. A result
++	 * that is all ones never got written into EMI, and one whose list runs
++	 * past its length cannot be what the ROM checked. Neither says whether
++	 * the numbers are right; only the ROM's answer to USE_BACKUP does.
++	 */
++	if (len >= 8 + 12) {
++		n_cr = get_unaligned_le32(buf + 4);
++		cacheable = get_unaligned_le32(buf) != 0xffffffff &&
++			    n_cr >= 1 && n_cr <= 256 &&
++			    len >= 8 + 12 * n_cr;
++	}
++	dev_info(dev->mt76.dev, "%s: cal cacheable=%d n_cr=%u\n",
++		 tag, cacheable, n_cr);
++
++	mutex_lock(&soc->cal_mutex);
++	kvfree(soc->cal_blob);
++	soc->cal_blob = buf;
++	soc->cal_ofs = ofs;
++	soc->cal_len = len;
++	soc->cal_crc = crc;
++	soc->cal_cacheable = cacheable;
++	soc->cal_from_backup = from_backup;
++	mutex_unlock(&soc->cal_mutex);
++
++	return 0;
++}
++
++/**
++ * mt7921_soc_cal_cache_load() - Read the calibration result saved earlier
++ * @dev: the device
++ *
++ * The file is what userspace writes after a boot whose calibration worked;
++ * the vendor driver keeps the same blob in its own memory instead. It is only
++ * put back in EMI and offered to the ROM, which says whether it takes it.
++ *
++ * Return: 0 if there is a usable cache, -ENOENT if there is none, or -EINVAL
++ */
++int mt7921_soc_cal_cache_load(struct mt792x_dev *dev)
++{
++	struct mt7921_soc *soc = mt7921_soc_of(dev);
++	const struct mt7921_soc_cal_cache *cache;
++	const struct firmware *fw;
++	const char *why = NULL;
++	u32 ofs, len, crc;
++	u8 *blob = NULL;
++	int ret;
++
++	ret = request_firmware(&fw, MT7921_SOC_CAL_CACHE_PATH, dev->mt76.dev);
++	if (ret) {
++		if (ret == -ENOENT)
++			dev_info(dev->mt76.dev,
++				 "no saved calibration cache\n");
++		else
++			dev_warn(dev->mt76.dev,
++				 "no saved calibration cache: %d\n", ret);
++		return -ENOENT;
++	}
++
++	if (fw->size < sizeof(*cache) ||
++	    fw->size > sizeof(*cache) + MT7921_SOC_CAL_CACHE_MAX_LEN) {
++		why = "size";
++		goto bad;
++	}
++
++	cache = (const void *)fw->data;
++	ofs = le32_to_cpu(cache->ofs);
++	len = le32_to_cpu(cache->len);
++	crc = le32_to_cpu(cache->crc);
++
++	if (le32_to_cpu(cache->magic) != MT7921_SOC_CAL_CACHE_MAGIC ||
++	    le32_to_cpu(cache->version) != MT7921_SOC_CAL_CACHE_VERSION)
++		why = "magic or version";
++	else if (len != fw->size - sizeof(*cache))
++		why = "length";
++	else if (!len || len > MT7921_SOC_CAL_CACHE_MAX_LEN)
++		why = "payload length";
++	else if (ofs % 4)
++		why = "offset alignment";
++	else if (!soc->emi || ofs > soc->emi_size ||
++		 len > soc->emi_size - ofs)
++		why = "offset in EMI";
++	else if (crc != crc32_le(~0, cache->payload, len))
++		why = "crc";
++	if (why)
++		goto bad;
++
++	blob = kvzalloc(len, GFP_KERNEL);
++	if (!blob) {
++		ret = -ENOMEM;
++		goto out;
++	}
++	memcpy(blob, cache->payload, len);
++
++	mutex_lock(&soc->cal_mutex);
++	kvfree(soc->cal_cache_blob);
++	soc->cal_cache_blob = blob;
++	soc->cal_cache_len = len;
++	soc->cal_cache_ofs = ofs;
++	soc->cal_ofs = ofs;
++	soc->cal_len = len;
++	/* No result has been read from EMI on this boot yet */
++	soc->cal_cacheable = false;
++	soc->cal_from_backup = true;
++	mutex_unlock(&soc->cal_mutex);
++	blob = NULL;
++
++	dev_info(dev->mt76.dev,
++		 "saved calibration cache: %u bytes at %#x, crc %08x\n",
++		 len, ofs, crc);
++	ret = 0;
++	goto out;
++
++bad:
++	dev_warn(dev->mt76.dev,
++		 "saved calibration cache is not usable: %s, %zu bytes\n",
++		 why, fw->size);
++	ret = -EINVAL;
++out:
++	release_firmware(fw);
++	kvfree(blob);
++
++	return ret;
++}
++
++static ssize_t mt7921_soc_cal_cache_read(struct file *file, char __user *ubuf,
++					 size_t count, loff_t *ppos)
++{
++	struct mt792x_dev *dev = file->private_data;
++	struct mt7921_soc *soc = mt7921_soc_of(dev);
++	struct mt7921_soc_cal_cache *cache;
++	size_t size;
++	ssize_t ret;
++
++	mutex_lock(&soc->cal_mutex);
++	if (!soc->cal_blob || !soc->cal_cacheable) {
++		ret = -ENODATA;
++		goto unlock;
++	}
++
++	size = sizeof(*cache) + soc->cal_len;
++	cache = kvzalloc(size, GFP_KERNEL);
++	if (!cache) {
++		ret = -ENOMEM;
++		goto unlock;
++	}
++
++	cache->magic = cpu_to_le32(MT7921_SOC_CAL_CACHE_MAGIC);
++	cache->version = cpu_to_le32(MT7921_SOC_CAL_CACHE_VERSION);
++	cache->ofs = cpu_to_le32(soc->cal_ofs);
++	cache->len = cpu_to_le32(soc->cal_len);
++	cache->crc = cpu_to_le32(soc->cal_crc);
++	cache->flags = cpu_to_le32((soc->cal_from_backup ?
++				    MT7921_SOC_CAL_CACHE_FLAG_BACKUP : 0) |
++				   MT7921_SOC_CAL_CACHE_FLAG_CACHEABLE);
++	memcpy(cache->payload, soc->cal_blob, soc->cal_len);
++
++	ret = simple_read_from_buffer(ubuf, count, ppos, cache, size);
++	kvfree(cache);
++unlock:
++	mutex_unlock(&soc->cal_mutex);
++
++	return ret;
++}
++
++static const struct file_operations mt7921_soc_cal_cache_fops = {
++	.read = mt7921_soc_cal_cache_read,
++	.open = simple_open,
++	.llseek = default_llseek,
++};
++
++/*
++ * The SoC driver has its own debugfs root, so the entry does not depend on
++ * when the wiphy and the common mt76 debugfs directory come up.
++ */
++void mt7921_soc_cal_cache_debugfs(struct mt792x_dev *dev)
++{
++	struct mt7921_soc *soc = mt7921_soc_of(dev);
++	struct dentry *dir;
++
++	dir = debugfs_create_dir("mt7921soc", NULL);
++	if (IS_ERR_OR_NULL(dir))
++		return;
++
++	debugfs_create_file("cal_cache", 0400, dir, dev,
++			    &mt7921_soc_cal_cache_fops);
++
++	soc->cal_debugfs_dir = dir;
++}
++
++void mt7921_soc_cal_cleanup(struct mt792x_dev *dev)
++{
++	struct mt7921_soc *soc = mt7921_soc_of(dev);
++
++	debugfs_remove_recursive(soc->cal_debugfs_dir);
++	soc->cal_debugfs_dir = NULL;
++
++	mutex_lock(&soc->cal_mutex);
++	kvfree(soc->cal_blob);
++	soc->cal_blob = NULL;
++	kvfree(soc->cal_cache_blob);
++	soc->cal_cache_blob = NULL;
++	mutex_unlock(&soc->cal_mutex);
++}
++
++/*
+  * The vendor driver calibrates once at boot and restores the result at every
+- * power-on after that. Calibrating at every power-on is what it does when it
+- * has no result, so it is the simple form of the same thing.
++ * power-on after that. The ROM validates what it is given and calibrates
++ * again when it will not take it, so restoring is only ever an offer.
+  */
+-static int mt7921_soc_phy_action(struct mt792x_dev *dev)
++static int mt7921_soc_phy_action(struct mt792x_dev *dev, bool use_backup)
+ {
+ 	struct mt7921_soc *soc = mt7921_soc_of(dev);
+ 	struct mt7921_soc_phy_cal cal = {
+ 		.cmd = MT7921_SOC_PHY_ACTION_FORCE_CAL,
+ 		.save_result = 1,
++		.skip_cal = 0,
+ 	};
+ 	struct mt7921_soc_phy_laa laa = {};
+ 	struct mt7921_soc_phy_action *hdr;
+ 	struct mt7921_soc_phy_rsp *rsp;
+ 	struct sk_buff *skb;
+ 	u32 emi_ofs, emi_len;
++	bool from_backup = false;
+ 	u8 *cmd, *nvram, *p;
+ 	int ret, n;
+ 
+@@ -292,6 +577,23 @@
+ 		goto out;
+ 	}
+ 
++	/* Without a cache there is nothing to put back, so calibrate */
++	if (use_backup) {
++		mutex_lock(&soc->cal_mutex);
++		if (!soc->cal_cache_blob || !soc->cal_cache_len) {
++			mutex_unlock(&soc->cal_mutex);
++			dev_warn(dev->mt76.dev,
++				 "PHY action: no saved result to restore\n");
++			use_backup = false;
++		} else {
++			memcpy_toio(soc->emi + soc->cal_cache_ofs,
++				    soc->cal_cache_blob, soc->cal_cache_len);
++			mutex_unlock(&soc->cal_mutex);
++		}
++	}
++	if (use_backup)
++		cal.cmd = MT7921_SOC_PHY_ACTION_USE_BACKUP;
++
+ 	hdr = (void *)cmd;
+ 	hdr->magic = cpu_to_le32(MT7921_SOC_PHY_ACTION_MAGIC);
+ 	hdr->version = MT7921_SOC_PHY_ACTION_VERSION;
+@@ -306,7 +608,8 @@
+ 	hdr->len = cpu_to_le16(p - cmd - sizeof(*hdr));
+ 
+ 	dev_info(dev->mt76.dev,
+-		 "PHY action: calibrate, %d bytes of data, FEM %#x\n",
++		 "PHY action: %s, %d bytes of data, FEM %#x\n",
++		 use_backup ? "restore saved calibration" : "calibrate",
+ 		 n, le32_to_cpu(soc->fem.id));
+ 	ret = mt76_mcu_send_and_get_msg(&dev->mt76, MT7921_SOC_CMD_PHY_ACTION,
+ 					cmd, p - cmd, true, &skb);
+@@ -348,8 +651,12 @@
+ 		dev_err(dev->mt76.dev, "PHY action: tag %u, not the calibration\n",
+ 			le16_to_cpu(rsp->tlv.tag));
+ 		ret = -EIO;
+-	} else if (rsp->event != MT7921_SOC_PHY_ACTION_FORCE_CAL_RSP ||
+-		   rsp->status != MT7921_SOC_PHY_ACTION_STATUS_SUCCESS) {
++	} else if (use_backup ?
++		   (rsp->event != MT7921_SOC_PHY_ACTION_USE_BACKUP_RSP ||
++		    (rsp->status != MT7921_SOC_PHY_ACTION_STATUS_SUCCESS &&
++		     rsp->status != MT7921_SOC_PHY_ACTION_STATUS_RECAL)) :
++		   (rsp->event != MT7921_SOC_PHY_ACTION_FORCE_CAL_RSP ||
++		    rsp->status != MT7921_SOC_PHY_ACTION_STATUS_SUCCESS)) {
+ 		dev_err(dev->mt76.dev,
+ 			"PHY action: event %#x status %u, not a calibration\n",
+ 			rsp->event, rsp->status);
+@@ -361,9 +668,21 @@
+ 			emi_ofs, emi_len, soc->emi_size);
+ 		ret = -EIO;
+ 	}
+-	/* The calibration is not stored and restored here: every power on
+-	 * calibrates, as the vendor does when it has no backup.
+-	 */
++
++	if (!ret) {
++		/* RECAL means the ROM would not take the saved result and
++		 * calibrated again; what it left in EMI is a fresh result.
++		 */
++		if (use_backup &&
++		    rsp->status == MT7921_SOC_PHY_ACTION_STATUS_RECAL)
++			dev_info(dev->mt76.dev, "backup recalibrated\n");
++		else
++			from_backup = use_backup;
++
++		mt7921_soc_cal_read(dev, emi_ofs, emi_len, from_backup,
++				    "PHY action");
++	}
++
+ done:
+ 	dev_kfree_skb(skb);
+ out:
+@@ -458,6 +777,10 @@
+ 		 soc->emi ? readl(soc->emi + 4) : 0,
+ 		 soc->emi ? readl(soc->emi + 8) : 0,
+ 		 soc->emi ? readl(soc->emi + 12) : 0);
++
++	/* Nothing is read unless a calibration result was found before */
++	mt7921_soc_cal_read(dev, soc->cal_ofs, soc->cal_len,
++			    soc->cal_from_backup, tag);
+ }
+ 
+ /*
+@@ -476,6 +799,7 @@
+ int mt7921_soc_load_firmware(struct mt792x_dev *dev)
+ {
+ 	char manifest[64];
++	bool backup;
+ 	int ret, i;
+ 
+ 	mt7921_soc_read_manifest(dev, manifest, sizeof(manifest));
+@@ -500,14 +824,17 @@
+ 	 * running firmware does not take the PHY action command. The vendor's
+ 	 * caller drops the whole bring-up on a calibration it cannot use and
+ 	 * lets the reset start over, so a few tries here are the same thing
+-	 * without the reset.
++	 * without the reset. A saved result is offered first; when the ROM will
++	 * not take it, the next try calibrates.
+ 	 */
++	backup = !mt7921_soc_cal_cache_load(dev);
+ 	for (i = 0; i < MT7921_SOC_PHY_ACTION_TRIES; i++) {
+-		ret = mt7921_soc_phy_action(dev);
++		ret = mt7921_soc_phy_action(dev, backup);
+ 		if (!ret)
+ 			break;
+ 		dev_warn(dev->mt76.dev, "PHY action failed (try %d): %d\n",
+ 			 i + 1, ret);
++		backup = false; /* force cal on retry */
+ 	}
+ 	if (ret) {
+ 		if (!allow_bad_cal) {

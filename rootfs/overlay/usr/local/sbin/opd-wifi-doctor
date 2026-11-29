@@ -15,19 +15,35 @@
 #   3. if that does not help, retries once with a temporary cloned MAC, to tell
 #      an AP-side client entry apart from a local RF/firmware state;
 #   4. if that still does not help, reloads mt7921soc once (full probe, PHY
-#      calibration and firmware start) and lets NetworkManager retry.
+#      calibration and firmware start) and lets NetworkManager retry;
+#   5. on a healthy association with IPv4, saves mt76's calibration cache from
+#      debugfs to /lib/firmware/mediatek/mt6897/opd-wifi-cal.bin so a later
+#      boot whose forced calibration went wrong can use the ROM backup path;
+#   6. if a boot still fails, deletes that saved blob (so the next boot cannot
+#      restore a bad calibration through USE_BACKUP) and reboots, at most twice
+#      in a row; after that it leaves the machine alone to avoid a boot loop.
 #
-# It never reboots and never runs more than once per boot.  Every decision is
-# appended to /var/log/opd-wifi-doctor.log, and the pre-recovery state goes to
-# /var/log/wifi-boot-diag.log through wifi-boot-diag --force.
+# Every decision is appended to /var/log/opd-wifi-doctor.log, and the
+# pre-recovery state goes to /var/log/wifi-boot-diag.log through
+# wifi-boot-diag --force.
 set -u
 
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 LOG=/var/log/opd-wifi-doctor.log
 CON=${OPD_WIFI_CONNECTION:-华风夏韵}
 DBG=/sys/kernel/debug/ieee80211/phy0/mt76
+CAL_DBG=/sys/kernel/debug/mt7921soc/cal_cache
+for p in /sys/kernel/debug/mt7921soc/cal_cache /sys/kernel/debug/ieee80211/phy0/mt76/cal_cache; do
+	[ -r "$p" ] && { CAL_DBG=$p; break; }
+done
+CAL_FILE=/lib/firmware/mediatek/mt6897/opd-wifi-cal.bin
+STATE_DIR=/var/lib/opd-wifi-doctor
+FAILS=$STATE_DIR/fails
 MARK=/run/opd-wifi-doctor.done
 DRY=${OPD_WIFI_DOCTOR_DRY_RUN:-0}
+MAX_REBOOTS=2
+SAVE_ARMED=0
+ip_recovered=0
 BOOT=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo unknown)
 
 log() {
@@ -44,6 +60,21 @@ connected() {
 	iw dev wlan0 link 2>/dev/null | grep -q '^Connected to'
 }
 
+has_ipv4() {
+	ip -4 addr show wlan0 2>/dev/null | grep -q 'inet '
+}
+
+wait_ipv4() {
+	# $1: seconds
+	i=0
+	while [ "$i" -lt "$1" ]; do
+		has_ipv4 && return 0
+		sleep 1
+		i=$((i + 1))
+	done
+	has_ipv4
+}
+
 nm_state() {
 	nmcli -t -g GENERAL.STATE device show wlan0 2>/dev/null | cut -d' ' -f1
 }
@@ -51,6 +82,15 @@ nm_state() {
 auth_timeouts() {
 	journalctl -b -k --no-pager 2>/dev/null |
 		grep -c 'authentication with .* timed out' 2>/dev/null || true
+}
+
+security_suspected() {
+	# A wrong WPA2 PSK still authenticates and associates, then fails the
+	# 4-way handshake (reason 15 / WRONG_KEY).  Calibration/RF failures never
+	# get that far: they time out on the auth frames themselves.  Treat any
+	# handshake/key evidence as a credential or profile problem, not RF.
+	journalctl -b --no-pager 2>/dev/null |
+		grep -Eq '4WAY_HANDSHAKE_TIMEOUT|Reason: 15|4-Way Handshake failed|pre-shared key may be incorrect|reason=WRONG_KEY|psk mismatch'
 }
 
 activating() {
@@ -77,6 +117,156 @@ capture() {
 	} >>"$LOG" 2>&1
 }
 
+save_cal() {
+	# Runs from the EXIT trap.  Only a connection with IPv4 is allowed to
+	# contribute its calibration state.  An absent debugfs file (old module)
+	# or a read that yields no data is a silent no-op, not an error.
+	[ "$DRY" = 1 ] && return 0
+	[ "$SAVE_ARMED" = 1 ] || return 0
+	has_ipv4 || return 0
+	[ -r "$CAL_DBG" ] || return 0
+
+	# A low-signal association can persist a poor calibration, so only save
+	# from a link that actually reports a healthy RSSI.  Keep any blob that
+	# is already there: a working-but-weak link is not a failed boot.
+	rssi=$(iw dev wlan0 link 2>/dev/null | awk '/signal:/ {print $2; exit}')
+	if ! printf '%s\n' "$rssi" | awk '
+		$1 ~ /^-?[0-9]+(\.[0-9]+)?$/ && $1 + 0 > -75 { exit 0 }
+		{ exit 1 }
+	'; then
+		log "calibration cache not saved: weak signal"
+		return 0
+	fi
+
+	cal_dir=$(dirname "$CAL_FILE")
+	if ! mkdir -p "$cal_dir" 2>>"$LOG"; then
+		log "cal: cannot create $cal_dir; not saved"
+		return 0
+	fi
+	if ! dd if="$CAL_DBG" of="$CAL_FILE.tmp" bs=4096 2>/dev/null; then
+		rm -f "$CAL_FILE.tmp"
+		return 0
+	fi
+	if [ ! -s "$CAL_FILE.tmp" ]; then
+		rm -f "$CAL_FILE.tmp"
+		return 0
+	fi
+	sync
+	if mv "$CAL_FILE.tmp" "$CAL_FILE" 2>>"$LOG"; then
+		log "cal: saved $(stat -c %s "$CAL_FILE" 2>/dev/null || echo 0) bytes to $CAL_FILE"
+	else
+		rm -f "$CAL_FILE.tmp"
+		log "cal: could not move the cache into $CAL_FILE"
+	fi
+	return 0
+}
+
+read_fails() {
+	n=0
+	if [ -r "$FAILS" ]; then
+		n=$(cat "$FAILS" 2>/dev/null || true)
+	fi
+	case "$n" in
+	''|*[!0-9]*) n=0 ;;
+	esac
+	echo "$n"
+}
+
+reset_fails() {
+	if [ "$DRY" = 1 ]; then
+		log "dry-run: would reset $FAILS to 0"
+		return 0
+	fi
+	mkdir -p "$STATE_DIR" 2>/dev/null || true
+	echo 0 >"$FAILS" 2>/dev/null || true
+	return 0
+}
+
+drop_cal() {
+	# A failed boot must not leave a blob behind that the next boot could
+	# restore through USE_BACKUP, so the regression repeats.
+	if [ "$DRY" = 1 ]; then
+		[ -e "$CAL_FILE" ] && log "dry-run: would delete $CAL_FILE"
+		return 0
+	fi
+	[ -e "$CAL_FILE" ] || return 0
+	if rm -f "$CAL_FILE" 2>>"$LOG"; then
+		log "deleted saved calibration cache $CAL_FILE"
+	else
+		log "could not delete $CAL_FILE"
+	fi
+	return 0
+}
+
+reboot_failed_boot() {
+	# $1: reason
+	n=$(read_fails)
+	n=$((n + 1))
+	log "failed WiFi boot $n/$MAX_REBOOTS: $1"
+	SAVE_ARMED=0
+	if [ "$n" -gt "$MAX_REBOOTS" ]; then
+		log "already rebooted $MAX_REBOOTS times for this failure; leaving the machine alone (no reboot)"
+		return 0
+	fi
+	if [ "$DRY" = 1 ]; then
+		[ -e "$CAL_FILE" ] && log "dry-run: would delete $CAL_FILE"
+		log "dry-run: would reboot after failed WiFi boot $n/$MAX_REBOOTS"
+		return 0
+	fi
+	drop_cal
+	mkdir -p "$STATE_DIR" 2>/dev/null || true
+	echo "$n" >"$FAILS" 2>/dev/null || true
+	sync
+	log "rebooting after failed WiFi boot $n/$MAX_REBOOTS"
+	systemctl --no-block reboot >>"$LOG" 2>&1 || true
+	return 0
+}
+
+recover_ipv4() {
+	# One DHCP/NetworkManager recovery per boot.
+	[ "$ip_recovered" = 1 ] && return 1
+	ip_recovered=1
+	if [ "$DRY" = 1 ]; then
+		log "dry-run: would bring '$CON' down/up and restart NetworkManager once"
+		return 1
+	fi
+	log "link is up but no IPv4; bringing '$CON' down and up"
+	nmcli connection down "$CON" >>"$LOG" 2>&1 || true
+	nmcli connection up "$CON" >>"$LOG" 2>&1 || true
+	wait_ipv4 20 && { log "IPv4 acquired after connection down/up"; return 0; }
+	log "still no IPv4; restarting NetworkManager once"
+	systemctl restart NetworkManager >>"$LOG" 2>&1 || true
+	wait_ipv4 20 && { log "IPv4 acquired after NetworkManager restart"; return 0; }
+	log "still no IPv4 after NetworkManager restart"
+	return 1
+}
+
+finish_healthy() {
+	# $1: success message.  The link is already known to be up; require IPv4
+	# (with one NetworkManager reconnect) before calling the boot healthy.
+	if wait_ipv4 20; then
+		log "$1"
+		reset_fails
+		SAVE_ARMED=1
+		return 0
+	fi
+	log "link connected but no IPv4 after 20 s"
+	if recover_ipv4; then
+		log "$1 (IPv4 up after NetworkManager reconnect)"
+		reset_fails
+		SAVE_ARMED=1
+		return 0
+	fi
+	reboot_failed_boot "connected but no IPv4 after NetworkManager reconnect"
+	return 0
+}
+
+try_healthy() {
+	connected || return 1
+	finish_healthy "$1"
+	return 0
+}
+
 wait_connected() {
 	# $1: seconds
 	i=0
@@ -86,6 +276,18 @@ wait_connected() {
 		i=$((i + 1))
 	done
 	connected
+}
+
+module_loaded() {
+	lsmod 2>/dev/null | grep -q '^mt7921soc'
+}
+
+mt76_kernel_error() {
+	{
+		dmesg 2>/dev/null
+		journalctl -b -k --no-pager 2>/dev/null
+	} | grep -E 'mt7921soc|mt7921|mt76' |
+		grep -Eiq 'error|fail|timeout'
 }
 
 do_reset() {
@@ -158,7 +360,7 @@ main() {
 		log "already handled in this boot; exit"
 		return 0
 	fi
-	: >"$MARK"
+	printf "" >"$MARK" 2>/dev/null || true
 
 	if ! nmcli radio wifi 2>/dev/null | grep -qi 'enabled'; then
 		i=0
@@ -182,7 +384,16 @@ main() {
 		i=$((i + 1))
 	done
 	if [ ! -e /sys/class/net/wlan0 ]; then
-		log "wlan0 did not appear within 45 s; nothing to recover"
+		log "wlan0 did not appear within 45 s"
+		if ! module_loaded; then
+			log "mt7921soc is not loaded; leaving the machine alone"
+			return 0
+		fi
+		if mt76_kernel_error; then
+			reboot_failed_boot "wlan0 missing after mt7921soc probe/firmware/calibration error"
+		else
+			log "mt7921soc is loaded but the kernel log shows no probe/firmware/calibration error; leaving the machine alone"
+		fi
 		return 0
 	fi
 
@@ -192,18 +403,18 @@ main() {
 	# 40 s, which leaves plenty of room.
 	i=0
 	while [ "$i" -lt 25 ]; do
-		connected && { log "connected without help"; return 0; }
+		try_healthy "connected without help" && return 0
 		[ "$(cut -d. -f1 /proc/uptime)" -ge 25 ] && break
 		sleep 1
 		i=$((i + 1))
 	done
-	connected && { log "connected without help"; return 0; }
+	try_healthy "connected without help" && return 0
 
 	# Only step in when NetworkManager is idle and has not started an
 	# activation of its own.
 	i=0
 	while [ "$i" -lt 6 ]; do
-		connected && { log "connected without help"; return 0; }
+		try_healthy "connected without help" && return 0
 		st=$(nm_state)
 		case "$st" in
 		10|20|30|100|'') ;;	# unavailable/disconnected/activated: not activating
@@ -211,7 +422,7 @@ main() {
 		esac
 		break
 	done
-	connected && { log "connected without help"; return 0; }
+	try_healthy "connected without help" && return 0
 	if activating "$(nm_state)"; then
 		log "NetworkManager is still activating; leaving it alone"
 		return 0
@@ -224,41 +435,47 @@ main() {
 		nmcli device wifi rescan >>"$LOG" 2>&1 || true
 		nmcli --wait 25 connection up "$CON" >>"$LOG" 2>&1 || true
 	fi
-	connected && { log "connected after forced association"; return 0; }
+	try_healthy "connected after forced association" && return 0
 
 	# An auth attempt either connects or times out within a second or two.
 	# Wait for one more activation window before deciding that nothing was
 	# attempted at all.
 	i=0
 	while [ "$i" -lt 4 ] && [ "$(auth_timeouts)" -eq 0 ]; do
-		connected && { log "connected after forced association"; return 0; }
+		try_healthy "connected after forced association" && return 0
 		activating "$(nm_state)" || break
 		sleep 5
 		i=$((i + 1))
 	done
-	connected && { log "connected after forced association"; return 0; }
+	try_healthy "connected after forced association" && return 0
 
 	if [ "$(auth_timeouts)" -eq 0 ]; then
 		log "not connected and no auth timed out; leaving it alone"
 		return 0
 	fi
 
+	if security_suspected; then
+		log "authentication failed but 4-way/WRONG_KEY evidence is present; credential/profile issue, not calibration; leaving cache and machine alone"
+		return 0
+	fi
+
 	capture "before recovery"
 	log "auth timed out $(auth_timeouts) time(s); starting bounded recovery"
 
-	do_reset && return 0
+	if do_reset; then finish_healthy "step 1: healthy after chip_reset"; return 0; fi
 	capture "after chip_reset"
-	do_mac && return 0
+	if do_mac; then finish_healthy "step 2: healthy after cloned MAC"; return 0; fi
 	capture "after cloned MAC"
-	do_reload && return 0
+	if do_reload; then finish_healthy "step 3: healthy after module reload"; return 0; fi
 	capture "after module reload"
 
-	if connected; then
-		log "connected at the end of recovery"
-	else
-		log "recovery exhausted; leaving the machine alone (no reboot)"
-	fi
+	try_healthy "connected at the end of recovery" && return 0
+	log "recovery exhausted; no association after chip_reset, cloned MAC and module reload"
+	reboot_failed_boot "no association after chip_reset, cloned MAC and module reload"
 	return 0
 }
 
+trap save_cal EXIT
+
 main "$@"
+exit 0

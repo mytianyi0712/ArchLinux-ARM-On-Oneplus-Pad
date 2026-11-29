@@ -1,178 +1,212 @@
-# Linux on the OnePlus Pad (OPD2407)
+# Linux on OnePlus Pad (OPD2407)
 
-> **Port status: usable as a daily Linux tablet, still experimental.**
-> This repository contains the source, build scripts, device tree and rootfs
-> overlay needed to boot Arch Linux ARM on the OnePlus Pad / OPPO Pad 3
-> (model **OPD2407**, MediaTek **MT6897 / Dimensity 8350**).
+为 **OnePlus Pad / OPPO Pad 3**（型号 `OPD2407`，MediaTek MT6897 / 天玑 8350）提供基于 Mu-Silicium UEFI 与 Linux 7.3.4 的主线化内核移植、设备树、引导打包脚本及 Arch Linux ARM 系统配置。
 
-中文说明见下方。这个项目把一台 Android 平板改造成 Arch Linux ARM + KDE Plasma：
-UEFI 由 Mu-Silicium 的 `degas` 移植改写而来，内核是 Linux 7.3.4 加一组 MT6897
-与 OPD2407 专用补丁，用户态是一份可复现的 rootfs 覆盖层。
+目前平板已经可以作为日常桌面设备使用（Arch Linux ARM + KDE Plasma Wayland），显示、触控、Wi-Fi、蓝牙、四扬声器、GPU 加速、手写笔与前后摄像头均可工作，但部分硬件特性仍在完善中，整体仍属于实验性移植。
 
-**这不是一个可以随便刷的实验。** 刷机会改写 `boot_a` / `boot_b`，错误的镜像或槽位
-会让设备无法启动。开始之前先完整备份原厂分区（见 [`docs/install.md`](docs/install.md)），
-并确认你有一台能跑 `fastboot` 的主机。
+> **刷机风险提示**
+>
+> 该设备的 Bootloader 不支持 `fastboot boot` 临时启动，所有测试均需直接刷写 `boot_a` / `boot_b` 分区。错误的镜像或槽位操作可能导致设备无法启动。
+> 在进行任何刷机操作前，请务必先完整备份原厂分区（参见 [`docs/install.md`](docs/install.md)），并确认手头有一台可正常使用 `fastboot` 的电脑。
 
 ---
 
-## 当前可用功能
+## 功能支持概览
 
-| 子系统 | 状态 |
+| 子系统 | 状态 | 说明 |
+|---|---|---|
+| UEFI 引导 | 可用 | 基于 Mu-Silicium `degas` 平台包适配 OPD2407，支持 UFS、GOP 显示、输入枚举与 A/B 槽位识别 |
+| 显示输出 | 可用 | `mediatek-drm` 接管 2800×2000 @ 120 Hz，配合 `panthor` 运行 KWin Wayland |
+| 触摸与手写笔 | 可用 | Novatek NT36532 多点触控；支持 OnePlus Pencil 蓝牙配对、电量读取与侧键映射 |
+| 背光控制 | 可用 | 双 KTZ8866 驱动屏幕左右分区，支持重启后亮度持久化 |
+| Wi-Fi | 基本可用 | 支持 2.4 GHz / 5 GHz、WPA2 与 DHCP，实测单跳速率可达 654 / 519 Mbps；校准缓存修复已合入，偶发认证失败由驱动 `USE_BACKUP` 恢复与 doctor 有界重启兜底（见下文已知问题） |
+| 蓝牙 | 可用 | 支持 BLE 键鼠与 A2DP 音频输出；HFP 通话麦克风（SCO）尚未验证 |
+| 音频 | 可用 | MT6897 AFE + MT6368 编解码器 + 四颗 AW88261 功放，支持四扬声器与双麦克风 |
+| GPU | 可用 | `panthor` 配合 GPUEB 固件实现 56 档 DVFS 调频（443 MHz – 1.4 GHz）；其 devfreq 同时注册为冷却设备 `devfreq-13000000.gpu`，由 GPU 温区按档限频 |
+| 温度传感器与热管理 | 可用 | MT6897 LVTS 三域（MCU / AP / GPU）共 30 个温区，叠加 `mt6375-battery` 后共 31 个；CPU 三簇 12 路与 GPU 2 路为 75 / 85 / 95 °C passive + 119 °C critical，DSU/SoC/MD 仅 critical；CPU 三簇与 GPU 按档降频（见下文“温度与调度”） |
+| CPU 调度与亲和性 | 可选 | `opd-sched` 按 TOML 白名单绑定 CPU 簇、设置 per-policy 频率范围 / governor / nice / ioprio / sched 策略，默认配置不接管任何进程 |
+| 摄像头 | 部分可用 | 前后摄均可在 libcamera / PipeWire / `plasma-camera` 中以 3264×2448 @ 30 fps 出流并支持自动对焦；色彩尚待标定，暂不支持双摄同时开启 |
+| USB-C 与扩展坞 | 部分可用 | 平板供电模式（source + host）下可正常使用扩展坞键鼠与 NVMe 硬盘；接入 PD 电源切换为 sink + host 时 USB 2.0 端口会失效 |
+| 电池与充电 | 部分可用 | 支持原厂 5 V 充电、ZCV 电量计与 PSCI 关机；9 V PD 与 SuperVOOC 私有快充暂未实现 |
+
+### 当前主要已知问题
+
+- **Wi-Fi 偶发认证失败 / 连上无 IP**：根因是每次启动 ROM 返回的 176 KB EMI 校准负载可能结构有效但校准错误，旧驱动只校验 MCU 响应而无法识别。现已加入校准缓存（`05b`）：健康启动后保存完整负载，后续启动用 `USE_BACKUP 0x02` 恢复、失败回退 `RECAL`；`opd-wifi-doctor` 在失败时删除缓存并最多连续重启 2 次，之后不再干预。详见 [`docs/status.md`](docs/status.md) 与 [`docs/wifi-calibration-cache.md`](docs/wifi-calibration-cache.md)。
+- **扩展坞带 PD 供电时 USB 2.0 失效**：接入带供电的扩展坞触发角色切换后，xHCI 重建会导致 USB 2.0 端口停留在 Polling 状态（USB 3.0 仍可工作），拔掉扩展坞电源即可恢复。
+- **休眠与续航优化**：`mtu3` 在系统休眠时返回 `-EBUSY` 会触发看门狗复位，因此系统层暂时屏蔽了 `suspend`；目前功耗优化只完成了 GPU DVFS 与 LVTS 热节流，其余节电特性（包括熄屏/省电策略）仍在规划中。
+- **相机画质与多路并发**：缺少 `hi846.yaml` 标定配置导致软件 ISP 成像偏绿；受限于 libcamera simple pipeline 单实例机制，前后摄暂不能同时开启；视频录制尚待验证。
+- **硬件视频解码**：VDEC 节点已注册，但 VCP 固件需要在 UEFI 阶段预加载到保留内存中，该部分尚未实现。
+
+更详细的模块验证记录与基线数据请见 [`docs/status.md`](docs/status.md)。
+
+---
+
+## 硬件规格
+
+| 项目 | 规格 |
 |---|---|
-| UEFI 引导 | UFS、显示、输入枚举；LinuxBoot 从当前槽读 OPDL/内核/DTB |
-| 显示 | 2800×2000，120 Hz，`mediatek-drm` + panthor，KWin Wayland |
-| 触摸 / 手写笔 | NT36532 多点触摸；OnePlus Pencil BLE 配对、电量、侧键 |
-| 背光 | 双 KTZ8866，亮度持久化 |
-| WiFi | 2.4G/5G、WPA2、DHCP，实测 654/519 Mbps；偶发认证失败（见下） |
-| 蓝牙 | BLE 键鼠、A2DP 音频；HFP SCO 未验证 |
-| 音频 | 四扬声器 + 两路麦克风（MT6897 AFE + MT6368 + 4×AW88261） |
-| GPU | panthor + GPUEB，56 档 DVFS（443 MHz–1.4 GHz），KDE 可读负载 |
-| 相机 | 前后摄单流 3264×2448@30，AF，libcamera / PipeWire / plasma-camera |
-| USB-C | 坞键鼠/NVMe（source+host）；插 PD 电源时 USB2 失效 |
-| 电源 | 原厂 5 V 充电、ZCV 电量计、PSCI 关机；PD 9 V / SuperVOOC 未实现 |
-
-**已知的主要问题**
-
-- **WiFi 偶发认证失败**：约 12% 的启动中，扫描和固件都正常，但 2.4G/5G 的 auth
-  都没有 ACK，只能重启。已定位两处驱动不一致，尚未修改。
-- **坞 USB2**：插上坞的 PD 电源（sink+host）后 USB2 必坏，USB3 仍可用；失败后需要拔线。
-- **续航**：没有 suspend，息屏也不关屏；功耗优化只完成了 GPU DVFS。
-- **相机**：颜色/白平衡未标定；两路不能同时出流；录像未验证。
-- **硬件视频解码**：VDEC 已注册，但 VCP 固件需要 UEFI 阶段预载，尚未实现。
-
-详细状态和验收证据见 [`docs/status.md`](docs/status.md)。
-
-## 硬件
-
-| 项目 | 值 |
-|---|---|
-| 设备 | OnePlus Pad (2024) / OPPO Pad 3 双胞胎机型，OPD2407，代号 OP615AL1 |
-| SoC | MediaTek MT6897（Dimensity 8350），4×Cortex-A715 + 4×Cortex-A510 |
+| 设备型号 | OnePlus Pad (2024) / OPPO Pad 3（`OPD2407`，开发代号 `OP615AL1`） |
+| SoC | MediaTek MT6897（天玑 8350），4× Cortex-A715 + 4× Cortex-A510 |
+| GPU | Mali-G615 MC6 |
 | 内存 / 存储 | 8 GB LPDDR5X / 256 GB UFS |
-| 屏幕 | 2800×2000，144 Hz 面板（当前跑 120 Hz） |
-| 触摸 | Novatek NT36532 |
-| WiFi / 蓝牙 | MediaTek MT7922（mt7921soc）+ BEIF |
-| 音频 | MT6368 codec + 4×AW88261 |
-| 电池 | MT6375 PMIC + 原厂 gauge |
-| 引导 | UFS，A/B 双槽；UEFI 2 MiB FD，Android boot v4 容器 |
+| 屏幕 | 2800×2000，144 Hz 面板（当前以 120 Hz 运行） |
+| 触控芯片 | Novatek NT36532 |
+| 无线模块 | MediaTek MT7922（使用 `mt7921soc` 驱动配合 legacy CE 命令层）+ BEIF 蓝牙 |
+| 音频芯片 | MT6368 编解码器 + 4× AW88261 功放 |
+| 电源管理 | MT6375 + MT6363 PMIC，原厂电量计 |
+| 引导方式 | UFS A/B 双槽位；2 MiB UEFI FD + Android Boot v4 镜像容器 |
 
-更多分区表和硬件细节见 [`docs/hardware.md`](docs/hardware.md)。
+更多分区布局与内存保留区说明见 [`docs/hardware.md`](docs/hardware.md)。
 
-## 仓库结构
+---
+
+## 仓库目录说明
 
 ```text
-main/
-├── README.md
-├── LICENSE
-├── docs/               硬件、安装、构建、状态、排障
-├── firmware/           Mu-Silicium UEFI 的 OPD2407 平台包与补丁
-│   ├── degasPkg/       Platforms/Xiaomi/degasPkg（OPD2407 修改）
-│   ├── patches/        顶层 Mu 的本地补丁说明与上游版本
-│   ├── source-patches/ Mu_Basecore 补丁与新文件
-│   └── tools/          构建脚本
+.
+├── docs/               硬件规格、安装刷写、编译构建、支持状态与故障排查文档
+├── firmware/           基于 Mu-Silicium 的 UEFI 平台包（degasPkg）、补丁与构建工具
+│   ├── degasPkg/       针对 OPD2407 修改的 UEFI 平台包
+│   ├── patches/        上游 Mu-Silicium 补丁元数据与基线说明
+│   ├── source-patches/ Mu_Basecore 本地补丁与新增头文件
+│   └── tools/          UEFI 构建与镜像辅助脚本
 ├── kernel/
-│   ├── config/         Linux 7.3.4 的 OPD2407 配置
-│   ├── patches/        按子系统拆分的补丁系列（01–11）
-│   ├── drivers/        树外模块：相机、GPU、触摸、背光、充电
-│   ├── dts/            OPD2407 DTS、DTB 生成与打包脚本
-│   └── scripts/        内核构建脚本
-├── initramfs/          自定义 init（带内 UMS/ACM 通道、根挂载重试）
-├── rootfs/             设备 rootfs 覆盖层（systemd/udev/modprobe/脚本）
-├── userspace/          手写笔应用、串口与诊断工具
-├── scripts/            构建、打包、刷写脚本
-└── output/             当前最终产物（镜像/模块/DTB，gitignore）
+│   ├── config/         Linux 7.3.4 配置文件
+│   ├── patches/        按子系统拆分的内核补丁系列（01–12）
+│   ├── drivers/        树外内核模块（相机、GPU、背光、充电、旧版触摸）
+│   └── dts/            OPD2407 设备树、DTB 生成脚本与 OPDL 打包工具
+├── initramfs/          基于静态 busybox 的内嵌 init 脚本
+├── rootfs/             Arch Linux ARM 系统配置覆盖层（systemd、udev、modprobe 等）
+├── userspace/          手写笔守护进程/配置工具与主机侧诊断脚本
+├── scripts/            备份、内核编译、模块编译、打包与刷写脚本
+├── output/             当前基线的预编译产物（镜像/模块本身已加入 .gitignore）
+├── Makefile            常用构建与校验快捷入口
+└── LICENSE             多许可证说明
 ```
 
-`output/` 只保留当前版本，历史版本在工作区外的 `归档/` 或 GitHub Releases。
-大文件（boot 镜像、内核构建树、rootfs 镜像、厂商固件）不进入 git。
+`output/` 目录仅用于存放当前基线的本地产物及校验文件；体积较大的二进制镜像、内核源码树、rootfs 镜像和厂商固件均不纳入 Git 追踪。
+
+---
 
 ## 快速开始
 
-### 0. 先读
+开始操作前，建议按顺序阅读以下三份文档：
 
-1. [`docs/install.md`](docs/install.md) — 备份、分区、槽位、刷写与回滚。
-2. [`docs/build.md`](docs/build.md) — 从源码构建 UEFI、内核、模块和 boot 镜像。
-3. [`docs/troubleshooting.md`](docs/troubleshooting.md) — 已知硬约束和常见故障。
+1. [`docs/install.md`](docs/install.md) — 分区备份、A/B 槽位机制、刷写步骤与回滚至 Android 的方法。
+2. [`docs/build.md`](docs/build.md) — 从源码编译 UEFI、Linux 内核、树外模块并打包 boot 镜像。
+3. [`docs/troubleshooting.md`](docs/troubleshooting.md) — 启动异常与各子系统常见故障的排查方法。
 
-### 1. 构建内核与模块
+### 1. 构建内核与 DTB
+
+准备一份干净的 Linux 7.3.4 源码树及交叉编译依赖（`aarch64-linux-gnu-binutils`、`clang`/`lld`/`llvm`、`dtc`、`python3`、`bc`、`flex`、`bison` 等），然后执行：
 
 ```bash
-# 需要：aarch64 交叉工具链、clang/LLVM、python3、bc、flex、bison、dtc
 ./scripts/build-kernel.sh /path/to/linux-7.3.4
+# 或通过 Makefile：
+make kernel KDIR=/path/to/linux-7.3.4
 ```
 
-脚本会复制配置、按顺序应用 `kernel/patches/*.patch`、构建 `Image` 和模块，
-再把结果放到 `output/kernel/`。也可以手动执行：
+脚本会自动复制配置文件、按顺序打入 `kernel/patches/01..12` 补丁（Wi-Fi 校准缓存为 `05b`）、编译 `Image` 与内树模块，并重新生成 DTB：`Image` 输出到 `output/kernel/`，DTB 输出到 `output/dtb/opd2407-r221.dtb`。
 
-```bash
-make ARCH=arm64 LLVM=1 olddefconfig
-make ARCH=arm64 LLVM=1 -j12 Image modules
-```
-
-### 2. 构建树外模块
+### 2. 构建树外驱动模块
 
 ```bash
 ./scripts/build-modules.sh /path/to/linux-7.3.4
+# 或通过 Makefile：
+make modules KDIR=/path/to/linux-7.3.4
 ```
 
-覆盖相机（`mtk-camsv`、`mtk-seninf`、`gt9779`、`hi846`）、GPU（`opd_gpu_pwr`）、
-背光（`opd_ktz8866_bl`）、充电（`opd_mt6375`）和触摸的旧版模块。
+这会编译相机链路（`mtk-camsv`、`mtk-seninf`、`gt9779`）、GPU 上电（`opd_gpu_pwr`）、背光（`opd_ktz8866_bl`）和充电管理（`opd_mt6375`）等树外模块。
+
+脚本还会单独编译内树的 LVTS 热传感器模块：`make M=drivers/thermal/mediatek` 生成 `lvts_thermal.ko`，并复制到 `output/modules/thermal/`。该模块基于补丁 `12-thermal-dvfs.patch`，必须用与目标内核同源的源码树编译（当前 `vermagic` 为 `7.3.4`）。
 
 ### 3. 打包 boot 镜像
 
 ```bash
 ./scripts/pack-boot.sh \
-  --base  output/images/boot-r220-larb29.img \
+  --base  output/images/boot-r221-thermal.img \
   --image output/kernel/Image \
-  --dtb   output/kernel/opd2407-r220.dtb \
+  --dtb   output/dtb/opd2407-r221.dtb \
   --out   output/images/boot-custom.img
 ```
 
-boot 镜像布局（64 MiB）：
+打包只替换 `Image` 与 `DTB`，`base` 镜像中保留的 UEFI FD 原样带入；因此需要刷 `boot_a` 时请以 `boot-r221-thermal-a.img` 为底包，刷 `boot_b` 时以 `boot-r221-thermal.img` 为底包。
 
-| 偏移 | 内容 |
+64 MiB `boot` 镜像采用如下固定布局：
+
+| 偏移地址 | 内容 |
 |---|---|
-| `0x000000` | Android boot v4 header + gzip 的 UEFI FD |
-| `0x400000` | OPDL 表（记录 Image/DTB 的偏移和长度） |
-| `0x800000` | arm64 `Image` |
-| `0x3400000` | DTB |
-| `0x4000000` | 结束 |
+| `0x000000` | Android Boot v4 头部 + gzip 压缩的 UEFI FD |
+| `0x700000` | OPDL 描述表（记录内核 `Image` 与 `DTB` 的偏移及长度） |
+| `0x800000` | ARM64 Linux `Image`（内嵌 initramfs） |
+| `0x3400000` | 设备树二进制文件（DTB） |
+| `0x4000000` | 镜像末尾（总长 64 MiB） |
 
-UEFI 从 `misc` 的 `bootloader_control` 读取当前槽，**两个槽必须刷同一份镜像**。
+UEFI 会在启动时从 `misc` 分区的 `bootloader_control` 读取当前活动槽位，因此**两槽必须写入同一份内核与 DTB 载荷**。r221 起两个 boot 变体只在保留的 UEFI FD 上不同（分别为 `boot_a` / `boot_b` 的原值），请按槽位刷对应变体，不能用一个文件 `both` 覆盖两槽。
 
-### 4. 构建 UEFI
+### 4. 构建 UEFI（可选）
 
-见 [`firmware/README.md`](firmware/README.md)。简要流程：检出 Mu-Silicium 的
-记录版本与子模块，应用 `firmware/source-patches/`，用本仓库的 `degasPkg` 覆盖
-平台包，再运行 `firmware/tools/build_opd.sh control-fd`。
+如果只是更换内核或设备树，通常直接复用现有 `boot` 镜像中的 UEFI 即可，无需重新编译。如需修改 UEFI，请参考 [`firmware/README.md`](firmware/README.md)。
 
-### 5. 刷写
+### 5. 安装热管理与调度组件
 
 ```bash
-# 只在已备份、已核对 sha256、设备在 fastboot 时执行
-./scripts/flash-boot.sh output/images/boot-custom.img both
+# LVTS 热传感器模块（必须与目标内核同源编译）
+install -Dm644 output/modules/thermal/lvts_thermal.ko \
+    /lib/modules/7.3.4/extra/thermal/lvts_thermal.ko
+depmod -a 7.3.4
+
+install -Dm644 rootfs/overlay/etc/systemd/system/opd-thermal.service \
+    /etc/systemd/system/opd-thermal.service
+systemctl daemon-reload
+systemctl enable --now opd-thermal.service
+
+# CPU 亲和性/调频守护进程（Python 3.11+，无编译步骤）
+./userspace/opd-sched/install.sh
 ```
 
-不要执行 `fastboot reboot recovery`；不要在没有带内通道时写 `misc`。详见安装文档。
+`opd-thermal.service` 必须排在 `opd-gpu.service` 之后：udev 会按 OF modalias 在开机早期自动加载 `lvts_thermal`，此时 GPUEB 还没给 MFG 域上电，GPU 域 probe 会返回 `-EIO`；服务用 `modprobe -r` + `modprobe` 重新加载，让 30 个 LVTS 温区全部注册。
 
-## 版本与开发
+### 6. 刷写到设备
 
-- 当前基线：**r220**（2026-11-28），boot sha256 `7c030d2e…`，Image r206 `e45fc25f…`，
-  DTB `efec29b2…`，UEFI FD r214 `4d2ecd02…`。
-- 每个可发布版本打 tag；`output/` 里只放最新产物。
-- 内核以 Linux 7.3.4 为基线，补丁系列以 `a/`、`b/` 路径可直接 `patch -p1` 应用。
-- 设备特定的历史过程、根因与复现配方在仓库外的 `工作记录.md`；进度和待办在 `任务总览.md`。
+在确认已完成原厂分区备份、校验过镜像 SHA256，且设备已进入 `fastboot` 模式后执行：
+
+```bash
+./scripts/flash-boot.sh output/images/boot-r221-thermal-a.img  a
+./scripts/flash-boot.sh output/images/boot-r221-thermal.img    b
+```
+
+> **注意**：请勿执行 `fastboot reboot recovery`，也不要在没有串口或 UMS 等应急通道的情况下直接改写 `misc` 分区。具体原因请参见 [`docs/install.md`](docs/install.md)。
+
+---
+
+## 温度与调度
+
+- **热管理**：`kernel/patches/12-thermal-dvfs.patch` 扩展 `drivers/thermal/mediatek/lvts_thermal.c`，接入 MT6897 LVTS 的 MCU（`0x10316000`）、AP（`0x10315000`）、GPU（`0x13ff0000`）三个域；`kernel/dts/patch-dts.py` 在 DTB 中生成 30 个温区、42 条 cooling-device 映射。AP 域只轮询（避开 IRQ 264 的 vendor reboot 问题），MCU/GPU 走中断；GPU 域需要 GPUEB 上电后重新加载模块。
+- **调度**：`userspace/opd-sched/` 提供基于 TOML 白名单的守护进程，可绑定 CPU 簇、收紧 per-policy `scaling_min/max_freq`、切换 governor，并设置 nice / ioprio / sched 策略；只接管显式命中的进程，退出时恢复原值。
+- 温区清单、trip 与实测降频数据见 [`docs/status.md`](docs/status.md) 与 [`docs/freq-tables.md`](docs/freq-tables.md)；配置语法、CLI 与 cgroup 行为见 [`userspace/opd-sched/README.md`](userspace/opd-sched/README.md)。
+
+---
+
+## 当前版本基线
+
+- **基线版本**：`r221`（热管理增量；内核 `Image` 仍为 `7.3.4` r206，UEFI FD r214）
+- **boot 镜像**：`output/images/boot-r221-thermal.img` (`02298b6f…`，刷 `boot_b`)、`output/images/boot-r221-thermal-a.img` (`cb66dd5e…`，刷 `boot_a`)
+- **内核 Image**：`output/images/Image-r206` (`e45fc25f…`，两槽相同)
+- **设备树 DTB**：`output/dtb/opd2407-r221.dtb` (`e2a74104…`)
+- **LVTS 模块**：`output/modules/thermal/lvts_thermal.ko` (`a6154318…`)
+- **回滚基线**：`r220`，`output/images/boot-r220-larb29.img` (`7c030d2e…`)，两槽可刷同一文件
+
+`output/SHA256SUMS` 已包含 r220 回滚基线与 r221 新增产物（两个 boot 变体、r221 DTB、thermal 模块），`make check` 会一并校验。
+
+---
 
 ## 致谢
 
-- [Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium) 与 Project Mu / EDK2：
-  UEFI 基础与 Xiaomi 14T `degas` 平台包。
-- [OnePlusOSS](https://github.com/OnePlusOSS)：内核与内核模块源码。
-- [buntOS](https://github.com/begss/buntOS) 与 Linux mainline 社区：MT6897 音频、
-  显示与时钟的参考实现。
-- 所有在 `归档/工作区/` 里留下过日志、补丁和结论的调试轮次。
+- [Project-Silicium/Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium) 与 Project Mu / EDK2：提供 MT6897 UEFI 基础框架及 Xiaomi 14T（`degas`）平台包。
+- [OnePlusOSS](https://github.com/OnePlusOSS)：公开的设备内核及模块源码参考。
+- [buntOS](https://github.com/begss/buntOS) 与 Linux Mainline 社区：提供 MT6897 音频、显示与时钟子系统的参考实现。
 
-## License
+## 许可证
 
-混合许可证：UEFI 部分为 BSD-2-Clause-Patent，内核补丁/驱动/脚本为 GPL-2.0-only，
-详见 [`LICENSE`](LICENSE) 与各目录的 SPDX 头。
+本仓库按目录采用混合开源许可证：UEFI 固件相关代码遵循 **BSD-2-Clause-Patent**，内核补丁、驱动及构建脚本遵循 **GPL-2.0-only**，文档采用 **CC BY-SA 4.0**。详情请参阅 [`LICENSE`](LICENSE) 及各文件头部的 SPDX 声明。

@@ -153,6 +153,132 @@ CAMSV_C = f"""\t\tcamsv@1a102000 {{
 MDP_LARBS_OLD = "\t\t\tmediatek,larbs = <0x54 0x55 0x77 0x75 0x76>;"
 MDP_LARBS_NEW = "\t\t\tmediatek,larbs = <0x54 0x55 0x77>;"
 
+# --- MT6897 LVTS thermal zones -------------------------------------------
+#
+# Three root-level LVTS providers (phandles 0x8b/0x8c/0x8d) and a root-level
+# thermal-zones node with all 30 CPU/GPU/MCU sensors.  The AP provider has no
+# interrupts (the vendor reboot WA forbids requesting IRQ 264), so its zones
+# are polled every second.  gpu@13000000 becomes cooling device 0x8e; the CPU
+# clusters reuse their existing CPU phandles (0x02/0x06/0x09).
+
+PH_LVTS_MCU = "0x8b"
+PH_LVTS_AP = "0x8c"
+PH_LVTS_GPU = "0x8d"
+PH_GPU_CDEV = "0x8e"
+
+COOLING_TEMPS = (75000, 85000, 95000)
+CRITICAL_TEMP = 119000
+
+# MCU dt_id -> (cooling device phandle, states at 75/85/95 C)
+MCU_COOLING = {}
+for dt_id in (4, 5, 9, 10):
+    MCU_COOLING[dt_id] = ("0x02", (2, 7, 12))
+for dt_id in (0, 1, 2, 3, 6, 7):
+    MCU_COOLING[dt_id] = ("0x06", (6, 13, 20))
+for dt_id in (12, 13):
+    MCU_COOLING[dt_id] = ("0x09", (7, 14, 21))
+
+# GPU (TS9) dt_id -> (cooling device phandle, states at 75/85/95 C)
+GPU_COOLING = {0: (PH_GPU_CDEV, (10, 22, 34)),
+               1: (PH_GPU_CDEV, (10, 22, 34))}
+
+# Thermal zone node names (also the zone type shown to userspace).
+MCU_ZONE_NAMES = (
+    "cpu-medium-core4-1", "cpu-medium-core4-2",
+    "cpu-medium-core5-1", "cpu-medium-core5-2",
+    "cpu-little-core2", "cpu-little-core3",
+    "cpu-medium-core6-1", "cpu-medium-core6-2",
+    "cpu-dsu1", "cpu-little-core0", "cpu-little-core1", "cpu-dsu2",
+    "cpu-big-core7-1", "cpu-big-core7-2", "cpu-dsu3", "cpu-dsu4",
+)
+AP_ZONE_NAMES = (
+    "soc-top1", "soc-top2", "soc-top3", "soc-top4",
+    "soc-bot1", "soc-bot2", "soc-bot3", "soc-bot4",
+    "md1", "md2", "md3", "md4",
+)
+GPU_ZONE_NAMES = ("gpu1", "gpu2")
+
+
+def build_thermal_nodes():
+    """Return the root-level LVTS providers and thermal-zones block."""
+    out = []
+
+    def lvts(addr, compat, phandle, irq):
+        out.append(f"\tlvts@{addr:x} {{")
+        out.append(f'\t\tcompatible = "{compat}";')
+        out.append(f"\t\treg = <0x00 {addr:#x} 0x00 0x1000>;")
+        if irq is not None:
+            out.append(f"\t\tinterrupts = <0x00 {irq:#x} 0x04 0x00>;")
+        out.append("\t\t#thermal-sensor-cells = <0x01>;")
+        out.append(f"\t\tphandle = <{phandle}>;")
+        out.append("\t};")
+        out.append("")
+
+    lvts(0x10316000, "mediatek,mt6897-lvts-mcu", PH_LVTS_MCU, 265)
+    lvts(0x10315000, "mediatek,mt6897-lvts-ap", PH_LVTS_AP, None)
+    lvts(0x13ff0000, "mediatek,mt6897-lvts-gpu", PH_LVTS_GPU, 592)
+
+    # Trip phandles referenced from cooling-maps start above the providers.
+    next_trip_ph = [0x100]
+
+    def zone(name, sensor_ph, dt_id, polling, cooling):
+        out.append(f"\t\t{name} {{")
+        out.append(f"\t\t\tpolling-delay-passive = <0x{polling:x}>;")
+        out.append(f"\t\t\tpolling-delay = <0x{polling:x}>;")
+        out.append(f"\t\t\tthermal-sensors = <{sensor_ph} 0x{dt_id:x}>;")
+        out.append("")
+        out.append("\t\t\ttrips {")
+        trip_phs = []
+        if cooling:
+            states = cooling[1]
+            for temp, state in zip(COOLING_TEMPS, states):
+                ph = next_trip_ph[0]
+                next_trip_ph[0] += 1
+                trip_phs.append(ph)
+                out.append(f"\t\t\t\ttrip-{temp} {{")
+                out.append(f"\t\t\t\t\ttemperature = <{temp}>;")
+                out.append("\t\t\t\t\thysteresis = <2000>;")
+                out.append('\t\t\t\t\ttype = "passive";')
+                out.append(f"\t\t\t\t\tphandle = <0x{ph:x}>;")
+                out.append("\t\t\t\t};")
+        out.append("\t\t\t\tcritical {")
+        out.append(f"\t\t\t\t\ttemperature = <{CRITICAL_TEMP}>;")
+        out.append("\t\t\t\t\thysteresis = <2000>;")
+        out.append('\t\t\t\t\ttype = "critical";')
+        out.append("\t\t\t\t};")
+        out.append("\t\t\t};")
+        if cooling:
+            cdev, states = cooling
+            out.append("")
+            out.append("\t\t\tcooling-maps {")
+            for idx, (ph, state) in enumerate(zip(trip_phs, states)):
+                out.append(f"\t\t\t\tmap{idx} {{")
+                out.append(f"\t\t\t\t\ttrip = <0x{ph:x}>;")
+                out.append(f"\t\t\t\t\tcooling-device = <{cdev} 0x{state:x} "
+                           f"0x{state:x}>;")
+                out.append("\t\t\t\t};")
+            out.append("\t\t\t};")
+        out.append("\t\t};")
+        out.append("")
+
+    out.append("\tthermal-zones {")
+    for cluster in range(1, 5):
+        for sensor in range(4):
+            dt_id = (cluster - 1) * 4 + sensor
+            zone(MCU_ZONE_NAMES[dt_id], PH_LVTS_MCU, dt_id, 0,
+                 MCU_COOLING.get(dt_id))
+    for cluster in range(5, 8):
+        for sensor in range(4):
+            dt_id = (cluster - 5) * 4 + sensor
+            zone(AP_ZONE_NAMES[dt_id], PH_LVTS_AP, dt_id, 1000, None)
+    for dt_id in range(2):
+        zone(GPU_ZONE_NAMES[dt_id], PH_LVTS_GPU, dt_id, 0,
+             GPU_COOLING.get(dt_id))
+    out.append("\t};")
+    out.append("")
+
+    return "\n".join(out)
+
 
 def must_replace(text, old, new, what):
     count = text.count(old)
@@ -187,6 +313,28 @@ def main():
     # Insert CAMSV_A before CAMSV_B.
     text = must_replace(text, "\t\tcamsv@1a101000 {", CAMSV_C + "\t\tcamsv@1a101000 {",
                         "camsv B insertion point")
+
+    # CPU clusters and the GPU become cooling devices for the LVTS zones.
+    for phandle, cluster in (("0x02", 0), ("0x06", 1), ("0x09", 2)):
+        old = (f"\t\t\tphandle = <{phandle}>;\n"
+               f"\t\t\tperformance-domains = <0x27 0x0{cluster}>;")
+        new = (f"\t\t\tphandle = <{phandle}>;\n"
+               f"\t\t\t#cooling-cells = <0x02>;\n"
+               f"\t\t\tperformance-domains = <0x27 0x0{cluster}>;")
+        text = must_replace(text, old, new, f"cpu {phandle} cooling-cells")
+    text = must_replace(
+        text, "\t\t\toperating-points-v2 = <0x1d>;",
+        f"\t\t\tphandle = <{PH_GPU_CDEV}>;\n"
+        "\t\t\t#cooling-cells = <0x02>;\n"
+        "\t\t\toperating-points-v2 = <0x1d>;",
+        "gpu cooling-cells")
+
+    # Append the root-level LVTS providers and thermal-zones before the
+    # final closing brace of the tree.
+    root_close = text.rfind("\n};")
+    if root_close < 0:
+        raise SystemExit("cannot find the root closing brace")
+    text = text[:root_close] + "\n\n" + build_thermal_nodes() + text[root_close:]
 
     DTS.write_text(text)
     subprocess.run(["dtc", "-I", "dts", "-O", "dtb", "-o", str(DTB), str(DTS)],

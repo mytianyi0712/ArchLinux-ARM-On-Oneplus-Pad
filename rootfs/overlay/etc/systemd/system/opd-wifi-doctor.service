@@ -6,7 +6,10 @@ Wants=NetworkManager.service
 [Service]
 Type=simple
 ExecStart=/usr/local/sbin/opd-wifi-doctor
-TimeoutStartSec=420
+# Long enough for chip_reset/cloned-MAC/module-reload retries plus one
+# NetworkManager reconnect.  A reboot is requested with --no-block, so this
+# timeout cannot kill the reboot request.
+TimeoutStartSec=600
 TimeoutStopSec=10
 Nice=10
 

@@ -1,6 +1,9 @@
 ff29fea8f0e9282ddbe01f7a3f880534f4b3b7952c4623daee7a9da0b832d6ad  ./arch-initramfs.cpio
 efec29b26694b9548d7bc268342be63fea6f35da1901235cd93feb14a5f36f30  ./dtb/opd2407-r220.dtb
+e2a7410493afb4d4442f4f12af2a3da1d98ba26640d17c0977fdbaf3e4b550c9  ./dtb/opd2407-r221.dtb
 7c030d2e0e3aa1de19ac77e61ffc50812bc3ab5b675c640b4341cf190885c354  ./images/boot-r220-larb29.img
+02298b6f23cbdec9ea618485a2af92cf66e3b973cafdfb1fa1e4e22038435664  ./images/boot-r221-thermal.img
+cb66dd5e2c5c3b191d0d1de7756dd1a93f40d36ecc7b7c4c1293bcf414cc42dc  ./images/boot-r221-thermal-a.img
 e45fc25f202df5cc085bb428d619951e6357a5fd7af95bc658a4c05a10326a34  ./images/Image-r206
 4d2ecd02a2e3bffcb70a03b1e04ac0d6c966fe8973a9d9fec9375ab305bf3f52  ./images/SILICIUM_UEFI-opd2407-r214.fd
 cbb6c587983ab66ed183a2d14f0f3af794c6da4bcda20d20026a2fc5fe34a3f0  ./modules/audio/mt6897-mt6368.ko
@@ -47,4 +50,5 @@ f27ebe9fec92783daa7b63ca23765aadb7fe167358bbd86d443ca07ce3d06f62  ./modules/wifi
 6fba0f30e578a3002b97ea90fa6cc61aa7381b53d5268a37f58d4a5ddcb4a323  ./modules/wifi/opd-wifi-dump.ko
 8fb19db03874f03d771764663faba4c336237fc4ab0d9ee53365994e1403b465  ./modules/wifi/rfkill.ko
 d8319dc2f888e1515af2bc1b537bb1285e8a53efe0087cdabdb092ae010f962f  ./modules/wifi/spmi-mtk-pmif.ko
-d92d1fd44e13aab16ec7db5ba4f2ca134c683a076ca0aae3acd711ed16ae1664  ./README.md
+a6154318901d8f47a5b91a94258d5f44a1b612554f93d03e1f7d9a2e28095b51  ./modules/thermal/lvts_thermal.ko
+06b87379d692bf3ba1e1404b812833f132d5d1e0766d663bda13612fa4b646a4  ./README.md

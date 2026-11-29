@@ -1,0 +1,40 @@
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = DegasVcpDxe
+  FILE_GUID                      = ea5ce692-d667-4b07-a2ad-df82078dd6dc
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = DegasVcpEntry
+
+[Sources]
+  DegasVcp.c
+  VcpImage.h
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  SiliciumPkg/SiliciumPkg.dec
+
+[LibraryClasses]
+  UefiDriverEntryPoint
+  UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib
+  DebugLib
+  BaseLib
+  BaseMemoryLib
+  MemoryAllocationLib
+  PrintLib
+  MemoryAllocationHelperLib
+
+[Protocols]
+  gEfiBlockIoProtocolGuid
+  gEfiPartitionInfoProtocolGuid
+  gEfiVariableArchProtocolGuid
+  gEfiVariableWriteArchProtocolGuid
+
+# This platform ships no storage block driver, so EFI_BLOCK_IO_PROTOCOL never
+# appears and a depex on it would keep the driver out of the dispatch order
+# forever.  Depend only on the variable services (needed to publish a result)
+# and report the missing storage stack from the entry point instead.
+[Depex]
+  gEfiVariableArchProtocolGuid AND gEfiVariableWriteArchProtocolGuid

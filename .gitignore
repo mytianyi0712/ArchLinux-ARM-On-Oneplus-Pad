@@ -4,6 +4,8 @@ output/**
 !output/SHA256SUMS
 
 # kernel / firmware build trees
+firmware/mu/
+firmware/degasPkg/Drivers/DegasVcpDxe/test/test_vcp_image
 *.o
 *.ko
 *.mod

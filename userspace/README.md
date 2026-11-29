@@ -1,38 +1,60 @@
-# userspace
+# 用户态应用与诊断工具
 
-设备侧的应用和工具，不依赖 Android。
+本目录包含面向 OPD2407 的用户态应用（OnePlus Pencil 手写笔支持、CPU 调度守护进程）以及一组主机/设备侧的只读诊断工具。
 
-## stylus/
+## `opd-sched/` — CPU 亲和性与调频策略
 
-OnePlus Pencil 的 BLE 应用：
+`opd-sched` 是一个不依赖第三方库的 Python 守护进程，按 TOML 白名单把指定进程绑定到
+CPU 簇，并对该簇的 `scaling_min_freq` / `scaling_max_freq`、governor、nice、
+ioprio 与调度类施加限制。默认 `whitelist_only = true`：未命中规则的进程不会被改动，
+规则消失或守护进程退出时会恢复原值。
+
+```bash
+# 设备上（root）
+./userspace/opd-sched/install.sh
+systemctl status opd-sched
+opd-sched --check --config /etc/opd/sched.toml
+```
+
+配置模板为 `/etc/opd/sched.toml`（仓库内 `userspace/opd-sched/sched.toml`），默认所有
+示例规则均为 `enabled = false`，需要按程序显式开启。支持的匹配字段：`name`（comm）、
+`exe`、`cmdline`、`uid`；动作：`cpus`（支持 `little`/`medium`/`big`/`all` 别名）、
+`[rules.freq].<cluster>`、`nice`、`ioprio`、`sched`。详见
+[`opd-sched/README.md`](opd-sched/README.md)。
+
+## `stylus/` — OnePlus Pencil 手写笔支持
+
+为 OnePlus Pencil 提供 BLE 配对管理、电量上报以及侧键自定义映射功能（不依赖 Android 框架）：
 
 ```text
 stylus/
-├── oplus-pen-daemon.py       BLE 配对、电量、侧键 -> uinput
-├── oplus-pen-config.py       GTK4 配置界面
-├── extension/                GNOME Shell 顶栏扩展（历史，KDE 下不用）
-├── modules/                  daemon 的 Python 模块
-├── systemd/                  user service
-├── default-config.json
-└── install.sh
+├── oplus-pen-daemon.py       后台守护进程（BLE 配对、电量读取、侧键转 uinput 按键）
+├── oplus-pen-config.py       GTK4 图形化配置界面
+├── systemd/                  systemd user service 定义
+├── extension/                早期 GNOME Shell 顶栏扩展（KDE 环境下无需安装）
+├── default-config.json       默认按键映射配置
+└── install.sh                设备端安装脚本
 ```
 
-安装：
+### 安装方式
+
+在设备端以 root 权限运行安装脚本（如桌面登录用户名不是脚本中默认的 `mytianyi`，请先修改 `install.sh` 顶部的 `USER_NAME` 变量）：
 
 ```bash
 ./userspace/stylus/install.sh
 ```
 
-侧键默认映射为 `KEY_F21`，由 daemon 转成组合键；配置写在用户目录。
-GNOME 扩展是早期桌面环境的遗留，KDE 下只保留 daemon 和 GTK 配置 GUI。
+手写笔侧键在内核与守护进程侧默认映射为 `KEY_F21`，并由守护进程按配置转换为组合键发送至 `uinput`。`extension/` 目录仅为早期 GNOME 环境遗留代码，在当前 KDE Plasma 桌面下只需使用 `oplus-pen-daemon.py` 与 GTK4 配置工具即可。
 
-## tools/
+---
+
+## `tools/` — 诊断与辅助脚本
 
 | 文件 | 用途 |
 |---|---|
-| `opdterm2.py` | 主机侧串口控制台（经 systemd-run 脱离 user namespace） |
-| `chk_size.py` | 设备侧按 mtree 校验 pacman 包文件大小 |
-| `chk_elf.py` | 检查 ELF/库是否被截断 |
-| `usb-watch.sh` | 主机侧 USB 枚举/掉线观察 |
+| `opdterm2.py` | 主机侧串口控制台工具（通过 `systemd-run` 脱离 user namespace 限制打开串口） |
+| `chk_size.py` | 设备侧按 `pacman` 的 mtree 清单核对已安装包的文件大小完整性 |
+| `chk_elf.py` | 检查 ELF 可执行文件与共享库是否存在异常截断 |
+| `usb-watch.sh` | 主机侧实时观察 USB 设备枚举与掉线事件 |
 
-这些工具只读或只做诊断，不写分区。刷机/写寄存器的脚本不放这里。
+这里收录的工具均为只读或诊断性质，不涉及分区写入或底层寄存器修改。

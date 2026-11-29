@@ -1,0 +1,22 @@
+[Unit]
+Description=OPD2407 CPU affinity and cpufreq policy daemon
+Documentation=file:///usr/local/share/doc/opd-sched/README.md
+ConditionPathExists=/etc/opd/sched.toml
+After=local-fs.target systemd-sysctl.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/opd-sched --config /etc/opd/sched.toml
+ExecReload=/bin/kill -HUP $MAINPID
+# Exit code 2 means an invalid configuration; do not restart-loop on it.
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=2
+RuntimeDirectory=opd-sched
+RuntimeDirectoryMode=0755
+Nice=-5
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

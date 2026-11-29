@@ -49,6 +49,34 @@ if journalctl -b -t opd-gpu --no-pager 2>/dev/null | grep -q 'skipping GPU start
 fi
 mark gpu "$gpu" "$gpu_detail"
 
+# ---- Thermal -----------------------------------------------------------
+thermal=PASS
+thermal_detail=""
+zones=$(ls -d /sys/class/thermal/thermal_zone* 2>/dev/null | wc -l)
+[ "$zones" -ge 31 ] || { thermal=FAIL; thermal_detail="$thermal_detail zones=$zones"; }
+for name in cpu-little-core0 cpu-big-core7-1 gpu1 gpu2; do
+	grep -qx "$name" /sys/class/thermal/thermal_zone*/type 2>/dev/null ||
+		{ thermal=FAIL; thermal_detail="$thermal_detail missing=$name"; }
+done
+cdevs=$(ls -d /sys/class/thermal/cooling_device* 2>/dev/null | wc -l)
+[ "$cdevs" -ge 4 ] || { thermal=FAIL; thermal_detail="$thermal_detail cdevs=$cdevs"; }
+thermal_detail="$thermal_detail zones=$zones cdevs=$cdevs"
+mark thermal "$thermal" "$thermal_detail"
+
+# ---- CPU scheduler daemon ---------------------------------------------
+sched=PASS
+sched_detail=""
+systemctl is-active --quiet opd-sched ||
+	{ sched=FAIL; sched_detail="$sched_detail inactive"; }
+if [ -x /usr/local/sbin/opd-sched ]; then
+	/usr/local/sbin/opd-sched --check --config /etc/opd/sched.toml >/dev/null 2>&1 ||
+		{ sched=FAIL; sched_detail="$sched_detail config=bad"; }
+else
+	sched=FAIL
+	sched_detail="$sched_detail binary=no"
+fi
+mark sched "$sched" "$sched_detail"
+
 # ---- WiFi --------------------------------------------------------------
 wifi=PASS
 wifi_detail=""

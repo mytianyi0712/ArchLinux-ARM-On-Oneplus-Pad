@@ -1,0 +1,1969 @@
+{
+  "device": {
+    "model": "OnePlus Pad (OPD2407)",
+    "compatible": "oneplus,opd2407 / mediatek,mt6897",
+    "kernel": "7.3.4",
+    "captured_at": "2026-11-29T17:22:35+08:00",
+    "command_source": "docs/freq-tables.md 各表格下的“来源”行"
+  },
+  "cpu": {
+    "driver": "mtk-cpufreq-hw",
+    "governor": "schedutil",
+    "energy_model": {
+      "debugfs": "/sys/kernel/debug/energy_model/{cpu0,cpu4,cpu7}",
+      "flags": 1,
+      "source": "REG_EM_POWER_TBL (0x90 + i*4) via drivers/cpufreq/mediatek-cpufreq-hw.c"
+    },
+    "clusters": [
+      {
+        "policy": "policy0",
+        "domain_index": 0,
+        "vendor_table_name": "L",
+        "core": "Cortex-A510",
+        "affected_cpus": "0 1 2 3",
+        "related_cpus": "0 1 2 3",
+        "scaling_driver": "mtk-cpufreq-hw",
+        "scaling_governor": "schedutil",
+        "cpuinfo_min_hz": 480000000,
+        "cpuinfo_max_hz": 2200000000,
+        "transition_latency_ns": 1000000,
+        "lut_entries": 18,
+        "opps": [
+          {
+            "index": 0,
+            "freq_hz": 2200000000,
+            "em_power_uw": 228600,
+            "em_cost": 10390
+          },
+          {
+            "index": 1,
+            "freq_hz": 2100000000,
+            "em_power_uw": 211467,
+            "em_cost": 10069
+          },
+          {
+            "index": 2,
+            "freq_hz": 2000000000,
+            "em_power_uw": 194865,
+            "em_cost": 9743
+          },
+          {
+            "index": 3,
+            "freq_hz": 1900000000,
+            "em_power_uw": 178818,
+            "em_cost": 9411
+          },
+          {
+            "index": 4,
+            "freq_hz": 1800000000,
+            "em_power_uw": 160974,
+            "em_cost": 8943
+          },
+          {
+            "index": 5,
+            "freq_hz": 1700000000,
+            "em_power_uw": 146256,
+            "em_cost": 8603
+          },
+          {
+            "index": 6,
+            "freq_hz": 1600000000,
+            "em_power_uw": 131929,
+            "em_cost": 8245
+          },
+          {
+            "index": 7,
+            "freq_hz": 1500000000,
+            "em_power_uw": 118488,
+            "em_cost": 7899
+          },
+          {
+            "index": 8,
+            "freq_hz": 1400000000,
+            "em_power_uw": 105702,
+            "em_cost": 7550
+          },
+          {
+            "index": 9,
+            "freq_hz": 1300000000,
+            "em_power_uw": 95208,
+            "em_cost": 7323
+          },
+          {
+            "index": 10,
+            "freq_hz": 1200000000,
+            "em_power_uw": 85117,
+            "em_cost": 7093
+          },
+          {
+            "index": 11,
+            "freq_hz": 1100000000,
+            "em_power_uw": 73943,
+            "em_cost": 6722
+          },
+          {
+            "index": 12,
+            "freq_hz": 1000000000,
+            "em_power_uw": 64851,
+            "em_cost": 6485
+          },
+          {
+            "index": 13,
+            "freq_hz": 900000000,
+            "em_power_uw": 56206,
+            "em_cost": 6245
+          },
+          {
+            "index": 14,
+            "freq_hz": 800000000,
+            "em_power_uw": 48018,
+            "em_cost": 6002
+          },
+          {
+            "index": 15,
+            "freq_hz": 700000000,
+            "em_power_uw": 40298,
+            "em_cost": 5756
+          },
+          {
+            "index": 16,
+            "freq_hz": 600000000,
+            "em_power_uw": 32363,
+            "em_cost": 5393
+          },
+          {
+            "index": 17,
+            "freq_hz": 480000000,
+            "em_power_uw": 24175,
+            "em_cost": 5036
+          }
+        ]
+      },
+      {
+        "policy": "policy4",
+        "domain_index": 1,
+        "vendor_table_name": "M",
+        "core": "Cortex-A715",
+        "affected_cpus": "4 5 6",
+        "related_cpus": "4 5 6",
+        "scaling_driver": "mtk-cpufreq-hw",
+        "scaling_governor": "schedutil",
+        "cpuinfo_min_hz": 400000000,
+        "cpuinfo_max_hz": 3200000000,
+        "transition_latency_ns": 1000000,
+        "lut_entries": 30,
+        "opps": [
+          {
+            "index": 0,
+            "freq_hz": 3200000000,
+            "em_power_uw": 1176714,
+            "em_cost": 11491
+          },
+          {
+            "index": 1,
+            "freq_hz": 3100000000,
+            "em_power_uw": 1105822,
+            "em_cost": 11147
+          },
+          {
+            "index": 2,
+            "freq_hz": 3000000000,
+            "em_power_uw": 1037445,
+            "em_cost": 10806
+          },
+          {
+            "index": 3,
+            "freq_hz": 2900000000,
+            "em_power_uw": 960162,
+            "em_cost": 10346
+          },
+          {
+            "index": 4,
+            "freq_hz": 2850000000,
+            "em_power_uw": 933267,
+            "em_cost": 10233
+          },
+          {
+            "index": 5,
+            "freq_hz": 2800000000,
+            "em_power_uw": 897299,
+            "em_cost": 10014
+          },
+          {
+            "index": 6,
+            "freq_hz": 2660000000,
+            "em_power_uw": 805605,
+            "em_cost": 9466
+          },
+          {
+            "index": 7,
+            "freq_hz": 2600000000,
+            "em_power_uw": 769148,
+            "em_cost": 9244
+          },
+          {
+            "index": 8,
+            "freq_hz": 2500000000,
+            "em_power_uw": 712880,
+            "em_cost": 8911
+          },
+          {
+            "index": 9,
+            "freq_hz": 2400000000,
+            "em_power_uw": 651573,
+            "em_cost": 8484
+          },
+          {
+            "index": 10,
+            "freq_hz": 2300000000,
+            "em_power_uw": 601677,
+            "em_cost": 8174
+          },
+          {
+            "index": 11,
+            "freq_hz": 2200000000,
+            "em_power_uw": 554052,
+            "em_cost": 7870
+          },
+          {
+            "index": 12,
+            "freq_hz": 2100000000,
+            "em_power_uw": 501574,
+            "em_cost": 7463
+          },
+          {
+            "index": 13,
+            "freq_hz": 2000000000,
+            "em_power_uw": 458852,
+            "em_cost": 7169
+          },
+          {
+            "index": 14,
+            "freq_hz": 1900000000,
+            "em_power_uw": 418286,
+            "em_cost": 6879
+          },
+          {
+            "index": 15,
+            "freq_hz": 1800000000,
+            "em_power_uw": 373456,
+            "em_cost": 6483
+          },
+          {
+            "index": 16,
+            "freq_hz": 1700000000,
+            "em_power_uw": 337571,
+            "em_cost": 6205
+          },
+          {
+            "index": 17,
+            "freq_hz": 1600000000,
+            "em_power_uw": 298912,
+            "em_cost": 5838
+          },
+          {
+            "index": 18,
+            "freq_hz": 1500000000,
+            "em_power_uw": 267440,
+            "em_cost": 5571
+          },
+          {
+            "index": 19,
+            "freq_hz": 1400000000,
+            "em_power_uw": 237900,
+            "em_cost": 5310
+          },
+          {
+            "index": 20,
+            "freq_hz": 1300000000,
+            "em_power_uw": 210248,
+            "em_cost": 5054
+          },
+          {
+            "index": 21,
+            "freq_hz": 1200000000,
+            "em_power_uw": 184437,
+            "em_cost": 4803
+          },
+          {
+            "index": 22,
+            "freq_hz": 1100000000,
+            "em_power_uw": 160072,
+            "em_cost": 4547
+          },
+          {
+            "index": 23,
+            "freq_hz": 1000000000,
+            "em_power_uw": 137845,
+            "em_cost": 4307
+          },
+          {
+            "index": 24,
+            "freq_hz": 900000000,
+            "em_power_uw": 117313,
+            "em_cost": 4073
+          },
+          {
+            "index": 25,
+            "freq_hz": 800000000,
+            "em_power_uw": 98425,
+            "em_cost": 3844
+          },
+          {
+            "index": 26,
+            "freq_hz": 700000000,
+            "em_power_uw": 81130,
+            "em_cost": 3621
+          },
+          {
+            "index": 27,
+            "freq_hz": 600000000,
+            "em_power_uw": 65374,
+            "em_cost": 3404
+          },
+          {
+            "index": 28,
+            "freq_hz": 500000000,
+            "em_power_uw": 51103,
+            "em_cost": 3193
+          },
+          {
+            "index": 29,
+            "freq_hz": 400000000,
+            "em_power_uw": 37305,
+            "em_cost": 2914
+          }
+        ]
+      },
+      {
+        "policy": "policy7",
+        "domain_index": 2,
+        "vendor_table_name": "B",
+        "core": "Cortex-A715",
+        "affected_cpus": "7",
+        "related_cpus": "7",
+        "scaling_driver": "mtk-cpufreq-hw",
+        "scaling_governor": "schedutil",
+        "cpuinfo_min_hz": 400000000,
+        "cpuinfo_max_hz": 3350000000,
+        "transition_latency_ns": 1000000,
+        "lut_entries": 31,
+        "opps": [
+          {
+            "index": 0,
+            "freq_hz": 3350000000,
+            "em_power_uw": 1497300,
+            "em_cost": 14737
+          },
+          {
+            "index": 1,
+            "freq_hz": 3200000000,
+            "em_power_uw": 1349792,
+            "em_cost": 13915
+          },
+          {
+            "index": 2,
+            "freq_hz": 3100000000,
+            "em_power_uw": 1270259,
+            "em_cost": 13513
+          },
+          {
+            "index": 3,
+            "freq_hz": 3050000000,
+            "em_power_uw": 1225279,
+            "em_cost": 13246
+          },
+          {
+            "index": 4,
+            "freq_hz": 3000000000,
+            "em_power_uw": 1179730,
+            "em_cost": 12978
+          },
+          {
+            "index": 5,
+            "freq_hz": 2900000000,
+            "em_power_uw": 1093196,
+            "em_cost": 12436
+          },
+          {
+            "index": 6,
+            "freq_hz": 2800000000,
+            "em_power_uw": 1022891,
+            "em_cost": 12048
+          },
+          {
+            "index": 7,
+            "freq_hz": 2700000000,
+            "em_power_uw": 943513,
+            "em_cost": 11534
+          },
+          {
+            "index": 8,
+            "freq_hz": 2600000000,
+            "em_power_uw": 879001,
+            "em_cost": 11154
+          },
+          {
+            "index": 9,
+            "freq_hz": 2500000000,
+            "em_power_uw": 806607,
+            "em_cost": 10641
+          },
+          {
+            "index": 10,
+            "freq_hz": 2400000000,
+            "em_power_uw": 737949,
+            "em_cost": 10150
+          },
+          {
+            "index": 11,
+            "freq_hz": 2300000000,
+            "em_power_uw": 682152,
+            "em_cost": 9786
+          },
+          {
+            "index": 12,
+            "freq_hz": 2200000000,
+            "em_power_uw": 620170,
+            "em_cost": 9297
+          },
+          {
+            "index": 13,
+            "freq_hz": 2100000000,
+            "em_power_uw": 569793,
+            "em_cost": 8959
+          },
+          {
+            "index": 14,
+            "freq_hz": 2000000000,
+            "em_power_uw": 514266,
+            "em_cost": 8486
+          },
+          {
+            "index": 15,
+            "freq_hz": 1900000000,
+            "em_power_uw": 462160,
+            "em_cost": 8023
+          },
+          {
+            "index": 16,
+            "freq_hz": 1800000000,
+            "em_power_uw": 419827,
+            "em_cost": 7703
+          },
+          {
+            "index": 17,
+            "freq_hz": 1700000000,
+            "em_power_uw": 373795,
+            "em_cost": 7258
+          },
+          {
+            "index": 18,
+            "freq_hz": 1600000000,
+            "em_power_uw": 330957,
+            "em_cost": 6823
+          },
+          {
+            "index": 19,
+            "freq_hz": 1500000000,
+            "em_power_uw": 296182,
+            "em_cost": 6523
+          },
+          {
+            "index": 20,
+            "freq_hz": 1400000000,
+            "em_power_uw": 263516,
+            "em_cost": 6215
+          },
+          {
+            "index": 21,
+            "freq_hz": 1300000000,
+            "em_power_uw": 232919,
+            "em_cost": 5911
+          },
+          {
+            "index": 22,
+            "freq_hz": 1200000000,
+            "em_power_uw": 204342,
+            "em_cost": 5629
+          },
+          {
+            "index": 23,
+            "freq_hz": 1100000000,
+            "em_power_uw": 177739,
+            "em_cost": 5337
+          },
+          {
+            "index": 24,
+            "freq_hz": 1000000000,
+            "em_power_uw": 153059,
+            "em_cost": 5051
+          },
+          {
+            "index": 25,
+            "freq_hz": 900000000,
+            "em_power_uw": 130253,
+            "em_cost": 4788
+          },
+          {
+            "index": 26,
+            "freq_hz": 800000000,
+            "em_power_uw": 109266,
+            "em_cost": 4515
+          },
+          {
+            "index": 27,
+            "freq_hz": 700000000,
+            "em_power_uw": 90046,
+            "em_cost": 4247
+          },
+          {
+            "index": 28,
+            "freq_hz": 600000000,
+            "em_power_uw": 72535,
+            "em_cost": 4007
+          },
+          {
+            "index": 29,
+            "freq_hz": 500000000,
+            "em_power_uw": 56676,
+            "em_cost": 3753
+          },
+          {
+            "index": 30,
+            "freq_hz": 400000000,
+            "em_power_uw": 42408,
+            "em_cost": 3504
+          }
+        ]
+      }
+    ]
+  },
+  "gpu": {
+    "devfreq": "13000000.gpu",
+    "driver": "panthor (arm,mali-valhall-csf)",
+    "governor": "simple_ondemand",
+    "cur_hz": 443000000,
+    "min_hz": 443000000,
+    "max_hz": 1400000000,
+    "num_opps": 56,
+    "index_semantics": "gpueb oppidx: 0 = 1400 MHz (fastest), 55 = 443 MHz (slowest)",
+    "gpueb_shared_status": {
+      "magic": "0xbabadada",
+      "cur_oppidx": "55",
+      "cur_freq_khz": "443000",
+      "cur_freq_out_khz": "0",
+      "cur_volt_uv": "537500",
+      "num_opps": "56",
+      "last_req_hz": "443000000",
+      "last_set_hz": "443000000",
+      "last_oppidx": "55",
+      "ipi_count": "20554",
+      "ipi_errors": "0"
+    },
+    "available_frequencies_hz": [
+      443000000,
+      463000000,
+      483000000,
+      502000000,
+      522000000,
+      542000000,
+      562000000,
+      582000000,
+      601000000,
+      621000000,
+      641000000,
+      661000000,
+      681000000,
+      701000000,
+      720000000,
+      740000000,
+      760000000,
+      780000000,
+      800000000,
+      820000000,
+      836000000,
+      852000000,
+      868000000,
+      884000000,
+      900000000,
+      916000000,
+      932000000,
+      948000000,
+      965000000,
+      981000000,
+      997000000,
+      1013000000,
+      1029000000,
+      1045000000,
+      1061000000,
+      1077000000,
+      1093000000,
+      1110000000,
+      1126000000,
+      1142000000,
+      1158000000,
+      1174000000,
+      1190000000,
+      1206000000,
+      1222000000,
+      1238000000,
+      1255000000,
+      1271000000,
+      1287000000,
+      1303000000,
+      1319000000,
+      1335000000,
+      1351000000,
+      1367000000,
+      1383000000,
+      1400000000
+    ],
+    "opps": [
+      {
+        "oppidx": 0,
+        "freq_hz": 1400000000,
+        "volt_uv": 825000,
+        "cooling_state": 0
+      },
+      {
+        "oppidx": 1,
+        "freq_hz": 1383000000,
+        "volt_uv": 818750,
+        "cooling_state": 1
+      },
+      {
+        "oppidx": 2,
+        "freq_hz": 1367000000,
+        "volt_uv": 812500,
+        "cooling_state": 2
+      },
+      {
+        "oppidx": 3,
+        "freq_hz": 1351000000,
+        "volt_uv": 812500,
+        "cooling_state": 3
+      },
+      {
+        "oppidx": 4,
+        "freq_hz": 1335000000,
+        "volt_uv": 806250,
+        "cooling_state": 4
+      },
+      {
+        "oppidx": 5,
+        "freq_hz": 1319000000,
+        "volt_uv": 800000,
+        "cooling_state": 5
+      },
+      {
+        "oppidx": 6,
+        "freq_hz": 1303000000,
+        "volt_uv": 793750,
+        "cooling_state": 6
+      },
+      {
+        "oppidx": 7,
+        "freq_hz": 1287000000,
+        "volt_uv": 787500,
+        "cooling_state": 7
+      },
+      {
+        "oppidx": 8,
+        "freq_hz": 1271000000,
+        "volt_uv": 787500,
+        "cooling_state": 8
+      },
+      {
+        "oppidx": 9,
+        "freq_hz": 1255000000,
+        "volt_uv": 781250,
+        "cooling_state": 9
+      },
+      {
+        "oppidx": 10,
+        "freq_hz": 1238000000,
+        "volt_uv": 775000,
+        "cooling_state": 10
+      },
+      {
+        "oppidx": 11,
+        "freq_hz": 1222000000,
+        "volt_uv": 768750,
+        "cooling_state": 11
+      },
+      {
+        "oppidx": 12,
+        "freq_hz": 1206000000,
+        "volt_uv": 768750,
+        "cooling_state": 12
+      },
+      {
+        "oppidx": 13,
+        "freq_hz": 1190000000,
+        "volt_uv": 762500,
+        "cooling_state": 13
+      },
+      {
+        "oppidx": 14,
+        "freq_hz": 1174000000,
+        "volt_uv": 756250,
+        "cooling_state": 14
+      },
+      {
+        "oppidx": 15,
+        "freq_hz": 1158000000,
+        "volt_uv": 750000,
+        "cooling_state": 15
+      },
+      {
+        "oppidx": 16,
+        "freq_hz": 1142000000,
+        "volt_uv": 750000,
+        "cooling_state": 16
+      },
+      {
+        "oppidx": 17,
+        "freq_hz": 1126000000,
+        "volt_uv": 743750,
+        "cooling_state": 17
+      },
+      {
+        "oppidx": 18,
+        "freq_hz": 1110000000,
+        "volt_uv": 737500,
+        "cooling_state": 18
+      },
+      {
+        "oppidx": 19,
+        "freq_hz": 1093000000,
+        "volt_uv": 731250,
+        "cooling_state": 19
+      },
+      {
+        "oppidx": 20,
+        "freq_hz": 1077000000,
+        "volt_uv": 725000,
+        "cooling_state": 20
+      },
+      {
+        "oppidx": 21,
+        "freq_hz": 1061000000,
+        "volt_uv": 725000,
+        "cooling_state": 21
+      },
+      {
+        "oppidx": 22,
+        "freq_hz": 1045000000,
+        "volt_uv": 718750,
+        "cooling_state": 22
+      },
+      {
+        "oppidx": 23,
+        "freq_hz": 1029000000,
+        "volt_uv": 712500,
+        "cooling_state": 23
+      },
+      {
+        "oppidx": 24,
+        "freq_hz": 1013000000,
+        "volt_uv": 706250,
+        "cooling_state": 24
+      },
+      {
+        "oppidx": 25,
+        "freq_hz": 997000000,
+        "volt_uv": 706250,
+        "cooling_state": 25
+      },
+      {
+        "oppidx": 26,
+        "freq_hz": 981000000,
+        "volt_uv": 700000,
+        "cooling_state": 26
+      },
+      {
+        "oppidx": 27,
+        "freq_hz": 965000000,
+        "volt_uv": 693750,
+        "cooling_state": 27
+      },
+      {
+        "oppidx": 28,
+        "freq_hz": 948000000,
+        "volt_uv": 687500,
+        "cooling_state": 28
+      },
+      {
+        "oppidx": 29,
+        "freq_hz": 932000000,
+        "volt_uv": 681250,
+        "cooling_state": 29
+      },
+      {
+        "oppidx": 30,
+        "freq_hz": 916000000,
+        "volt_uv": 681250,
+        "cooling_state": 30
+      },
+      {
+        "oppidx": 31,
+        "freq_hz": 900000000,
+        "volt_uv": 675000,
+        "cooling_state": 31
+      },
+      {
+        "oppidx": 32,
+        "freq_hz": 884000000,
+        "volt_uv": 668750,
+        "cooling_state": 32
+      },
+      {
+        "oppidx": 33,
+        "freq_hz": 868000000,
+        "volt_uv": 662500,
+        "cooling_state": 33
+      },
+      {
+        "oppidx": 34,
+        "freq_hz": 852000000,
+        "volt_uv": 662500,
+        "cooling_state": 34
+      },
+      {
+        "oppidx": 35,
+        "freq_hz": 836000000,
+        "volt_uv": 656250,
+        "cooling_state": 35
+      },
+      {
+        "oppidx": 36,
+        "freq_hz": 820000000,
+        "volt_uv": 650000,
+        "cooling_state": 36
+      },
+      {
+        "oppidx": 37,
+        "freq_hz": 800000000,
+        "volt_uv": 643750,
+        "cooling_state": 37
+      },
+      {
+        "oppidx": 38,
+        "freq_hz": 780000000,
+        "volt_uv": 637500,
+        "cooling_state": 38
+      },
+      {
+        "oppidx": 39,
+        "freq_hz": 760000000,
+        "volt_uv": 631250,
+        "cooling_state": 39
+      },
+      {
+        "oppidx": 40,
+        "freq_hz": 740000000,
+        "volt_uv": 625000,
+        "cooling_state": 40
+      },
+      {
+        "oppidx": 41,
+        "freq_hz": 720000000,
+        "volt_uv": 618750,
+        "cooling_state": 41
+      },
+      {
+        "oppidx": 42,
+        "freq_hz": 701000000,
+        "volt_uv": 612500,
+        "cooling_state": 42
+      },
+      {
+        "oppidx": 43,
+        "freq_hz": 681000000,
+        "volt_uv": 606250,
+        "cooling_state": 43
+      },
+      {
+        "oppidx": 44,
+        "freq_hz": 661000000,
+        "volt_uv": 600000,
+        "cooling_state": 44
+      },
+      {
+        "oppidx": 45,
+        "freq_hz": 641000000,
+        "volt_uv": 600000,
+        "cooling_state": 45
+      },
+      {
+        "oppidx": 46,
+        "freq_hz": 621000000,
+        "volt_uv": 593750,
+        "cooling_state": 46
+      },
+      {
+        "oppidx": 47,
+        "freq_hz": 601000000,
+        "volt_uv": 587500,
+        "cooling_state": 47
+      },
+      {
+        "oppidx": 48,
+        "freq_hz": 582000000,
+        "volt_uv": 581250,
+        "cooling_state": 48
+      },
+      {
+        "oppidx": 49,
+        "freq_hz": 562000000,
+        "volt_uv": 575000,
+        "cooling_state": 49
+      },
+      {
+        "oppidx": 50,
+        "freq_hz": 542000000,
+        "volt_uv": 568750,
+        "cooling_state": 50
+      },
+      {
+        "oppidx": 51,
+        "freq_hz": 522000000,
+        "volt_uv": 562500,
+        "cooling_state": 51
+      },
+      {
+        "oppidx": 52,
+        "freq_hz": 502000000,
+        "volt_uv": 556250,
+        "cooling_state": 52
+      },
+      {
+        "oppidx": 53,
+        "freq_hz": 483000000,
+        "volt_uv": 550000,
+        "cooling_state": 53
+      },
+      {
+        "oppidx": 54,
+        "freq_hz": 463000000,
+        "volt_uv": 543750,
+        "cooling_state": 54
+      },
+      {
+        "oppidx": 55,
+        "freq_hz": 443000000,
+        "volt_uv": 537500,
+        "cooling_state": 55
+      }
+    ],
+    "dts_opp_table": {
+      "file": "kernel/dts/base/opd2407-r215.dts",
+      "lines": "2341-2625",
+      "entries": 56,
+      "opp_microvolt_uniform": 750000,
+      "opp_suspend_freq_hz": 443000000
+    },
+    "snapshot_at": "2026-11-29T17:27:32+08:00"
+  },
+  "thermal": {
+    "captured_at": "2026-11-29T18:19:46+08:00",
+    "zone_count": 31,
+    "cooling_device_count": 4,
+    "zones": [
+      {
+        "name": "thermal_zone0",
+        "type": "mt6375-battery",
+        "temp_mc": 25000,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [],
+        "cooling_devices": []
+      },
+      {
+        "name": "thermal_zone1",
+        "type": "cpu-medium-core4-1",
+        "temp_mc": 38930,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 75000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 1,
+            "temp_mc": 85000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 2,
+            "temp_mc": 95000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 3,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": [
+          {
+            "cooling_device": "cooling_device1",
+            "trip_index": 0,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device1",
+            "trip_index": 1,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device1",
+            "trip_index": 2,
+            "weight": 0
+          }
+        ]
+      },
+      {
+        "name": "thermal_zone2",
+        "type": "cpu-medium-core4-2",
+        "temp_mc": 38412,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 75000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 1,
+            "temp_mc": 85000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 2,
+            "temp_mc": 95000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 3,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": [
+          {
+            "cooling_device": "cooling_device1",
+            "trip_index": 0,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device1",
+            "trip_index": 1,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device1",
+            "trip_index": 2,
+            "weight": 0
+          }
+        ]
+      },
+      {
+        "name": "thermal_zone3",
+        "type": "cpu-medium-core5-1",
+        "temp_mc": 37147,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 75000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 1,
+            "temp_mc": 85000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 2,
+            "temp_mc": 95000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 3,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": [
+          {
+            "cooling_device": "cooling_device1",
+            "trip_index": 0,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device1",
+            "trip_index": 1,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device1",
+            "trip_index": 2,
+            "weight": 0
+          }
+        ]
+      },
+      {
+        "name": "thermal_zone4",
+        "type": "cpu-medium-core5-2",
+        "temp_mc": 37430,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 75000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 1,
+            "temp_mc": 85000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 2,
+            "temp_mc": 95000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 3,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": [
+          {
+            "cooling_device": "cooling_device1",
+            "trip_index": 0,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device1",
+            "trip_index": 1,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device1",
+            "trip_index": 2,
+            "weight": 0
+          }
+        ]
+      },
+      {
+        "name": "thermal_zone5",
+        "type": "cpu-little-core2",
+        "temp_mc": 37758,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 75000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 1,
+            "temp_mc": 85000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 2,
+            "temp_mc": 95000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 3,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": [
+          {
+            "cooling_device": "cooling_device0",
+            "trip_index": 0,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device0",
+            "trip_index": 1,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device0",
+            "trip_index": 2,
+            "weight": 0
+          }
+        ]
+      },
+      {
+        "name": "thermal_zone6",
+        "type": "cpu-little-core3",
+        "temp_mc": 38631,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 75000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 1,
+            "temp_mc": 85000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 2,
+            "temp_mc": 95000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 3,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": [
+          {
+            "cooling_device": "cooling_device0",
+            "trip_index": 0,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device0",
+            "trip_index": 1,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device0",
+            "trip_index": 2,
+            "weight": 0
+          }
+        ]
+      },
+      {
+        "name": "thermal_zone7",
+        "type": "cpu-medium-core6-1",
+        "temp_mc": 38738,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 75000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 1,
+            "temp_mc": 85000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 2,
+            "temp_mc": 95000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 3,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": [
+          {
+            "cooling_device": "cooling_device1",
+            "trip_index": 0,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device1",
+            "trip_index": 1,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device1",
+            "trip_index": 2,
+            "weight": 0
+          }
+        ]
+      },
+      {
+        "name": "thermal_zone8",
+        "type": "cpu-medium-core6-2",
+        "temp_mc": 38131,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 75000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 1,
+            "temp_mc": 85000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 2,
+            "temp_mc": 95000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 3,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": [
+          {
+            "cooling_device": "cooling_device1",
+            "trip_index": 0,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device1",
+            "trip_index": 1,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device1",
+            "trip_index": 2,
+            "weight": 0
+          }
+        ]
+      },
+      {
+        "name": "thermal_zone9",
+        "type": "cpu-dsu1",
+        "temp_mc": 39264,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": []
+      },
+      {
+        "name": "thermal_zone10",
+        "type": "cpu-little-core0",
+        "temp_mc": 40512,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 75000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 1,
+            "temp_mc": 85000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 2,
+            "temp_mc": 95000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 3,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": [
+          {
+            "cooling_device": "cooling_device0",
+            "trip_index": 0,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device0",
+            "trip_index": 1,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device0",
+            "trip_index": 2,
+            "weight": 0
+          }
+        ]
+      },
+      {
+        "name": "thermal_zone11",
+        "type": "cpu-little-core1",
+        "temp_mc": 41135,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 75000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 1,
+            "temp_mc": 85000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 2,
+            "temp_mc": 95000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 3,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": [
+          {
+            "cooling_device": "cooling_device0",
+            "trip_index": 0,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device0",
+            "trip_index": 1,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device0",
+            "trip_index": 2,
+            "weight": 0
+          }
+        ]
+      },
+      {
+        "name": "thermal_zone12",
+        "type": "cpu-dsu2",
+        "temp_mc": 39248,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": []
+      },
+      {
+        "name": "thermal_zone13",
+        "type": "cpu-big-core7-1",
+        "temp_mc": 43978,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 75000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 1,
+            "temp_mc": 85000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 2,
+            "temp_mc": 95000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 3,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": [
+          {
+            "cooling_device": "cooling_device2",
+            "trip_index": 0,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device2",
+            "trip_index": 1,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device2",
+            "trip_index": 2,
+            "weight": 0
+          }
+        ]
+      },
+      {
+        "name": "thermal_zone14",
+        "type": "cpu-big-core7-2",
+        "temp_mc": 43096,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 75000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 1,
+            "temp_mc": 85000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 2,
+            "temp_mc": 95000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 3,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": [
+          {
+            "cooling_device": "cooling_device2",
+            "trip_index": 0,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device2",
+            "trip_index": 1,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device2",
+            "trip_index": 2,
+            "weight": 0
+          }
+        ]
+      },
+      {
+        "name": "thermal_zone15",
+        "type": "cpu-dsu3",
+        "temp_mc": 43368,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": []
+      },
+      {
+        "name": "thermal_zone16",
+        "type": "cpu-dsu4",
+        "temp_mc": 40084,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": []
+      },
+      {
+        "name": "thermal_zone17",
+        "type": "soc-top1",
+        "temp_mc": 38281,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": []
+      },
+      {
+        "name": "thermal_zone18",
+        "type": "soc-top2",
+        "temp_mc": 37608,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": []
+      },
+      {
+        "name": "thermal_zone19",
+        "type": "soc-top3",
+        "temp_mc": 36566,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": []
+      },
+      {
+        "name": "thermal_zone20",
+        "type": "soc-top4",
+        "temp_mc": 36430,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": []
+      },
+      {
+        "name": "thermal_zone21",
+        "type": "soc-bot1",
+        "temp_mc": 36376,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": []
+      },
+      {
+        "name": "thermal_zone22",
+        "type": "soc-bot2",
+        "temp_mc": 36429,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": []
+      },
+      {
+        "name": "thermal_zone23",
+        "type": "soc-bot3",
+        "temp_mc": 37660,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": []
+      },
+      {
+        "name": "thermal_zone24",
+        "type": "soc-bot4",
+        "temp_mc": 39166,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": []
+      },
+      {
+        "name": "thermal_zone25",
+        "type": "md1",
+        "temp_mc": 36216,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": []
+      },
+      {
+        "name": "thermal_zone26",
+        "type": "md2",
+        "temp_mc": 36333,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": []
+      },
+      {
+        "name": "thermal_zone27",
+        "type": "md3",
+        "temp_mc": 35465,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": []
+      },
+      {
+        "name": "thermal_zone28",
+        "type": "md4",
+        "temp_mc": 35436,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": []
+      },
+      {
+        "name": "thermal_zone29",
+        "type": "gpu1",
+        "temp_mc": 40378,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 75000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 1,
+            "temp_mc": 85000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 2,
+            "temp_mc": 95000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 3,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": [
+          {
+            "cooling_device": "cooling_device3",
+            "trip_index": 0,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device3",
+            "trip_index": 1,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device3",
+            "trip_index": 2,
+            "weight": 0
+          }
+        ]
+      },
+      {
+        "name": "thermal_zone30",
+        "type": "gpu2",
+        "temp_mc": 39406,
+        "policy": "step_wise",
+        "mode": "enabled",
+        "trip_points": [
+          {
+            "index": 0,
+            "temp_mc": 75000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 1,
+            "temp_mc": 85000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 2,
+            "temp_mc": 95000,
+            "type": "passive",
+            "hysteresis_mc": 2000
+          },
+          {
+            "index": 3,
+            "temp_mc": 119000,
+            "type": "critical",
+            "hysteresis_mc": 2000
+          }
+        ],
+        "cooling_devices": [
+          {
+            "cooling_device": "cooling_device3",
+            "trip_index": 0,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device3",
+            "trip_index": 1,
+            "weight": 0
+          },
+          {
+            "cooling_device": "cooling_device3",
+            "trip_index": 2,
+            "weight": 0
+          }
+        ]
+      }
+    ],
+    "cooling_devices": [
+      {
+        "name": "cooling_device0",
+        "type": "cpufreq-cpu0",
+        "max_state": 17,
+        "cur_state": 0
+      },
+      {
+        "name": "cooling_device1",
+        "type": "cpufreq-cpu4",
+        "max_state": 29,
+        "cur_state": 0
+      },
+      {
+        "name": "cooling_device2",
+        "type": "cpufreq-cpu7",
+        "max_state": 30,
+        "cur_state": 0
+      },
+      {
+        "name": "cooling_device3",
+        "type": "devfreq-13000000.gpu",
+        "max_state": 55,
+        "cur_state": 0
+      }
+    ],
+    "status": "implemented (r221)",
+    "source": "lsvts_thermal.ko + opd2407-r221.dtb; live sysfs snapshot"
+  }
+}

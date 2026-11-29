@@ -1,63 +1,73 @@
-# 排障
+# 常见问题与排查
 
-先确认三件事：**设备是否还在 fastboot/串口**、**当前槽位和镜像 SHA256**、
-**这次启动是不是看门狗复位**。不要同时改多个变量。
+遇到异常时，建议先确认三项基础状态：**设备当前是否仍能枚举 fastboot 或串口**、**当前运行槽位与镜像 SHA256 是否与预期一致**、**本次异常重启是否由看门狗（WDT）触发**。排障时尽量每次只调整一个变量，避免多个改动叠加导致难以定位。
 
-## 设备完全不亮 / 黑屏
+---
 
-1. 接 USB，看主机是否出现 `1d6b:0104`（UEFI ACM）或 `22d9:0006`（preloader）。
-2. 有 ACM：`screen /dev/ttyACM0 115200`，看 UEFI 是否走到 `BDS`/`LinuxBoot`。
-3. 只有 preloader：boot 分区可能写坏，进 fastboot 重刷；进不去就按安装文档回 Android。
-4. 完全不枚举：等 30 s 看是否被 WDT 复位；反复循环先读 `expdb`（见下）。
+## 1. 设备完全黑屏 / 无法开机
 
-## 静默重启 / 卡死后复位
+1. 用数据线连接电脑，在主机侧执行 `lsusb` 查看 USB 设备枚举状态：
+   - 出现 `1d6b:0104`：内核或 UEFI 的 USB ACM 串口已拉起，可使用 `screen /dev/ttyACM0 115200`（或 `userspace/tools/opdterm2.py`）观察 UEFI BDS / LinuxBoot 与 initramfs 日志。
+   - 仅出现 `22d9:0006`（OPLUS preloader）：说明 `boot` 分区可能损坏或未正确打包，尝试通过按键进入 fastboot 重新刷写已知正常的镜像，必要时按 [`install.md`](install.md) 恢复原厂镜像。
+2. **刷完自制固件后“失联”不一定是固件卡死**：本项目 `mt7921s` 偶发初始化失败，表现为
+   开机后 SSH/ping 全不通、`lsusb` 也没有设备（因为压根没进 USB 模式，只是网络没起来）。
+   先等 1–2 分钟并重启一次再判断；确认卡死的依据应是串口/`lsusb` 与 `fastboot devices`，
+   而不是网络。2026-11-29 就因此误判过一次 UEFI 探针“卡死”。
+3. 若主机完全看不到任何 USB 设备：等待约 30 秒观察是否触发看门狗自动重启；若陷入反复重启循环，进入可用系统后第一时间查看 `expdb` 中的崩溃记录（见下一节）。
+
+---
+
+## 2. 静默重启或卡死后自动复位
+
+设备支持通过 MediaTek `expdb` 分区查看上一轮看门狗复位信息与最后 PC 指针：
 
 ```bash
-# 设备侧
-dd if=/dev/sdc8 bs=1M count=8 2>/dev/null | strings | grep -E 'RAM_CONSOLE|wdt_status|LASTPC'
+dd if=/dev/disk/by-partlabel/expdb bs=1M count=8 2>/dev/null | strings | grep -E 'RAM_CONSOLE|wdt_status|LASTPC'
 ```
 
-`wdt_status:0x6` 表示看门狗复位，不是电源问题。常见原因：
+若日志中出现 `wdt_status:0x6`，说明设备触发了硬件看门狗复位，通常并非电源供电不足所致。常见诱因包括：
 
-- 旧内核在 `mtu3` suspend 上卡住 → 已 mask suspend；
-- WiFi DMA 窗口耗尽 → 检查环大小和 `dmesg | grep "DMA window"`；
-- 访问未映射物理地址 → 不要在驱动外碰 `/dev/mem`；
-- 相机 IOMMU/larb 配置错误 → 看 `1e810000.iommu: bound` 是否出现。
+- **尝试系统休眠**：`mtu3` 在 suspend 阶段返回 `-EBUSY` 卡死流程（请确认 `sleep.target` 等处于 masked 状态）。
+- **Wi-Fi DMA 窗口耗尽**：大流量下载触发 `DMA window full`，检查 `dmesg | grep "DMA window"` 以及环形队列/TCP 缓冲配置。
+- **非法物理地址访问**：在内核或用户态读取了安全世界独占的内存或寄存器（避免直接操作 `/dev/mem`）。
+- **相机 IOMMU / LARB 配置错误**：检查 `dmesg` 中是否正常出现 `1e810000.iommu: bound`；若未绑定，唤醒 larb29 时会触发空指针 oops。
 
-## 刷完起不来 / 复位循环
+---
 
-- **vbmeta**：`vbmeta_a` flags 为 0 时校验开启，会复位循环。按安装文档用
-  `vbmeta_b` 内容覆盖，或恢复原厂 `vbmeta_a`。
-- **槽位**：两个槽必须同一镜像；UEFI 读当前槽，只刷一个会得到混合版本。
-- **镜像大小**：必须正好 64 MiB；`mk-boot.py` 会检查 OPDL 越界。
-- **fastboot 入口消失**：不要 `fastboot reboot recovery`；BCB 被写成
-  `boot-recovery` 后 Linux 不消费，LK 又先处理它。用 UMS/串口清 `misc`。
+## 3. 刷机后无法启动或进入重启循环
 
-## 根文件系统挂不上
+- **AVB 校验未关闭**：如果 `vbmeta_a` 的 flags 仍为 `0`，Bootloader 会拒绝未签名镜像。请核对并按安装文档处理 `vbmeta_a`。
+- **A/B 槽位镜像不一致**：UEFI 会根据 `misc` 分区中的记录选择槽位；只刷单槽容易导致旧镜像与新配置混用。请统一双槽刷写。
+- **镜像体积错误**：`boot` 镜像必须严格为 64 MiB（67,108,864 字节），并包含正确的 OPDL 描述表。
+- **无法进入 fastboot**：切勿执行 `fastboot reboot recovery`。若误操作导致 `misc` 被写入 `boot-recovery`，可在可用环境下清理 `misc` 的 BCB 区域（initramfs 启动阶段也会自动清理）。
 
-initramfs 会在 ACM 串口打印原因，并按 20 s 重试：
+---
 
-- 分区 label 不是 `archroot` → `blkid` 确认；
-- btrfs 有错误 → 用 `btrfs check --readonly`，不要直接 `--repair`；
-- 忘记 `nodiscard` → 这块 UFS 不认 UNMAP，`discard=async` 会持续报
-  `critical target error ... (DISCARD)`；
-- 多次不干净复位导致 btrfs tree-log 回滚 → 重新部署关键文件后重启一次再校验。
+## 4. 根文件系统挂载失败
 
-## 触摸失效
+当挂载失败时，initramfs 会在屏幕和 `/dev/ttyACM0` 串口输出错误提示，并每 20 秒重试一次。可以重点检查以下几项：
 
-NT36532 的固件在每次面板 prepare/reset 后会被清掉。确认：
+- **分区标签与名称**：确认 `userdata` 分区已正确格式化并设置 `archroot` 标签（使用 `blkid` 核对）。
+- **文件系统错误**：使用 `btrfs check --readonly` 排查，切勿在未备份前直接执行 `--repair`。
+- **遗漏 `nodiscard` 挂载参数**：板载 UFS 不兼容标准 UNMAP/discard；若启用 `discard=async`，内核会持续打印 `critical target error ... (DISCARD)` 并拖垮 I/O。
+- **多次异常断电导致回滚**：Btrfs 在非正常关机后可能发生 tree-log 回滚，重新部署近期改动过的配置文件后正常重启一次即可稳定。
+
+---
+
+## 5. 触控失效
+
+NT36532 属于 TDDI 芯片，面板每次执行 `prepare` 或复位都会清空触控芯片内部的 SRAM 固件，因此必须在显示模式设置（modeset）后重新下发固件。排查步骤如下：
 
 ```bash
-systemctl status opd-touch.service
 dmesg | grep -i nt36532
 modinfo panel_novatek_nt36532 | grep parm
 ```
 
-当前由合并面板驱动在 modeset 后重下固件；`/etc/modprobe.d/panel-novatek-nt36532.conf`
-里的 `fw_path`、`casc=1`、`input=1` 不能丢。登录/切换用户会再次 modeset，
-所以服务要在用户会话之后重载。
+请确保 `/etc/modprobe.d/panel-novatek-nt36532.conf` 中保留了正确的 `fw_path`、`casc=1` 与 `input=1` 参数。如果此前启用过旧版独立触控服务 `opd-touch.service`，请确认它保持禁用状态，避免与合并后的面板驱动冲突。
 
-## WiFi 连不上
+---
+
+## 6. Wi-Fi 无法连接或断流
 
 ```bash
 nmcli device status
@@ -65,14 +75,26 @@ dmesg | grep -E 'mt7921|mtk_connsys|firmware running|scan done|auth'
 journalctl -u opd-wifi.service -u opd-wifi-doctor.service -b
 ```
 
-- `wlan0` 不存在：`opd-wifi.service` 没等到设备，检查模块依赖顺序。
-- 扫描卡住：30 s 后驱动会 cancel；再卡会 `mt792x_reset()`。
-- auth 无 ACK：当前已知问题；`opd-wifi-doctor` 会尝试恢复。不要跑自动重启循环，
-  先保留失败现场。
-- 大流量后 `DMA window full`：环/缓冲上限被改坏了，恢复 `512/512/256` 和
-  `/etc/sysctl.d/90-opd-wifi.conf`。
+- **未出现 `wlan0`**：检查 `opd-wifi.service` 状态及模块加载依赖顺序。
+- **扫描长时间卡住**：驱动在扫描发出 30 秒后若仍未收到完成事件，会自动取消当前扫描并在必要时触发 `mt792x_reset()` 自愈。
+- **连接时认证帧无 ACK 或连上后迟迟没有 IPv4**：属于每启动一次的校准负载失校问题，详见下方小节。
+- **高负载后出现 `DMA window full`**：检查是否修改了环形队列参数或 `/etc/sysctl.d/90-opd-wifi.conf` 中的内存窗口上限。
 
-## 相机不出帧
+### 偶发认证失败 / 连上无 IP
+
+冷启动后扫描正常但认证帧无 ACK，或已连上 AP 却没有 IPv4，根因是 ROM 每次启动返回的 176 KB EMI 校准负载可能“结构完整但校准值错误”，旧驱动只校验 MCU 响应，无法识别这类负载。当前靠 `05b` 校准缓存 + doctor 有界自愈处理：
+
+- 首次启动没有缓存，驱动仍会完整校准，因此这一次依然可能失败；只有在 IPv4 已就绪且 RSSI 优于 -75 dBm 的健康连接后，`opd-wifi-doctor` 才会把完整负载写入 `/lib/firmware/mediatek/mt6897/opd-wifi-cal.bin`。
+- 之后启动会以 `USE_BACKUP 0x02` 让 ROM 恢复缓存，恢复失败则回退 `RECAL` 重新校准。
+- 若某次启动仍失败，doctor 会删除缓存并请求重启，最多连续 2 次；用尽后不再重启，也不会无限自愈，需要人工介入。查看 `/var/log/opd-wifi-doctor.log` 可确认已重启几次、缓存是否被删除。
+- **密码错误（WPA2）**：认证和关联都会完成，随后 4 次握手失败，日志出现 `Reason: 15=4WAY_HANDSHAKE_TIMEOUT`、`4-Way Handshake failed - pre-shared key may be incorrect` 或 `reason=WRONG_KEY`。doctor 会将这类证据判为凭据/配置问题，**不会**删除校准缓存或重启。
+- 只有认证帧本身超时（`authentication with ... timed out`，且从未 `authenticated`/`associated`、没有 4 次握手失败或去认证日志）才按校准/RF 故障处理。
+- 调试时可读取 `/sys/kernel/debug/mt7921soc/cal_cache` 查看缓存状态；注意仅比较前 4 KB（`crc4k`）无法区分好坏负载，判定的单位是完整的 176128 字节。
+- 完整的操作记录、官方 Android 驱动对照、上机验证与回滚步骤见 [`wifi-calibration-cache.md`](wifi-calibration-cache.md)。
+
+---
+
+## 7. 摄像头无法出流
 
 ```bash
 systemctl status opd-camera.service
@@ -80,12 +102,15 @@ cam -l
 dmesg | grep -E '1e810000.iommu: bound|mtk-camsv|larb:29|hi846'
 ```
 
-- 只有后摄：前摄走 CAMSV C，检查 DTB 和 `cam-libcamera.sh` 的 `cammux_id=16`。
-- `larb29` resume oops：mdp IOMMU 的 larb 列表又包含了 larb13/14；恢复 r220 DTB。
-- `pad 0/0 busy`：libcamera 单实例，不能两路同时开。
-- 颜色偏绿：未标定，不是链路故障。
+- **只识别到单路摄像头**：前摄固定连接 CAMSV C，确认使用 r220 及以上版本的 DTB 与对应的 `cam-libcamera.sh`。
+- **唤醒 `larb29` 时内核 oops**：通常是因为设备树中 `mdp` IOMMU 的 larb 列表错误包含了显示侧的 larb13/14，请换回正确的 DTB。
+- **同时打开前后摄提示 `pad 0/0 busy`**：目前受限于 libcamera simple pipeline 单实例设计，不支持双摄同时出流。
+- **画面整体偏绿**：缺少 `hi846.yaml` 传感器标定文件，属于软件 ISP 白平衡与色彩矩阵未标定问题，并非硬件链路故障。
+- **`Kamoso` 等 Qt 多媒体应用看不到摄像头**：Qt6 的多媒体后端会跳过纯 Bayer `IO_MC` 节点或 PipeWire 视频源，请改用基于 libcamera 的 `plasma-camera` 或 `qcam`。
 
-## GPU 没起来
+---
+
+## 8. GPU 未正常工作或无频率调节
 
 ```bash
 cat /sys/class/drm/renderD*/device/uevent
@@ -93,42 +118,91 @@ cat /sys/class/devfreq/*/cur_freq
 journalctl -b | grep -E 'panthor|opd-gpu|GPUEB'
 ```
 
-`opd-gpu-guard` 在上电前计数，panthor 真正 bind 后清零。如果 `boot-count` 不清零，
-说明这次 probe 失败；不要反复 reload，先看 GPU 电源/时钟和 `opd_gpu_pwr` 日志。
-GPUEB 的 OPP 是压缩索引，写错会“成功但不生效”。
+`opd-gpu-guard.sh` 会在 GPU 上电前记录尝试计数，并在 `panthor` 成功绑定并创建 render 节点后清零。如果发现重启后该计数没有清零，说明上一次 GPU 初始化失败并已由保护机制跳过，此时应先排查 `opd_gpu_pwr` 与电源/时钟日志，不要盲目反复重装或强行加载模块。
 
-## 没有声音
+---
+
+## 9. 音频无输出
 
 ```bash
 aplay -l
 wpctl status
-systemctl status opd-audio 2>/dev/null
 dmesg | grep -E 'mt6897-afe|mt6368|aw88261'
 ```
 
-模块顺序：`snd` → `snd-soc-core` → `mt6897-afe` → `mt6368` → `aw88261`。
-四颗功放的 TDM slot 映射是 `0x34→3 / 0x35→0 / 0x36→2 / 0x37→1`；
-DVDD 轨没有 regulator，probe 依赖硬件默认。
+音频链路依赖模块按顺序加载：`snd` → `snd-soc-core` → `mt6897-afe` → `mt6368` → `aw88261`（参见 `/etc/modules-load.d/opd-audio.conf`）。四颗 AW88261 功放的 I2C 地址与 TDM 时隙映射为 `0x34→3`、`0x35→0`、`0x36→2`、`0x37→1`。
 
-## 坞 USB2 失效
+---
 
-插上坞 PD 电源后 `lsusb` 只看到 USB3 设备、USB2 端口停在 Polling，是已知问题。
-拔掉坞电源（source+host）通常恢复；不要反复插拔，先看 `dmesg | grep xhci`。
-长期修法见 `docs/status.md`。
+## 10. 扩展坞接入供电后 USB 2.0 失效
 
-## 主机侧
+在插入扩展坞外接 PD 电源后，如果 `lsusb` 只能看到 USB 3.0 设备而键盘、鼠标等 USB 2.0 设备掉线，这是当前角色切换（`sink + host`）触发 xHCI 重建导致的已知问题。拔掉扩展坞外接电源（回到 `source + host`）即可恢复；目前需避免在该状态下反复插拔调试。
 
-- `ssh pad` 报 `Bad owner or permissions on /etc/ssh/ssh_config.d/...`：
-  `ssh -F /dev/null -i ~/.ssh/opd2407_ed25519 root@10.0.0.202`。
-- 构建报 `bc: command not found`：用只生成 `timeconst.h` 的 shim。
-- `make olddefconfig` 把 config 变成 x86：漏了 `ARCH=arm64 LLVM=1`。
-- 磁盘不够：内核构建树约 8 GB，`output/` 约 200 MB；`tmp/` 可安全清理。
-- 设备 `sudo` 报 `must be owned by uid 0`：`chmod 4755 /usr/bin/sudo`（root）。
-- pacman 报 sandbox 错误：内核没编 Landlock，`/etc/pacman.conf` 加 `DisableSandbox`。
+---
 
-## 什么时候停手
+## 11. 常见工具与系统环境小问题
 
-- 设备异常重启/循环时，先等用户物理操作，不要连续刷。
-- 没有带内通道（UMS/串口/SSH）时，不要写 `misc`。
-- 要动 `reserved-memory`、UEFI 内存图、PMIC 寄存器时，先读工作记录对应章节，
-  并准备回滚镜像。
+- **主机端 SSH 提示 `/etc/ssh/ssh_config.d` 权限或属主错误**：可临时指定 `-F /dev/null` 跳过系统全局配置段。
+- **`make olddefconfig` 意外把内核配置改成了 x86**：编译命令漏掉了 `ARCH=arm64 LLVM=1`。
+- **设备上 `sudo` 提示 `must be owned by uid 0`**：在 root 下执行 `chmod 4755 /usr/bin/sudo` 修复 SUID 权限。
+- **设备端 `pacman` 报错无法启用沙箱**：因为内核未启用 Landlock，在 `/etc/pacman.conf` 中取消注释或添加 `DisableSandbox` 即可。
+
+---
+
+## 12. 温度读数缺失、异常降频或过热
+
+先确认模块、温区与冷却设备：
+
+```bash
+systemctl status opd-thermal
+lsmod | grep lvts
+dmesg | grep -iE 'lvts|EDATA|golden'
+for z in /sys/class/thermal/thermal_zone*; do echo "$z $(cat $z/type) $(cat $z/temp)"; done
+for c in /sys/class/thermal/cooling_device*; do
+  echo "$c $(cat $c/type) max=$(cat $c/max_state) cur=$(cat $c/cur_state)"
+done
+```
+
+- **只有 `mt6375-battery` 一个温区**：`lvts_thermal.ko` 没装或没加载。确认 `/lib/modules/7.3.4/extra/thermal/lvts_thermal.ko` 存在、执行过 `depmod -a 7.3.4`，并用 `modinfo lvts_thermal | grep vermagic` 核对是否为 7.3.4。
+- **缺少 `gpu1`/`gpu2`（只剩 28 个 LVTS 温区）**：模块在 GPUEB 给 MFG 上电之前被 udev 按 modalias 自动加载，GPU 域 probe 返回 `-EIO`。`systemctl restart opd-thermal`（等价于 `modprobe -r lvts_thermal; modprobe lvts_thermal`）后应补全 30 个温区。
+- **温区在但读数异常（恒定 0 或频繁 `-EAGAIN`）**：LVTS 校准依赖 bootloader 写好的 EDATA 与 golden=57，不要回写 EDATA 寄存器；`dmesg | grep -i lvts` 应能看到三个域的 probe 记录与 golden 温度。
+- **空载 33–41 °C、电池约 25 °C 属正常**，不必按“过热”处理。
+
+降频判断：
+
+```bash
+cat /sys/devices/system/cpu/cpufreq/policy{0,4,7}/scaling_max_freq
+cat /sys/class/devfreq/13000000.gpu/max_freq
+```
+
+- **CPU 上限落到 2.0 GHz 等档位**：看对应 `cpu-*` 温区是否超过 75 °C，以及 `cooling_device0/1/2` 的 `cur_state` 是否非 0。passive trip 为 75/85/95 °C，`hysteresis` 2 °C；little 的 state 2/7/12、medium 6/13/20、big 7/14/21。
+- **GPU 上限 1.238 GHz 等**：`cooling_device3` 的 `cur_state` 非 0，10 对应 75 °C 档；`gpu1`/`gpu2` 回落 2 °C 后 state 会下降。
+- **设备没有风扇**，不存在风扇转速/风扇故障项，散热只能靠被动降频。若温度长期贴近 95 °C，先检查 `opd-sched` 是否把进程固定在最高频、或 governor 是否被改成 `performance`。
+- **119 °C 是 critical trip**，会触发内核关机保护；真触发说明散热或传感器标定异常，应保留 `dmesg` 并检查温区类型与读数是否合理。
+
+---
+
+## 13. opd-sched 不生效或规则未命中
+
+```bash
+systemctl status opd-sched
+journalctl -u opd-sched -b --no-pager | tail -50
+opd-sched --config /etc/opd/sched.toml --check
+opd-sched --status
+cat /run/opd-sched/state.json
+```
+
+- **`--check` 退出码 2**：配置非法，错误信息带 `path:line`；服务设置 `RestartPreventExitStatus=2`，不会陷入重启循环。修正后 `systemctl reload opd-sched`（或等 inotify 自动重载）。
+- **`state.json` 的 `event_source` 为 `poll`**：proc connector 不可用，守护进程按 `poll_interval`（默认 1 s）轮询，属预期降级而非故障。
+- **进程没有出现在命中列表**：确认规则 `enabled=true`、匹配字段（`name`/`exe`/`cmdline`/`uid`）写对；`whitelist_only=true` 时未命中的进程不会被改动。可先用 `opd-sched --once --dry-run -v --config /etc/opd/sched.toml` 前台验证。
+- **亲和性没变**：cgroup v2 可用时实际生效点在 `/sys/fs/cgroup/opd-sched/.../cpuset.cpus.effective`，`/proc/<pid>/status` 的 `Cpus_allowed_list` 应同步变化；cgroup 创建失败会回退 `sched_setaffinity`，非 root 只能改自己的进程。
+- **频率没变**：per-policy 最终值是所有命中规则的交集，并受 `scaling_min_freq`/`scaling_max_freq` 的硬件范围约束；某 policy 标记 `degraded` 说明写频率返回 `EACCES`。
+- **停掉服务后进程仍绑在某个核**：`opd-sched` 退出时会恢复自己改过的亲和性、nice 与频率，但不会覆盖其它工具（`taskset`、桌面会话等）随后写入的值；逐项对比 `Cpus_allowed_list` 与 `/run/opd-sched/state.json` 里的 `original` 字段。
+
+---
+
+## 安全排查原则
+
+- 当设备出现连续异常重启或引导循环时，应立即停止重复刷写，先通过按键组合进入 fastboot 或连接 ACM 串口定位原因。
+- 在确认具备可用恢复路径（fastboot / UMS / 串口 / SSH）前，不要对 `misc` 分区执行写入操作。
+- 修改 `reserved-memory`、UEFI 内存映射表或 PMIC 相关代码前，务必先验证备用的可启动镜像与回滚方案。

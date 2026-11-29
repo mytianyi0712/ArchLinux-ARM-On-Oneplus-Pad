@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""Launcher for opd-sched (installed to /usr/local/sbin/opd-sched)."""
+
+import os
+import sys
+
+_HERE = os.path.dirname(os.path.realpath(__file__))
+_CANDIDATES = (
+    _HERE,
+    os.path.normpath(os.path.join(_HERE, "..", "lib", "opd-sched")),
+    "/usr/local/lib/opd-sched",
+    "/usr/lib/opd-sched",
+)
+
+for _candidate in _CANDIDATES:
+    if os.path.isdir(os.path.join(_candidate, "opd_sched")):
+        sys.path.insert(0, _candidate)
+        break
+
+from opd_sched.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

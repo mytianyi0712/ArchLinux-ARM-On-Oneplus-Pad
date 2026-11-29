@@ -1,0 +1,21 @@
+[Unit]
+Description=OPD2407 MT6897 LVTS thermal sensors (CPU/GPU/SoC)
+# The GPU LVTS window (0x13ff0000) is only accessible after GPUEB has
+# powered the MFG domain, which opd-gpu.service does.  Loading lvts_thermal
+# earlier makes the GPU probe fail with -EIO while the CPU/SoC windows work.
+After=opd-gpu.service
+Wants=opd-gpu.service
+ConditionPathExists=/lib/modules/%v/extra/thermal/lvts_thermal.ko
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# udev may autoload lvts_thermal from the OF modalias as soon as the platform
+# devices are created, i.e. before opd-gpu.service has powered the MFG domain.
+# Reload here so the GPU window is probed again with the GPU powered.
+ExecStartPre=-/sbin/modprobe -r lvts_thermal
+ExecStart=/sbin/modprobe lvts_thermal
+ExecStop=/sbin/modprobe -r lvts_thermal
+
+[Install]
+WantedBy=multi-user.target

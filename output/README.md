@@ -1,41 +1,55 @@
-# output（本地产物，gitignore）
+# output（本地预编译产物）
 
-这里放**当前版本**的最终产物，方便直接刷机/回滚。内容不进入 git：
+本目录用于存放**当前基线版本**的最终预编译产物（镜像、DTB 与内核模块），方便直接刷机、校验或留作回滚基线。由于二进制文件体积较大，除本说明文件与校验清单外，其余产物均已加入 `.gitignore`，不进入 Git 仓库追踪。
+
+当前基线为 **r221**（LVTS 热管理增量）：内核 `Image` 仍是 r206，DTB 换为 r221，boot 镜像按槽位分为保留各自 UEFI FD 的两个变体；r220 保留为回滚基线。
 
 ```text
 output/
 ├── images/
-│   ├── boot-r220-larb29.img              完整 boot 镜像（A/B 通用，64 MiB）
-│   ├── SILICIUM_UEFI-opd2407-r214.fd     仅 UEFI FD（2 MiB）
-│   ├── Image-r206                        当前内核
-│   └── arch-initramfs.cpio               内嵌 initramfs
-├── dtb/opd2407-r220.dtb
-└── modules/                              设备上当前部署的模块
-    ├── camera/  wifi/  audio/  gpu/  bt/  display/  core/
+│   ├── boot-r221-thermal.img             r221 boot 镜像（保留 boot_b 原 UEFI FD，64 MiB）
+│   ├── boot-r221-thermal-a.img           r221 boot 镜像（保留 boot_a 原 UEFI FD，64 MiB）
+│   ├── boot-r220-larb29.img              r220 回滚 boot 镜像（A/B 通用，64 MiB）
+│   ├── SILICIUM_UEFI-opd2407-r214.fd     UEFI FD 固件（2 MiB，调试参考）
+│   └── Image-r206                        基线内核 Image（两槽相同）
+├── arch-initramfs.cpio                   内嵌到内核的 initramfs 归档
+├── dtb/
+│   ├── opd2407-r221.dtb                  r221 设备树（含 30 个 LVTS 温区）
+│   └── opd2407-r220.dtb                  r220 回滚设备树
+├── modules/                              与当前内核配套的内核模块
+│   ├── audio/  bt/  camera/  core/  display/  gpu/  wifi/
+│   └── thermal/lvts_thermal.ko           LVTS 热传感器模块
+└── SHA256SUMS                            校验和清单（含 r220 与 r221 产物）
 ```
 
-## 校验
+`SHA256SUMS` 已并入 r220 回滚基线与 r221 新增产物（两个 boot 变体、r221 DTB、thermal 模块），`make check` 会一起校验。
 
-```bash
-sha256sum -c output/SHA256SUMS
-```
+## 当前基线校验和（r221）
 
-## 重新生成
+| 文件 | SHA256 | 用途 |
+|---|---|---|
+| `images/boot-r221-thermal.img` | `02298b6f23cbdec9ea618485a2af92cf66e3b973cafdfb1fa1e4e22038435664` | 刷 `boot_b` |
+| `images/boot-r221-thermal-a.img` | `cb66dd5e2c5c3b191d0d1de7756dd1a93f40d36ecc7b7c4c1293bcf414cc42dc` | 刷 `boot_a` |
+| `images/Image-r206` | `e45fc25f202df5cc085bb428d619951e6357a5fd7af95bc658a4c05a10326a34` | 内核 Image（两槽相同） |
+| `dtb/opd2407-r221.dtb` | `e2a7410493afb4d4442f4f12af2a3da1d98ba26640d17c0977fdbaf3e4b550c9` | 63395 字节，相对 r220 只增不改 |
+| `modules/thermal/lvts_thermal.ko` | `a6154318901d8f47a5b91a94258d5f44a1b612554f93d03e1f7d9a2e28095b51` | `vermagic` 7.3.4，装到 `/lib/modules/7.3.4/extra/thermal/` |
 
-- `scripts/build-kernel.sh` → `output/kernel/Image`、`output/kernel/opd2407-r220.dtb`
-- `scripts/build-modules.sh` → `output/modules/*`
-- `scripts/pack-boot.sh` → `output/images/boot-*.img`
+两个 boot 变体的内核与 DTB 载荷相同，仅内嵌 UEFI FD 不同（分别沿用 `boot_b` / `boot_a` 原值），不能用一个文件覆盖两槽。
 
-## 版本
+## 回滚基线（r220）
 
-当前基线 **r220**（2026-11-28）：
+| 文件 | SHA256 |
+|---|---|
+| `images/boot-r220-larb29.img` | `7c030d2e0e3aa1de19ac77e61ffc50812bc3ab5b675c640b4341cf190885c354` |
+| `images/SILICIUM_UEFI-opd2407-r214.fd` | `4d2ecd02a2e3bffcb70a03b1e04ac0d6c966fe8973a9d9fec9375ab305bf3f52` |
+| `dtb/opd2407-r220.dtb` | `efec29b26694b9548d7bc268342be63fea6f35da1901235cd93feb14a5f36f30` |
 
-```text
-boot-r220-larb29.img   7c030d2e0e3aa1de19ac77e61ffc50812bc3ab5b675c640b4341cf190885c354
-Image-r206             e45fc25f202df5cc085bb428d619951e6357a5fd7af95bc658a4c05a10326a34
-opd2407-r220.dtb       efec29b26694b9548d7bc268342be63fea6f35da1901235cd93feb14a5f36f30
-UEFI FD r214           4d2ecd02a2e3bffcb70a03b1e04ac0d6c966fe8973a9d9fec9375ab305bf3f52
-```
+回滚时两槽刷同一个 `boot-r220-larb29.img` 即可（`./scripts/flash-boot.sh output/images/boot-r220-larb29.img both`），`misc` 不需要改动；详见 [`../docs/install.md`](../docs/install.md)。
 
-历史镜像在仓库外的 `归档/工作区/`；发布时把需要长期保留的产物挂到 GitHub
-Releases，不要塞回 git。
+## 重新生成产物
+
+- `./scripts/build-kernel.sh`：编译内核与内树模块，`Image` 输出到 `output/kernel/`，DTB 输出到 `output/dtb/opd2407-r221.dtb`。
+- `./scripts/build-modules.sh`：编译树外驱动模块与内树 LVTS 模块，更新 `output/modules/` 下的对应 `.ko` 文件（含 `thermal/lvts_thermal.ko`）。
+- `./scripts/pack-boot.sh`：基于现有 `boot` 底包重新打包 `Image` 与 `DTB`，生成新的 64 MiB 启动镜像；底包决定保留哪一份 UEFI FD。
+
+历史版本的构建镜像请留存在仓库外或通过 GitHub Releases 分发，不要直接提交到 Git 历史中。

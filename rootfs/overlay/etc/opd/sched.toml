@@ -1,0 +1,74 @@
+# opd-sched default configuration (whitelist example)
+#
+# Every rule must opt in explicitly: while whitelist_only = true (the default)
+# processes that match no rule are never touched.  All paths are applied to
+# running processes, new execs (proc connector or 1 s polling) and inherited
+# by threads/children through cgroup v2 cpuset (or sched_setaffinity fallback).
+
+[global]
+whitelist_only = true
+poll_interval = 1.0          # fallback poll period when proc connector is absent
+reconcile_interval = 5.0     # safety rescan period while proc connector is active
+use_cgroup = true            # prefer cgroup v2 cpuset, fall back to sched_setaffinity
+cgroup_root = "/sys/fs/cgroup/opd-sched"
+state_dir = "/run/opd-sched"
+log_level = "info"
+active_profiles = []         # e.g. ["throughput"]
+
+# Cluster aliases used by cpus = "..." and [rules.freq].  The defaults below
+# match MT6897 (4x Cortex-A510, 3x Cortex-A715, 1x Cortex-A715); override them if the policy
+# layout differs.
+[clusters]
+little = "0-3"
+medium = "4-6"
+big = "7"
+all = "0-7"
+
+# Optional defaults inherited by every rule (and used for unmatched processes
+# only when whitelist_only = false).  Uncomment to give every rule a floor.
+# [global.defaults]
+# nice = 0
+
+# ---------------------------------------------------------------------------
+# Example rules.  They are disabled because the mtk-cpufreq-hw driver already
+# runs schedutil; enable them after measuring.  Remove `enabled = false` to
+# switch a rule on.
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "compositor"
+enabled = false
+name = "^(kwin_wayland|Hyprland|sway|Xorg)$"
+cpus = "all"
+nice = -5
+
+[[rules]]
+id = "audio"
+enabled = false
+name = "^(pipewire|pipewire-pulse|wireplumber)$"
+cpus = "little"
+nice = -11
+
+[[rules]]
+id = "game"
+enabled = false
+priority = 20
+exe = "^/usr/bin/(gamescope|wine|wine64|proton)$"
+cpus = "big"
+nice = -10
+[rules.freq]
+big = { min = 2000000, max = 3350000 }
+
+# Profiles are alternative rule sets.  List them in active_profiles or pass
+# --profile throughput on the command line.
+[profiles.throughput]
+
+[[profiles.throughput.rules]]
+id = "compile"
+enabled = false
+name = "^(cc1|cc1plus|clang|clang-\\d+|rustc|ld|ld\\.lld)$"
+cpus = "0-6"
+nice = 5
+[profiles.throughput.rules.freq]
+little = { min = 1400000, max = 2200000 }
+medium = { min = 1600000, max = 3200000 }

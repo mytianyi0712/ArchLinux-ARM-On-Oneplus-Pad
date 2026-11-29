@@ -25,5 +25,15 @@ for d in camera gpu touch backlight charger; do
     find "$src" -maxdepth 1 -name '*.ko' -exec cp {} "$ROOT/output/modules/$d/" \;
 done
 
+# LVTS is an in-tree driver shipped as a module; patch 12 makes it usable on
+# MT6897.  Build it against the same prepared tree as the out-of-tree modules.
+if [ -f "$KDIR/drivers/thermal/mediatek/lvts_thermal.c" ] &&
+   grep -q '^CONFIG_MTK_LVTS_THERMAL=m' "$KDIR/.config"; then
+    echo "== thermal =="
+    make -C "$KDIR" M="$KDIR/drivers/thermal/mediatek" ARCH=arm64 LLVM=1 -j"$jobs" modules
+    mkdir -p "$ROOT/output/modules/thermal"
+    cp "$KDIR/drivers/thermal/mediatek/lvts_thermal.ko" "$ROOT/output/modules/thermal/"
+fi
+
 echo "== built =="
 find "$ROOT/output/modules" -name '*.ko' -printf '%p\n' | sort

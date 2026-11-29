@@ -45,8 +45,9 @@ sha256sum "$ROOT/output/kernel/Image"
 echo "== DTB =="
 if command -v dtc >/dev/null; then
     ( cd "$ROOT/kernel/dts" && python3 patch-dts.py >/dev/null )
-    cp "$ROOT/kernel/dts/opd2407-frontrear.dtb" "$ROOT/output/kernel/opd2407-r220.dtb"
-    sha256sum "$ROOT/output/kernel/opd2407-r220.dtb"
+    mkdir -p "$ROOT/output/dtb"
+    cp "$ROOT/kernel/dts/opd2407-frontrear.dtb" "$ROOT/output/dtb/opd2407-r221.dtb"
+    sha256sum "$ROOT/output/dtb/opd2407-r221.dtb"
 else
     echo "dtc not found; skipping DTB rebuild" >&2
 fi
