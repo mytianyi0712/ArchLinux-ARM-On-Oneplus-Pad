@@ -1,0 +1,10 @@
+XDG_SESSION_TYPE=wayland
+XDG_CURRENT_DESKTOP=KDE
+GDK_BACKEND=wayland
+MOZ_ENABLE_WAYLAND=1
+MUTTER_DEBUG_USE_FBOS=1
+MUTTER_DEBUG_SEND_KMS_MODIFIERS=0
+# VA-API 走 libva-v4l2 桥（详见 /etc/environment.d/90-opd-vaapi.conf）。
+# 这里再写一份，覆盖 PAM 登录会话（SDDM → Plasma），environment.d 覆盖
+# systemd 用户单元；两处取值必须一致。
+LIBVA_DRIVER_NAME=v4l2

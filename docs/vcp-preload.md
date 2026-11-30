@@ -16,6 +16,73 @@
 - **DXE 与 Linux 都能安全读 TCM**（结果一致），保留块（`0xbe300000`）Linux 侧读取会复位，
   DXE 侧未验证，`DEGAS_VCP_PROBE_RESV` 保持关闭。
 - 收尾记录（现场、产物 SHA、下一步、踩过的坑）：`归档/工作区/vcp-uefi-20261129/README.md`。
+- **2026-11-29 19:50 冷启动 TCM 预载实测（重要）**：`tcm_load=1`（在手写
+  `RESET_SET` 后把 `vcp.img` 段写到 TCM+0x2000，并把 `0x60` 的 copy 改成
+  `nop`）能让核真正执行固件本体，`MON_PC` 稳定在 `0x13890`；该 PC 对应
+  `lw a3,0(s0); bnez a3,0x13890` 的**日志/控制台等待**，不是 trap。
+  把该等待改成 `nop` 后 `MON_PC` 开始移动并改写 TCM 0x18000/0x20000，
+  但仍未发出 READY_1。`ap_load=1 resv_load=2` 会在写 `0xbe300000` 时
+  整机硬复位，**不要再用**。下一步是给 VCP 提供日志后端
+  （`sramlog` 或 vendor logger IPI 22）后重测。细节与产物：
+  `归档/工作区/vcp-cold-20261129/README.md`。
+- **2026-11-29 20:10 进一步（关键）**：0x13890 的等待函数里
+  `s0=0x27d98`、`[s0]=0xffffffff`；AP 把 TCM 0x27d98 清 0 后，固件
+  进入 0x12c38 的 `wfi` idle 循环，`status=0x2`、`reboot=0x34`
+  （运行态）。即**冷启动的启动标志已找到**；剩余问题是 READY_1 的
+  mbox 没有送达驱动。注意：轮询 mbox / `__ioread32_copy` 会让整机
+  硬挂，下一步只允许在核 halt 后读单个 `mbox->base+CLR`。
+- **2026-11-29 20:30–21:00 冷启动跑通**：`tcm_load=1 ack_s0=1
+  assume_ready=1 no_thread=1 gipc_clear=1 manual_release=1 no_reset=1
+  dump_fail=1 wdt_off=1` 在 r221 上让固件进入 `wfi` idle 后**真正发出
+  READY_1**，`remoteproc0` 状态 `running`，`heap PA 0xbe300000`；冷启动
+  已可由 `opd-vcp.service` 自动完成。`firmware_name` 不是模块参数，
+  默认 `mediatek/mt6897/vcp.img`（199252 B）可用。
+- **2026-11-29 21:45 交接（VDEC 根因）**：`mtk-vcp-vdec-dma` probe
+  `-22` 的根因不是 DT/boot，而是**运行时生效的 IOMMU 驱动是手工加载的
+  `mtk_iommu_mt6895.ko`**（`/tmp`、`/root/iommu-test`，不在
+  `/lib/modules`），其 `mt6897_multi_dom_mm` 仍是旧窗口
+  （dom5=`0x110000000..0x12fffffff`，VDEC 要求
+  `0x140000000..0x19fffffff`）；新 Image 内建 `mtk_iommu` 的新表
+  （dom4 `0x110000000`/`0x30000000`、dom5 `0x140000000`/`0x60000000`）
+  没有被绑定。下一步用 in-tree `make LLVM=1 modules` 重编模块（`M=`
+  方式因 `asm/compiler.h` 失败），替换启动加载路径后验证 `/dev/video2`。
+  完整现场、产物 SHA、下一步与风险：
+  `归档/工作区/vcp-cold-20261129/HANDOVER.md`。
+
+- **2026-11-29 23:20 VDEC 硬解跑通（H.264）**：`mtk-vcp-vdec.ko`
+  `1ef14179…`、`mtk_vcp.ko` `eb5eaea8…`，均已装到设备；boot 仍为
+  `main/output/images/boot-r223-iommu.img`（`1a6d8b83…`，内置 r221 DTB，
+  VCP/VDEC iommus `0x50560`）。`ffmpeg -c:v h264_v4l2m2m -i /root/t.h264
+  -f null -` 解码 **30 帧**；raw NV12 输出 3 686 400 B
+  （30×320×256×1.5），逐帧亮度/非零像素不同，同 boot 连续两次会话成功，
+  DEINIT 正常返回 `b002`。三处根因：
+  1. **消息 ID 枚举**多了一个 `VCP_VDEC_AP_END`，使 DEINIT/RESET/
+     SET_PARAM/QUERY_CAP/FRAME_BUFFER 整体后移，且 `DONE` 写成 `b002`；
+     固件把 FRAME_BUFFER 当 BACKUP、把 QUERY_CAP 当 FRAME_BUFFER，真正的
+     解码完成 `b006` 永远匹配不上。已按 vendor `vdec_ipi_msg.h` 重排。
+  2. **VSI 布局**用了 48 B ring entry、且缺少 `mtk_dec_params`，`dec` 落在
+     6704；固件按 vendor 结构从 3720 读。已改为 24 B entry / 1552 B ring /
+     88 B `mtk_dec_params`，`dec@3720`、`pic@3920`、总长 11832 B，并加
+     `static_assert`。
+  3. **capture 尺寸判定**用固件 padding 后的 `86016+45056=131072` 去卡
+     线性 NV12 的 122880，`job_ready` 因此永远 `fits=0`、不再调度任务。
+     线性 NV12/NV12M 改按 `stride*bh*3/2`（或两平面各自大小）判定。
+  复现、日志与后续项：`归档/工作区/vcp-vdec-20261129/README.md`。
+  H.265 实测：`hevc_v4l2m2m` 可过 INIT/START 并解析出
+  `320x240 dpb=8 surfaces=11`，但首帧 5 s 未返回（`decode failed: -110`），
+  为下一步要查的独立缺口；H.264 不受影响。
+- **2026-11-30：用户态可调用（H.264 ≤ 1080p）**。ffmpeg（`h264_v4l2m2m`
+  与经 libva-v4l2 的 `-hwaccel vaapi`）、GStreamer `v4l2h264dec` 与
+  Chromium 158 的 V4L2 后端都能直接选中 `/dev/video2`；1080p H.264 450 帧、
+  0 decode error，Chromium `chrome://media-internals` 显示
+  `kVideoDecoderName = V4L2VideoDecoder`。为让客户端真正选用该节点补了三处
+  契约：注册 H.264 profile/level 菜单控制、`ENUM_FRAMESIZES` 步长改为 2
+  （1080 不是 16 的倍数，GStreamer 否则整体判不支持）、首个 header 必发
+  `SOURCE_CHANGE`（Chromium 会先等事件再分配 CAPTURE）。HEVC/VP9 的
+  profile 控制默认不注册，`experimental_profiles=1` 才打开。新实测的固件
+  上限：单帧约 10.5 MiB 以内正常（3840×1808、2560×2160 可用），
+  3840×1920 及以上只出 1 帧。调用方式、部署与验证命令见
+  [`vcp-decode.md`](vcp-decode.md)。
 
 ## 1. 结论摘要
 

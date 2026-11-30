@@ -1,5 +1,3 @@
-# OPD2407 Linux 7.3.4 patch series: 04-media-camera
-# Generated from the r206 kernel tree (2026-11-28).
 --- a/drivers/media/common/videobuf2/videobuf2-common.mod.c
 +++ b/drivers/media/common/videobuf2/videobuf2-common.mod.c
 @@ -0,0 +1,83 @@
@@ -1009,7 +1007,7 @@
 +mtk-vcp-vdec-y := mtk_vcp_vdec.o mtk_vcp_vdec_hw.o mtk_vcp_vdec_drv.o
 --- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec.c
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec.c
-@@ -0,0 +1,1046 @@
+@@ -0,0 +1,1072 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* MT6895 firmware protocol for the stateful decoder frontend. */
 +#include <linux/atomic.h>
@@ -1119,6 +1117,9 @@
 +	u32 type = le32_to_cpu(m->mem_type), size = le32_to_cpu(m->mem_len);
 +	int ret;
 +
++	VCPDBG("mem: msg=%#x type=%u size=%u iova=%#llx cookie=%#llx\n",
++		 le32_to_cpu(m->msg_id), type, size,
++		 (u64)le64_to_cpu(m->mem_iova), (u64)le64_to_cpu(m->mem_va));
 +	if (le32_to_cpu(m->msg_id) == VCP_VDEC_MEM_FREE) {
 +		list_for_each_entry(a, &d->allocations, list) {
 +			if (a->cookie != le64_to_cpu(m->mem_va))
@@ -1147,15 +1148,20 @@
 +		goto fail;
 +	if (!a->mem.cpu || a->mem.size != size || !a->mem.dma ||
 +	    a->mem.dma + size < a->mem.dma ||
-+	    (type == 0 && (a->mem.dma < 0x150000000ULL ||
-+			 a->mem.dma + size > 0x160000000ULL)) ||
++	    (type == 0 && (a->mem.dma < 0x140000000ULL ||
++			 a->mem.dma + size > 0x1a0000000ULL)) ||
 +	    (type == 1 && a->mem.dma + size > 0x400000000ULL) ||
-+	    (type == 2 && (a->mem.dma < 0x20000000ULL ||
-+			 a->mem.dma + size > 0x32c00000ULL))) {
++	    (type == 2 && (a->mem.dma < 0x1000ULL ||
++			 a->mem.dma + size > 0x400000000ULL))) {
++		dev_err(d->dev, "mem: type %u iova %#llx size %u out of range/cpu %px\n",
++			type, (u64)a->mem.dma, size, a->mem.cpu);
 +		ret = -ERANGE;
 +		d->ops->free(d->priv, type, &a->mem);
 +		goto fail;
 +	}
++	VCPDBG("mem: type %u size %u iova %#llx pa %#llx cookie %#llx\n",
++		 type, size, (u64)a->mem.dma, (u64)a->mem.dma,
++		 (u64)(d->next_memory + 1));
 +	memset(a->mem.cpu, 0, size);
 +	a->cookie = ++d->next_memory;
 +	a->type = type;
@@ -1210,7 +1216,7 @@
 +		count = (write + 64 - read) % 64;
 +	}
 +	while (count--) {
-+		struct vcp_vdec_fb *f = &r->frame[read];
++		struct vcp_vdec_fb_entry *f = &r->frame[read];
 +		u64 cookie = le64_to_cpu(f->cookie);
 +		struct dec_surface *s = NULL;
 +
@@ -1219,20 +1225,15 @@
 +				s = &d->surfaces[i];
 +				break;
 +			}
-+		/* xaga firmware returns cookies/timestamps but zeroes the DMA
-+		 * fields in display/free entries. Never interpret a cookie as
-+		 * a pointer; any supplied address must match our submitted record.
++		/* The firmware echoes the opaque cookie and timestamp; the ring
++		 * entry carries no DMA address, so never interpret a cookie as
++		 * a pointer.  A surface may only be returned once.
 +		 */
-+		if (!s || s->pending || (f->y && s->y != le64_to_cpu(f->y)) ||
-+		    (f->c && s->c != le64_to_cpu(f->c)) ||
-+		    (display && s->displayed)) {
++		if (!s || s->pending || (display && s->displayed)) {
 +			VCPDBG("%s ring: bad entry read=%u idx=%u cookie=%#llx "
-+			       "found=%d pending=%d displayed=%d y=%#llx/%#llx "
-+			       "c=%#llx/%#llx ts=%llu\n",
++			       "found=%d pending=%d displayed=%d ts=%llu\n",
 +			       display ? "display" : "free_fb", read, i, cookie,
 +			       !!s, s ? s->pending : -1, s ? s->displayed : -1,
-+			       (u64)le64_to_cpu(f->y), s ? (u64)s->y : 0,
-+			       (u64)le64_to_cpu(f->c), s ? (u64)s->c : 0,
 +			       (unsigned long long)le64_to_cpu(f->timestamp));
 +			return -EPROTO;
 +		}
@@ -1323,8 +1324,9 @@
 +		return;
 +	}
 +	id = le32_to_cpu(a->msg_id);
-+	VCPDBG("rx: id=%#x expected=%#x status=%d\n", id, d->expected,
-+	       (s32)le32_to_cpu(a->status));
++	VCPDBG("rx: id=%#x expected=%#x size=%zu status=%d cookie=%#llx\n",
++		 id, d->expected, size, (s32)le32_to_cpu(a->status),
++		 (u64)le64_to_cpu(a->ap_inst_addr));
 +	mutex_lock(&d->rx_lock);
 +	if (id == d->expected) {
 +		/* Plain acks are a fixed size, but some commands answer with a
@@ -1343,6 +1345,19 @@
 +		complete(&d->reply);
 +		goto out;
 +	}
++	if (id == VCP_VDEC_DONE) {
++		/* Asynchronous decode completion: a frame became available.
++		 * When this answers a FRAME_BUFFER submission the branch above
++		 * consumes it; otherwise it still means new ring entries, so
++		 * collect them instead of treating it as a protocol error.
++		 */
++		ret = dec_collect(d);
++		if (ret)
++			dec_fail(d, ret);
++		else
++			d->ops->notify(d->priv);
++		goto out;
++	}
 +	if ((id & 0xf000) != VCP_VDEC_VCP_SEND_BASE) {
 +		dec_fail(d, -EPROTO);
 +		goto out;
@@ -1353,6 +1368,9 @@
 +		reply_id = VCP_VDEC_CHECK_ID_DONE;
 +		ret = le32_to_cpu(a->codec_id) == READ_ONCE(d->codec_id) &&
 +		      !a->status ? 0 : -EINVAL;
++		VCPDBG("check codec: fw=%u status=%d ours=%u -> %d\n",
++			 le32_to_cpu(a->codec_id), (s32)le32_to_cpu(a->status),
++			 READ_ONCE(d->codec_id), ret);
 +		break;
 +	case VCP_VDEC_MEM_ALLOC:
 +	case VCP_VDEC_MEM_FREE:
@@ -1592,7 +1610,7 @@
 +		ret = -EPROTO;
 +		goto out;
 +	}
-+	d->address = get_unaligned_le32(d->response + 24);
++	d->address = (u32)get_unaligned_le64(d->response + 24);
 +	d->vsi = dec_shared(d, d->address, sizeof(*d->vsi));
 +	if (IS_ERR(d->vsi)) {
 +		ret = PTR_ERR(d->vsi);
@@ -1635,8 +1653,10 @@
 +	struct vcp_vdec_query_cap msg = {
 +		.msg_id = cpu_to_le32(VCP_VDEC_AP_QUERY_CAP),
 +		.ctx_id = cpu_to_le32(lower_32_bits(d->cookie)),
-+		.id = cpu_to_le32(id),
 +		.ap_inst_addr = cpu_to_le64(d->cookie),
++		/* Opaque to the firmware; the vendor ABI echoes it back. */
++		.ap_data_addr = cpu_to_le64((uintptr_t)out),
++		.id = cpu_to_le32(id),
 +	};
 +	struct vcp_vdec_query_ack *ack = (void *)d->response;
 +	void *shared;
@@ -1660,7 +1680,7 @@
 +		ret = -EPROTO;
 +		goto out;
 +	}
-+	shared = dec_shared(d, get_unaligned_le32(d->response + 40), size);
++	shared = dec_shared(d, (u32)le64_to_cpu(ack->vcu_data_addr), size);
 +	if (IS_ERR(shared)) {
 +		ret = PTR_ERR(shared);
 +		goto out;
@@ -1691,8 +1711,8 @@
 +	}
 +	if (depth == 8)
 +		return p->fourcc == V4L2_PIX_FMT_MM21 &&
-+		       p->size[0] == (u64)p->stride * p->buffer_height &&
-+		       p->size[1] == p->size[0] / 2;
++		       p->size[0] >= (u64)p->stride * p->buffer_height &&
++		       p->size[1] >= (u64)p->stride * p->buffer_height / 2;
 +	return false;
 +}
 +
@@ -1760,11 +1780,11 @@
 +	struct vcp_vdec_set_param msg = {
 +		.msg_id = cpu_to_le32(VCP_VDEC_AP_FRAME_BUFFER),
 +		.ctx_id = cpu_to_le32(lower_32_bits(d->cookie)),
-+		.vcp_inst_addr = cpu_to_le32(d->address),
++		.vcp_inst_addr = cpu_to_le64(d->address),
 +	};
 +	struct vcp_vdec_fb f = {
 +		.cookie = cpu_to_le64(cookie), .y = cpu_to_le64(y), .c = cpu_to_le64(c),
-+		.general = cpu_to_le64(~0ULL), .reserved = cpu_to_le32(index),
++		.general = cpu_to_le64(~0ULL), .index = cpu_to_le32(index),
 +	};
 +	unsigned int i, slot = 64;
 +	int ret;
@@ -1813,18 +1833,22 @@
 +	struct vcp_vdec_start msg = {
 +		.msg_id = cpu_to_le32(VCP_VDEC_AP_START),
 +		.ctx_id = cpu_to_le32(lower_32_bits(d->cookie)),
-+		.vcp_inst_addr = cpu_to_le32(d->address),
-+		.data = { cpu_to_le32(bytes), cpu_to_le32(capacity), 0 },
++		.vcp_inst_addr = cpu_to_le64(d->address),
++		/* Vendor order: buffer size, used length, flags. */
++		.data = { cpu_to_le32(capacity), cpu_to_le32(bytes), 0 },
 +	};
 +	unsigned int i, slot = 64, frames = 0, frame_slot = 64;
 +	bool parsing_header;
 +	int ret = -EINVAL;
 +
++	VCPDBG("start: cookie=%#llx dma=%#llx bytes=%u capacity=%u\n",
++		 cookie, (u64)dma, bytes, capacity);
++
 +	if (fb_cookie)
 +		*fb_cookie = 0;
 +	if (!cookie || !bytes || bytes > capacity || capacity > SZ_16M ||
-+	    dma < 0x110000000ULL || dma >= 0x130000000ULL ||
-+	    capacity > 0x130000000ULL - dma || !changed)
++	    dma < 0x110000000ULL || dma >= 0x1a0000000ULL ||
++	    capacity > 0x1a0000000ULL - dma || !changed)
 +		return -EINVAL;
 +	mutex_lock(&d->api_lock);
 +	mutex_lock(&d->rx_lock);
@@ -1904,8 +1928,8 @@
 +	struct vcp_vdec_cmd msg = {
 +		.msg_id = cpu_to_le32(command),
 +		.ctx_id = cpu_to_le32(lower_32_bits(d->cookie)),
-+		.vcp_inst_addr = cpu_to_le32(d->address),
-+		.reserved = cpu_to_le32(flags),
++		.vcp_inst_addr = cpu_to_le64(d->address),
++		.drain_type = cpu_to_le32(flags),
 +	};
 +
 +	return dec_command(d, &msg, sizeof(msg), ack);
@@ -1916,7 +1940,7 @@
 +	struct vcp_vdec_set_param flush = {
 +		.msg_id = cpu_to_le32(VCP_VDEC_AP_FRAME_BUFFER),
 +		.ctx_id = cpu_to_le32(lower_32_bits(d->cookie)),
-+		.vcp_inst_addr = cpu_to_le32(d->address),
++		.vcp_inst_addr = cpu_to_le64(d->address),
 +	};
 +	int ret;
 +
@@ -1998,7 +2022,7 @@
 +	struct vcp_vdec_set_param flush = {
 +		.msg_id = cpu_to_le32(VCP_VDEC_AP_FRAME_BUFFER),
 +		.ctx_id = cpu_to_le32(lower_32_bits(d->cookie)),
-+		.vcp_inst_addr = cpu_to_le32(d->address),
++		.vcp_inst_addr = cpu_to_le64(d->address),
 +	};
 +	int ret;
 +
@@ -2129,7 +2153,7 @@
 +#endif
 --- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_abi.h
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_abi.h
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,271 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef __MTK_VCP_VDEC_ABI_H
 +#define __MTK_VCP_VDEC_ABI_H
@@ -2144,23 +2168,29 @@
 +#define VCP_VDEC_VCP_SEND_BASE      0xc000
 +#define VCP_VDEC_AP_ACK_BASE        0xd000
 +
++/* Vendor vdec_ipi_msg.h order. The ACK list is *not* in the same order as
++ * the AP sends: DONE sits between QUERY_CAP_DONE and BACKUP_DONE. Getting
++ * this wrong silently mismatches the decode completion with DEINIT_DONE.
++ */
 +enum vcp_vdec_msg_id {
 +	VCP_VDEC_AP_INIT = VCP_VDEC_AP_SEND_BASE,
 +	VCP_VDEC_AP_START,
-+	VCP_VDEC_AP_END,
 +	VCP_VDEC_AP_DEINIT,
 +	VCP_VDEC_AP_RESET,
 +	VCP_VDEC_AP_SET_PARAM,
 +	VCP_VDEC_AP_QUERY_CAP,
 +	VCP_VDEC_AP_FRAME_BUFFER,
 +	VCP_VDEC_AP_BACKUP,
++	VCP_VDEC_AP_RESUME,
 +	VCP_VDEC_INIT_DONE = VCP_VDEC_ACK_BASE,
 +	VCP_VDEC_START_DONE,
-+	VCP_VDEC_DONE,
 +	VCP_VDEC_DEINIT_DONE,
 +	VCP_VDEC_RESET_DONE,
 +	VCP_VDEC_SET_PARAM_DONE,
 +	VCP_VDEC_QUERY_CAP_DONE,
++	VCP_VDEC_DONE,
++	VCP_VDEC_BACKUP_DONE,
++	VCP_VDEC_RESUME_DONE,
 +	VCP_VDEC_PUT_FRAME_BUFFER = VCP_VDEC_VCP_SEND_BASE,
 +	VCP_VDEC_LOCK_CORE,
 +	VCP_VDEC_UNLOCK_CORE,
@@ -2174,7 +2204,9 @@
 +};
 +
 +struct vcp_vdec_cmd {
-+	__le32 msg_id, ctx_id, vcp_inst_addr, reserved;
++	__le32 msg_id, ctx_id;
++	__le64 vcp_inst_addr;
++	__le32 drain_type, reserved;
 +};
 +
 +struct vcp_vdec_init {
@@ -2183,18 +2215,37 @@
 +};
 +
 +struct vcp_vdec_start {
-+	__le32 msg_id, ctx_id, vcp_inst_addr;
-+	__le32 data[3], reserved;
++	__le32 msg_id, ctx_id;
++	__le64 vcp_inst_addr;
++	__le32 data[6];
 +};
 +
 +struct vcp_vdec_set_param {
-+	__le32 msg_id, ctx_id, vcp_inst_addr, id;
-+	__le32 data[12];
++	__le32 msg_id, ctx_id;
++	__le64 vcp_inst_addr;
++	__le32 id, reserved;
++	__le32 data[10];
 +};
 +
++/* Vendor vdec_ap_ipi_query_cap: VDEC_MSG_PREFIX (msg_id, ctx_id, status,
++ * reserved, ap_inst_addr) then the AP data address and the query id.  The
++ * implicit u64 alignment of ap_inst_addr supplies the reserved word.
++ */
 +struct vcp_vdec_query_cap {
-+	__le32 msg_id, ctx_id, id;
++	__le32 msg_id, ctx_id, status;
 +	__le64 ap_inst_addr, ap_data_addr;
++	__le32 id;
++};
++
++/* Vendor vdec_vcu_ipi_query_cap_ack: the prefix, the echoed AP data address,
++ * the firmware-side data address to copy from, and the query id.
++ */
++struct vcp_vdec_query_ack {
++	__le32 msg_id, ctx_id, status;
++	__le64 ap_inst_addr;
++	__le64 ap_data_addr;
++	__le64 vcu_data_addr;
++	__le32 id;
 +};
 +
 +/* The query id field of VCP_VDEC_AP_QUERY_CAP. The reply is an array of
@@ -2228,7 +2279,7 @@
 +struct vcp_vdec_init_ack {
 +	__le32 msg_id, ctx_id, status;
 +	__le64 ap_inst_addr;
-+	__le32 vcp_inst_addr;
++	__le64 vcp_inst_addr;
 +};
 +
 +struct vcp_vdec_mem_op {
@@ -2266,17 +2317,18 @@
 +	VCP_VDEC_AV1,
 +};
 +
-+struct vcp_vdec_query_ack {
-+	__le32 id, ctx, status;
++/* Vendor vdec_fb_entry: one display/free ring entry. */
++struct vcp_vdec_fb_entry {
 +	__le64 cookie;
-+	__le32 query;
-+	__le64 data_cookie;
-+	__le32 address;
++	__le64 timestamp;
++	__le16 field, frame_type;
++	__le32 reserved;
 +};
 +
++/* Vendor vdec_ipi_fb: one frame buffer submitted to the firmware. */
 +struct vcp_vdec_fb {
-+	__le64 cookie, y, c, general, timestamp;
-+	__le32 general_size, reserved;
++	__le64 cookie, y, c, general;
++	__le32 general_size, index;
 +};
 +
 +struct vcp_vdec_bs_ring {
@@ -2285,8 +2337,19 @@
 +};
 +
 +struct vcp_vdec_fb_ring {
-+	struct vcp_vdec_fb frame[VCP_VDEC_BUFFERS];
++	struct vcp_vdec_fb_entry frame[VCP_VDEC_BUFFERS];
 +	__le32 read, write, count, reserved;
++};
++
++/* Vendor mtk_dec_params: sits before dec in the firmware VSI. */
++struct vcp_vdec_dec_params {
++	__le32 dec_param_change, decode_mode, frame_size_width, frame_size_height;
++	__le32 fixed_max_frame_size_width, fixed_max_frame_size_height;
++	__le32 fixed_max_frame_buffer_mode;
++	__le64 crc_path, golden_path;
++	__le32 wait_key_frame, nal_size_length, svp_mode, operating_rate;
++	__le32 decode_error_handle_mode, queued_frame_buf_count;
++	__le32 priority, slice_count, vpeek;
 +};
 +
 +struct vcp_vdec_info {
@@ -2294,7 +2357,7 @@
 +	__le64 bs_dma, bs_fd;
 +	__le64 fb_dma[VCP_VDEC_PLANES], fb_fd[VCP_VDEC_PLANES];
 +	__le64 bs_cookie, fb_cookie;
-+	__le32 planes, index, wait_keyframe, error_map;
++	__le32 planes, index, error_map;
 +	__le64 timestamp;
 +	__le32 queued_frames;
 +};
@@ -2302,15 +2365,15 @@
 +struct vcp_vdec_pic {
 +	__le32 width, height, buffer_width, buffer_height;
 +	__le32 plane_size[VCP_VDEC_PLANES];
-+	__le32 bitdepth, layout, fourcc;
++	__le32 bitdepth, layout, fourcc, field;
 +};
 +
 +struct vcp_vdec_format {
-+	__le32 fourcc, type, planes;
++	__le32 fourcc, type, planes, reserved;
 +};
 +
 +struct vcp_vdec_frame_size {
-+	__le32 fourcc, profile, level;
++	__le32 fourcc, profile, level, reserved;
 +	__le32 min_width, max_width, step_width;
 +	__le32 min_height, max_height, step_height;
 +};
@@ -2318,37 +2381,45 @@
 +struct vcp_vdec_vsi {
 +	struct vcp_vdec_bs_ring free_bs;
 +	struct vcp_vdec_fb_ring free_fb, display;
++	struct vcp_vdec_dec_params params;
 +	struct vcp_vdec_info dec;
 +	struct vcp_vdec_pic pic;
-+	__le32 color_desc[17];
++	__le32 color_desc[18];
 +	__le32 crop_left, crop_top, crop_width, crop_height;
++	__le32 time_numerator, time_denominator;
 +	struct vcp_vdec_format formats[VCP_VDEC_CAPS];
 +	struct vcp_vdec_frame_size frame_sizes[VCP_VDEC_CAPS];
 +	__le32 aspect_ratio, fixed_buffers, fixed_buffers_svp, interlacing, codec_type;
++	u8 input_driven, output_async, low_pw_mode, in_group, cpu_hint;
 +	u8 crc_path[256], golden_path[256];
-+	u8 input_driven, ipi_blocked;
-+	__le32 general_fd;
 +	__le64 general_dma;
-+	__le32 general_size;
++	__le32 general_fd, general_size;
++	__le64 meta_dma;
++	__le32 meta_fd, meta_size;
++	__le32 ipi_blocked, interlacing_fieldseq;
 +};
 +
-+static_assert(sizeof(struct vcp_vdec_vsi) == 13752);
++static_assert(sizeof(struct vcp_vdec_vsi) == 11832);
 +static_assert(sizeof(struct vcp_vdec_info) == 200);
-+static_assert(sizeof(struct vcp_vdec_pic) == 60);
++static_assert(sizeof(struct vcp_vdec_pic) == 64);
 +static_assert(sizeof(struct vcp_vdec_bs_ring) == 528);
-+static_assert(sizeof(struct vcp_vdec_fb_ring) == 3088);
-+static_assert(sizeof(struct vcp_vdec_fb) == 48);
++static_assert(sizeof(struct vcp_vdec_fb_ring) == 1552);
++static_assert(sizeof(struct vcp_vdec_fb_entry) == 24);
++static_assert(sizeof(struct vcp_vdec_fb) == 40);
++static_assert(sizeof(struct vcp_vdec_dec_params) == 88);
++static_assert(sizeof(struct vcp_vdec_format) == 16);
++static_assert(sizeof(struct vcp_vdec_frame_size) == 40);
 +static_assert(sizeof(struct vcp_vdec_query_ack) == 48);
-+static_assert(offsetof(struct vcp_vdec_vsi, dec) == 6704);
-+static_assert(offsetof(struct vcp_vdec_vsi, pic) == 6904);
-+static_assert(offsetof(struct vcp_vdec_vsi, input_driven) == 13724);
-+static_assert(offsetof(struct vcp_vdec_vsi, general_dma) == 13736);
++static_assert(offsetof(struct vcp_vdec_vsi, dec) == 3720);
++static_assert(offsetof(struct vcp_vdec_vsi, pic) == 3920);
++static_assert(offsetof(struct vcp_vdec_vsi, input_driven) == 11268);
++static_assert(offsetof(struct vcp_vdec_vsi, general_dma) == 11792);
 +
-+static_assert(sizeof(struct vcp_vdec_cmd) == 16);
++static_assert(sizeof(struct vcp_vdec_cmd) == 24);
 +static_assert(sizeof(struct vcp_vdec_init) == 24);
-+static_assert(sizeof(struct vcp_vdec_start) == 28);
++static_assert(sizeof(struct vcp_vdec_start) == 40);
 +static_assert(sizeof(struct vcp_vdec_set_param) == 64);
-+static_assert(sizeof(struct vcp_vdec_query_cap) == 32);
++static_assert(sizeof(struct vcp_vdec_query_cap) == 40);
 +static_assert(sizeof(struct vcp_vdec_ack) == 32);
 +static_assert(sizeof(struct vcp_vdec_init_ack) == 32);
 +static_assert(sizeof(struct vcp_vdec_mem_op) == 64);
@@ -3342,7 +3413,7 @@
 +#endif
 --- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_drv.c
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_drv.c
-@@ -0,0 +1,3375 @@
+@@ -0,0 +1,3458 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Stateful V4L2 decoding through the MT6895 VCP firmware. */
 +#include <linux/atomic.h>
@@ -3386,9 +3457,29 @@
 +module_param_named(caps_dump, vdec_caps_dump, bool, 0644);
 +MODULE_PARM_DESC(caps_dump, "dump the firmware decoder capability tables on session boot");
 +
++/* The OPD2407 firmware does not answer the query-cap RPC reliably, but the
++ * local codec table carries the formats this frontend actually supports.
++ * Trust that table instead of failing the session over an optional query.
++ */
++static bool trust_local_caps = true;
++module_param_named(trust_caps, trust_local_caps, bool, 0644);
++MODULE_PARM_DESC(trust_caps, "skip the firmware capability query and trust the local codec table");
++
 +static bool direct_dbg;
 +module_param_named(direct_dbg, direct_dbg, bool, 0644);
 +MODULE_PARM_DESC(direct_dbg, "trace the direct (tiled) capture handover");
++
++/* Only H.264 is verified end to end on this firmware. HEVC times out on the
++ * first frame (-110) and VP9 stalls after one frame, and a timed out session
++ * takes the VCP down until the next boot. Clients that follow the stateful
++ * contract (Chromium's V4L2 decoder, the VA-API bridge) decide what to hand
++ * over from these profile controls, so HEVC/VP9 stay hidden until they work:
++ * browsers then fall back to their software decoders instead of wedging the
++ * VPU for the rest of the boot.
++ */
++static bool experimental_profiles;
++module_param_named(experimental_profiles, experimental_profiles, bool, 0644);
++MODULE_PARM_DESC(experimental_profiles, "also advertise HEVC and VP9 profiles to clients");
 +
 +/* VP8 uses synchronous bitstream/frame pairing; VP9 chroma follows luma
 + * in the shared surface allocation. Both use the verified MM21 layout.
@@ -3401,26 +3492,31 @@
 +	struct v4l2_frmsize_stepwise size;
 +};
 +
++/* The steps are 2, not 16: a coded 4:2:0 frame only has to be even, and
++ * 1080 is the common case that a 16-step range cannot express. Clients that
++ * intersect caps with VIDIOC_ENUM_FRAMESIZES - GStreamer's v4l2 decoder does -
++ * otherwise drop every 1080-line stream as unsupported.
++ */
 +static const struct vdec_codec vdec_codecs[] = {
 +	{ V4L2_PIX_FMT_H264, v4l2_fourcc('H', '2', '6', '4'), VCP_VDEC_H264,
-+	  { 16, 4096, 16, 16, 4096, 16 } },
++	  { 16, 4096, 2, 16, 4096, 2 } },
 +	{ V4L2_PIX_FMT_HEVC, v4l2_fourcc('H', '2', '6', '5'), VCP_VDEC_H265,
-+	  { 16, 4096, 16, 16, 4096, 16 } },
++	  { 16, 4096, 2, 16, 4096, 2 } },
 +	{ V4L2_PIX_FMT_VP9, v4l2_fourcc('V', 'P', '9', '0'), VCP_VDEC_VP9,
-+	  { 16, 4096, 16, 16, 4096, 16 } },
++	  { 16, 4096, 2, 16, 4096, 2 } },
 +	{ V4L2_PIX_FMT_VP8, v4l2_fourcc('V', 'P', '8', '0'), VCP_VDEC_VP8,
-+	  { 16, 2048, 16, 16, 1088, 32 } },
++	  { 16, 2048, 2, 16, 1088, 2 } },
 +	{ V4L2_PIX_FMT_MPEG2, v4l2_fourcc('M', 'P', 'G', '2'), VCP_VDEC_MPEG12,
-+	  { 16, 2048, 16, 16, 1088, 32 } },
++	  { 16, 2048, 2, 16, 1088, 2 } },
 +	{ V4L2_PIX_FMT_MPEG4, v4l2_fourcc('M', 'P', 'G', '4'), VCP_VDEC_MPEG4,
-+	  { 16, 2048, 16, 16, 1088, 32 } },
++	  { 16, 2048, 2, 16, 1088, 2 } },
 +	{ V4L2_PIX_FMT_H263, v4l2_fourcc('H', '2', '6', '3'), VCP_VDEC_H263,
-+	  { 16, 1408, 16, 16, 1152, 32 } },
++	  { 16, 1408, 2, 16, 1152, 2 } },
 +	/* Upstream V4L2 spells AV1 'AV01' while the firmware table spells it
 +	 * 'AV10'; the vcp_fourcc column carries the firmware spelling.
 +	 */
 +	{ V4L2_PIX_FMT_AV1, v4l2_fourcc('A', 'V', '1', '0'), VCP_VDEC_AV1,
-+	  { 16, 4096, 16, 16, 4096, 32 } },
++	  { 16, 4096, 2, 16, 4096, 2 } },
 +};
 +
 +static const struct vdec_codec *vdec_codec_by_fourcc(u32 fourcc)
@@ -3437,7 +3533,7 @@
 + * accepts the union of the ranges the supported codecs publish.
 + */
 +static const struct v4l2_frmsize_stepwise vdec_capture_size = {
-+	16, 4096, 16, 16, 4096, 16,
++	16, 4096, 2, 16, 4096, 2,
 +};
 +
 +/* Round a requested dimension down to a step the firmware accepts, inside the
@@ -3651,6 +3747,11 @@
 +
 +	if (!k)
 +		return -EINVAL;
++	if (READ_ONCE(trust_local_caps)) {
++		VCPDBG("trusting local codec table for %p4cc\n",
++			 &k->fourcc);
++		return 0;
++	}
 +	fmts = kzalloc(sizeof(*fmts) * VCP_VDEC_CAPS, GFP_KERNEL);
 +	sizes = kzalloc(sizeof(*sizes) * VCP_VDEC_CAPS, GFP_KERNEL);
 +	if (!fmts || !sizes) {
@@ -4261,6 +4362,7 @@
 +static bool capture_fits(const struct vdec_ctx *c, struct vb2_v4l2_buffer *vb)
 +{
 +	u32 luma = c->pic.size[0], chroma = c->pic.size[1];
++	u32 stride = capture_stride(c);
 +
 +	/* Direct capture hands the firmware's own MM21/MT2T tiles straight to
 +	 * the client, so the buffer only has to hold the two tiled planes -
@@ -4272,11 +4374,18 @@
 +	/* P010 output is larger than the MT2T tiles it is converted from. */
 +	if (c->pic.fourcc == V4L2_PIX_FMT_MT2T)
 +		return vb2_plane_size(&vb->vb2_buf, 0) >=
-+			(size_t)c->pic.stride * c->pic.buffer_height * 3;
++			(size_t)stride * c->pic.buffer_height * 3;
++	/* The firmware pads each plane by up to a page, but the CPU detiler
++	 * writes the linear layout it advertised, so require only that size:
++	 * y + interleaved chroma for NV12, or the two planes for NV12M.
++	 */
 +	if (c->dst_fmt.num_planes == 1)
-+		return vb2_plane_size(&vb->vb2_buf, 0) >= (size_t)luma + chroma;
-+	return vb2_plane_size(&vb->vb2_buf, 0) >= luma &&
-+	       vb2_plane_size(&vb->vb2_buf, 1) >= chroma;
++		return vb2_plane_size(&vb->vb2_buf, 0) >=
++			(size_t)stride * c->pic.buffer_height * 3 / 2;
++	return vb2_plane_size(&vb->vb2_buf, 0) >=
++			(size_t)stride * c->pic.buffer_height &&
++	       vb2_plane_size(&vb->vb2_buf, 1) >=
++			(size_t)stride * c->pic.buffer_height / 2;
 +}
 +
 +/* CAPTURE is written by the CPU detiler and read by DMA-BUF importers.
@@ -5357,6 +5466,7 @@
 +	int ret;
 +	u32 perf_fps;
 +	bool publish;
++	bool first = !c->header;
 +
 +	if (!c->submitted) {
 +		ret = submit_source(c, src, &c->header_changed);
@@ -5407,8 +5517,7 @@
 +			u32 want = c->operation_rate ? c->operation_rate :
 +						      vdec_floor_fps(c);
 +
-+			dev_info(c->dev->dev,
-+				 "%s %u -> %u fps for the %ux%u OPP request%s\n",
++			VCPDBG("%s %u -> %u fps for the %ux%u OPP request%s\n",
 +				 c->operation_rate ? "operation rate" : "default rate",
 +				 want, perf_fps, c->pic.width, c->pic.height,
 +				 perf_fps < want ? " (clamped to the top step)" : "");
@@ -5440,7 +5549,15 @@
 +	}
 +	c->header = true;
 +	c->fh.m2m_ctx->ignore_cap_streaming = false;
-+	if (publish)
++	/* The first header of a session always publishes the event, even when the
++	 * default CAPTURE format already matches. A client that follows the
++	 * stateful contract - Chromium's V4L2 decoder is one - queues a single
++	 * access unit and then waits for SOURCE_CHANGE before allocating CAPTURE
++	 * buffers; suppressing the event because nothing "changed" leaves it
++	 * waiting forever. Later headers only republish when the geometry moved,
++	 * so a client restarting CAPTURE does not renegotiate in a loop.
++	 */
++	if (publish || first)
 +		v4l2_event_queue_fh(&c->fh, &event);
 +	dev_info(c->dev->dev, "header parsed: %ux%u dpb=%u surfaces=%u\n",
 +		 c->pic.width, c->pic.height, c->pic.dpb, c->pool_count);
@@ -6440,10 +6557,47 @@
 +	atomic_set(&c->notification, 0);
 +	v4l2_fh_init(&c->fh, &d->video);
 +	file->private_data = &c->fh;
-+	v4l2_ctrl_handler_init(&c->controls, 2);
++	v4l2_ctrl_handler_init(&c->controls, 8);
 +	ctrl = v4l2_ctrl_new_std(&c->controls, NULL, V4L2_CID_MIN_BUFFERS_FOR_CAPTURE, 1, 64, 1, 2);
 +	if (ctrl)
 +		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++	/* Clients that follow the stateful decoder contract identify the codec
++	 * by the profile menu of the node, not by the OUTPUT fourcc alone:
++	 * Chromium's V4L2 decoder and the VA-API bridges refuse a node without
++	 * V4L2_CID_MPEG_VIDEO_<codec>_PROFILE. The firmware derives the real
++	 * profile from the bitstream, so these menus are purely informative -
++	 * they describe what the decoder accepts and are never programmed into
++	 * the session.
++	 */
++	v4l2_ctrl_new_std_menu(&c->controls, NULL,
++			       V4L2_CID_MPEG_VIDEO_H264_PROFILE,
++			       V4L2_MPEG_VIDEO_H264_PROFILE_HIGH,
++			       BIT_ULL(V4L2_MPEG_VIDEO_H264_PROFILE_EXTENDED) |
++				       GENMASK_ULL(63, V4L2_MPEG_VIDEO_H264_PROFILE_HIGH + 1),
++			       V4L2_MPEG_VIDEO_H264_PROFILE_HIGH);
++	v4l2_ctrl_new_std_menu(&c->controls, NULL,
++			       V4L2_CID_MPEG_VIDEO_H264_LEVEL,
++			       V4L2_MPEG_VIDEO_H264_LEVEL_5_1, 0,
++			       V4L2_MPEG_VIDEO_H264_LEVEL_5_1);
++	if (experimental_profiles) {
++		v4l2_ctrl_new_std_menu(&c->controls, NULL,
++				       V4L2_CID_MPEG_VIDEO_HEVC_PROFILE,
++				       V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_10,
++				       BIT_ULL(V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_STILL_PICTURE) |
++					       GENMASK_ULL(63, V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_10 + 1),
++				       V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN);
++		v4l2_ctrl_new_std_menu(&c->controls, NULL,
++				       V4L2_CID_MPEG_VIDEO_HEVC_LEVEL,
++				       V4L2_MPEG_VIDEO_HEVC_LEVEL_5_1, 0,
++				       V4L2_MPEG_VIDEO_HEVC_LEVEL_5_1);
++		/* Profile 1 (4:4:4) and 3 (10-bit 4:4:4) are not decoded. */
++		v4l2_ctrl_new_std_menu(&c->controls, NULL,
++				       V4L2_CID_MPEG_VIDEO_VP9_PROFILE,
++				       V4L2_MPEG_VIDEO_VP9_PROFILE_2,
++				       BIT_ULL(V4L2_MPEG_VIDEO_VP9_PROFILE_1) |
++					       GENMASK_ULL(63, V4L2_MPEG_VIDEO_VP9_PROFILE_2 + 1),
++				       V4L2_MPEG_VIDEO_VP9_PROFILE_0);
++	}
 +	{
 +		struct v4l2_ctrl_config op_rate_cfg = {
 +			.ops = &vdec_ctrl_ops,
@@ -6720,7 +6874,7 @@
 +MODULE_DESCRIPTION("MediaTek MT6895 VCP stateful V4L2 decoder");
 --- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_hw.c
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_hw.c
-@@ -0,0 +1,631 @@
+@@ -0,0 +1,640 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#include <linux/clk.h>
 +#include <linux/completion.h>
@@ -7081,12 +7235,21 @@
 +		return -ERANGE;
 +	/* No OPP table means this device has no way to name the step it needs. */
 +	if (!hw->vcore)
-+		return -EOPNOTSUPP;
++		return 0;
 +
 +	hz = (unsigned long)pixels;
 +	opp = dev_pm_opp_find_freq_ceil(hw->dev, &hz);
 +	if (IS_ERR(opp)) {
 +		ret = PTR_ERR(opp);
++		if (ret == -ENODEV) {
++			/* This DT has no OPP table, so there is no step to name.
++			 * Keep the rate the bootloader left in place rather than
++			 * failing every session.
++			 */
++			dev_info_ratelimited(hw->dev,
++					     "no VDEC OPP table; keeping default rate\n");
++			return 0;
++		}
 +		dev_err(hw->dev, "VDEC %ux%u@%u: no operating point at or above a %llu pixel/s rate: %d\n",
 +			width, height, fps, pixels, ret);
 +		return ret;

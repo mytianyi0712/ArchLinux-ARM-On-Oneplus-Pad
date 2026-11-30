@@ -3877,6 +3877,53 @@
 +	/* not use larbid_remap */
 +};
 +
++/* MT6897 (Dimensity 8350): vendor mt6897_multi_dom_mm[].  Region 5 is the
++ * VDO_UP 1.5 GB window the AP shares with the VCP; the OPD2407 VCP node and
++ * its DMA children use iommu id 0x50560, i.e. domain 5.
++ */
++static const struct mtk_iommu_iova_region mt6897_multi_dom_mm[] = {
++	{ .iova_base = SZ_4K,		.size = (SZ_4G * 4 - SZ_4K), .type = NORMAL },
++	{ .iova_base = 0x106000000ULL,	.size = SZ_32M,	.type = NORMAL },
++	{ .iova_base = 0x108000000ULL,	.size = SZ_64M,	.type = PROTECTED },
++	{ .iova_base = 0x10C000000ULL,	.size = SZ_64M,	.type = PROTECTED },
++	{ .iova_base = 0x110000000ULL,	.size = SZ_128M * 6, .type = PROTECTED },
++	{ .iova_base = 0x140000000ULL,	.size = 0x60000000, .type = NORMAL },
++};
++
++static const struct mtk_iommu_plat_data mt6897_data_disp = {
++	.m4u_plat	= M4U_MT6895,
++	.flags          = HAS_SUB_COMM | OUT_ORDER_WR_EN | GET_DOM_ID_LEGACY |
++			  NOT_STD_AXI_MODE | TLB_SYNC_EN | IOMMU_SEC_BK_EN |
++			  IOVA_34_EN | IOMMU_MAU_EN |
++			  HAS_SMI_SUB_COMM | SAME_SUBSYS | HAS_BCLK,
++	.hw_list        = &mm_iommu_list,
++	.inv_sel_reg    = REG_MMU_INV_SEL_GEN2,
++	.iommu_id	= DISP_IOMMU,
++	.iommu_type     = MM_IOMMU,
++	.tab_id		= MM_TABLE,
++	.normal_dom	= 0,
++	.iova_region    = mt6897_multi_dom_mm,
++	.iova_region_nr = ARRAY_SIZE(mt6897_multi_dom_mm),
++	.mau_count	= 4,
++};
++
++static const struct mtk_iommu_plat_data mt6897_data_mdp = {
++	.m4u_plat	= M4U_MT6895,
++	.flags          = HAS_SUB_COMM | OUT_ORDER_WR_EN | GET_DOM_ID_LEGACY |
++			  NOT_STD_AXI_MODE | TLB_SYNC_EN | IOMMU_SEC_BK_EN |
++			  IOVA_34_EN | IOMMU_MAU_EN |
++			  HAS_SMI_SUB_COMM | SAME_SUBSYS | HAS_BCLK,
++	.hw_list        = &mm_iommu_list,
++	.inv_sel_reg    = REG_MMU_INV_SEL_GEN2,
++	.iommu_id	= MDP_IOMMU,
++	.iommu_type     = MM_IOMMU,
++	.tab_id		= MM_TABLE,
++	.normal_dom	= 0,
++	.iova_region    = mt6897_multi_dom_mm,
++	.iova_region_nr = ARRAY_SIZE(mt6897_multi_dom_mm),
++	.mau_count	= 4,
++};
++
 +static const struct mtk_iommu_plat_data mt6895_data_apu0 = {
 +	.m4u_plat	= M4U_MT6895,
 +	.flags          = HAS_SUB_COMM | TLB_SYNC_EN | IOMMU_SEC_BK_EN |
@@ -4041,11 +4088,11 @@
 +static const struct of_device_id mtk_iommu_of_ids[] = {
 +{ .compatible = "mediatek,mt6895-disp-iommu", .data = &mt6895_data_disp},
 +{ .compatible = "mediatek,mt6895-mdp-iommu", .data = &mt6895_data_mdp},
-+{ .compatible = "mediatek,mt6897-disp-iommu", .data = &mt6895_data_disp},
-+{ .compatible = "mediatek,mt6897-mdp-iommu", .data = &mt6895_data_mdp},
++{ .compatible = "mediatek,mt6897-disp-iommu", .data = &mt6897_data_disp},
++{ .compatible = "mediatek,mt6897-mdp-iommu", .data = &mt6897_data_mdp},
 +/* OPD2407 test DT: mainline driver must not claim these */
-+{ .compatible = "opd,mt6897-disp-iommu", .data = &mt6895_data_disp},
-+{ .compatible = "opd,mt6897-mdp-iommu", .data = &mt6895_data_mdp},
++{ .compatible = "opd,mt6897-disp-iommu", .data = &mt6897_data_disp},
++{ .compatible = "opd,mt6897-mdp-iommu", .data = &mt6897_data_mdp},
 +{}
 +};
 +

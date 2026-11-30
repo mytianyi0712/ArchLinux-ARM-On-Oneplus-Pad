@@ -23,7 +23,7 @@
 | 电量计 | 可用 | 采用原厂 ZCV 查表、IR 内阻补偿与库仑计数，电量读数与电压匹配 |
 | 关机 | 可用 | 通过 PSCI 实现完整掉电；若关机时仍插着充电线，PMIC 会按充电逻辑重新拉起开机 |
 | 系统休眠（suspend） | 不可用 | `mtu3` 在休眠流程中返回 `-EBUSY` 并触发看门狗复位，当前系统已屏蔽相关 target |
-| 硬件视频解码 | 进行中 | VDEC 设备节点已注册；UEFI 已加入只读 `vcp_a/vcp_b` 校验驱动。VCP 启动失败仍需用探针区分“镜像缺失 / 指针映射错误 / release 未生效”，预载写入尚未启用，见 [`vcp-preload.md`](vcp-preload.md) |
+| 硬件视频解码 | 可用（H.264 ≤ 1080p） | VCP 冷启动、`/dev/video2` 注册；ffmpeg（`h264_v4l2m2m` / VA-API）、GStreamer（`v4l2h264dec`）与 Chromium（`V4L2VideoDecoder`）均能直接调用，1080p 450 帧稳定；HEVC/VP9、≥ 4K 与硬件编码仍是缺口，见 [`vcp-decode.md`](vcp-decode.md) |
 | 双摄同时开启 | 不支持 | 受限于 libcamera simple pipeline 的单实例限制 |
 
 ---
@@ -46,6 +46,9 @@
 | `output/modules/camera/mtk-seninf.ko` | `2688e04746faef9312ca4733ae2bb15041b4051454f470baac191d8023513b9f` |
 | `output/modules/camera/gt9779.ko` | `8ba1078622e42987e7a56f006bff0c73a92b4980c08e20016b9fefb52dc00ec9` |
 | `output/modules/camera/hi846.ko` | `a4324e2d7a543d04884572ef11e546dbceaaa66cb8a988eefba03a04f8abc942` |
+| `output/images/boot-r223-iommu.img`（刷 `boot_b`） | `1a6d8b838376b3613cb2a194b69e6413403b2ad7d90e4a1fe5caeb105407a271` |
+| `output/modules/vcp/mtk-vcp-vdec.ko` | `4733117efa4890525930e4be6532505737c4b431a2c5d5148cbbd4c8dd278c93` |
+| `output/modules/vaapi/v4l2_drv_video.so` | `701e108f8490a866ef4a32327e525d1b03e827299afb7918a49f135c58406e66` |
 | `rootfs/overlay/root/cam-app/cam-libcamera.sh` | `a55d4b95e9b8b70de03d193f2408a4a12206b76eddf8001b5b0d6f9152604947` |
 
 ---
@@ -92,11 +95,13 @@
 
 当前执行 `systemctl suspend` 会因 `mtu3` 返回 `-EBUSY` 导致流程中止并触发硬件看门狗复位，因此 `rootfs` 覆盖层已经 mask 了 `sleep` / `suspend` / `hibernate` 相关服务，同时将 `logind` 的 `IdleAction` 设为 `ignore`。
 
-功耗优化目前完成了 GPU DVFS 与 LVTS 热节流（75/85/95 °C 依次压低 CPU 三簇与 GPU 上限），后续拟按以下顺序推进：先验证纯息屏（DPMS off）与默认 60 Hz 模式的稳定性，再解决 `mtu3` 休眠阻塞打通 `s2idle`，之后跟进 GPU runtime 下电、VCP/VDEC 硬件解码以及更细粒度的调频调压。
+功耗优化目前完成了 GPU DVFS 与 LVTS 热节流（75/85/95 °C 依次压低 CPU 三簇与 GPU 上限），后续拟按以下顺序推进：先验证纯息屏（DPMS off）与默认 60 Hz 模式的稳定性，再解决 `mtu3` 休眠阻塞打通 `s2idle`，之后跟进 GPU runtime 下电以及更细粒度的调频调压。
 
 ### 硬件视频解码（VCP / VDEC）
 
-VDEC 设备节点已能注册，但 VCP 核在 Linux 触发 `RESET_SET/RELEASE` 后会在固件拷贝前进入异常循环。历史记录同时显示 LK 冷启动时已填好 `vcp_region_info` 并启动过 VCP，因此不能直接把原因归结为“UEFI 没有预载”。当前已在 UEFI 中加入只读的 `vcp_a/vcp_b` 分区校验驱动（默认不访问 `0xbe300000`），并保留 `DEGAS_VCP_PROBE=1` 探针用于区分三种可能：镜像缺失、region 指针/映射错误、release 未真正起核。完整地址布局、预载写入序列与回滚方式见 [`vcp-preload.md`](vcp-preload.md)。在探针结果出来前，不启用写入路径。
+H.264 硬件解码已可被常用软件直接调用：VCP 固件冷启动后发出 `READY_1`，`remoteproc0` 为 `running`，`mtk_vcp_vdec` 注册 `/dev/video2`（stateful M2M）。ffmpeg `-c:v h264_v4l2m2m` 与 `-hwaccel vaapi`（经 libva-v4l2 桥）、GStreamer `v4l2h264dec`、Chromium 158 的 V4L2 后端都能选中该单元；1080p H.264 实测 450 帧无解码错误，Chromium `chrome://media-internals` 显示 `kVideoDecoderName = V4L2VideoDecoder`。驱动侧的关键修复是三处 vendor ABI 对齐（消息 ID、VSI 布局、CAPTURE 尺寸判定）以及三处客户端契约（profile/level 控制、`ENUM_FRAMESIZES` 步长 2、首个 header 必发 `SOURCE_CHANGE`）。调用方式、部署文件与验证命令见 [`vcp-decode.md`](vcp-decode.md)，VCP 冷启动与 UEFI 侧结论见 [`vcp-preload.md`](vcp-preload.md)。
+
+当前缺口：H.265 头解析通过但首帧 5 s 超时（`-110`），VP9 只出 1 帧；单帧超过约 10.5 MiB（3840×1920 及以上）时固件不再发布 display 事件，因此 4K 不可用；VCP 编码后端（`mtk_vcp_venc`）没有 V4L2 前端，OBS 类硬编尚需新写 M2M 编码前端。HEVC/VP9 的 profile 控制默认不注册（`experimental_profiles=1` 才打开），避免浏览器把流交给会拖垮 VCP 会话的路径。
 
 ### 摄像头画质与驱动加固
 

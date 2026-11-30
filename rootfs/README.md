@@ -12,6 +12,9 @@ rootfs/overlay/
 ├── etc/modules-load.d/        开机按序加载的内核模块列表
 ├── etc/udev/rules.d/          seat、uinput 权限、UFS LUN 识别、DMA heap 规则
 ├── etc/sysctl.d/              Wi-Fi DMA 窗口及网络调优参数
+├── etc/environment            PAM 登录会话环境（含 LIBVA_DRIVER_NAME=v4l2）
+├── etc/environment.d/         systemd 用户单元的 VA-API 驱动选择
+├── etc/chromium-flags.conf    Chromium 的 Wayland/输入法/VCP 硬解 feature flags
 ├── usr/local/sbin/            硬件初始化、GPU/Wi-Fi/蓝牙守护与自检脚本
 └── root/                      启动整机自检（opd-boot-check.sh）与相机脚本
 ```
@@ -28,6 +31,8 @@ ssh root@<tablet-ip> 'systemctl daemon-reload && systemctl enable --now opd-wifi
 ```
 
 `opd-sched.service` 的可执行文件不在覆盖层里，需要先用 `userspace/opd-sched/install.sh` 安装 `/usr/local/sbin/opd-sched` 与 `/usr/local/lib/opd-sched/`；覆盖层只提供 `/etc/opd/sched.toml` 默认配置（全部规则 `enabled=false`）与 unit。`lvts_thermal.ko` 同样不属于覆盖层，需按 [`docs/build.md`](../docs/build.md) 2.1 节安装到 `/lib/modules/7.3.4/extra/thermal/` 后执行 `depmod`，`opd-thermal.service` 才会生效。
+
+VCP/VDEC 的二进制也不在覆盖层：`output/modules/vcp/*.ko` 装到 `/lib/modules/7.3.4/` 对应目录，`output/modules/vaapi/v4l2_drv_video.so` 装到 `/usr/lib/dri/`（必须世界可读）。覆盖层只提供 `etc/modprobe.d/90-opd-vcp.conf`、`etc/environment`、`etc/environment.d/90-opd-vaapi.conf` 与 `etc/chromium-flags.conf`（`/etc/environment` 会整文件覆盖，同步前先与设备比对）；调用方式见 [`docs/vcp-decode.md`](../docs/vcp-decode.md)。
 
 ---
 
