@@ -3020,7 +3020,12 @@ static int mtk_camsv_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	priv->debugfs = debugfs_create_dir("mtk-camsv", NULL);
+	/* Two CAMSV instances (1a101000 / 1a102000) share this driver.  A fixed
+	 * "mtk-camsv" directory makes the second probe's dir and every file in
+	 * it fail with -EEXIST ("debugfs 'mtk-camsv' already exists"), leaving
+	 * that instance invisible.  Name the directory after the device.
+	 */
+	priv->debugfs = debugfs_create_dir(dev_name(&pdev->dev), NULL);
 	debugfs_create_file("regs", 0444, priv->debugfs, priv,
 			    &mtk_camsv_regs_fops);
 	debugfs_create_file("state", 0444, priv->debugfs, priv,
