@@ -15,18 +15,21 @@
 # Applies after 05-net-wireless (05- sorts before 05b-).
 --- a/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
-@@ -145,6 +145,10 @@
+@@ -145,6 +145,13 @@
  /* Frames waiting and none back for this long, and how far apart to restart */
  #define MT_SOC_TX_STALL_TIME		(10 * HZ)
  #define MT_SOC_TX_STALL_GAP		(60 * HZ)
-+/* An idle but healthy link still hears its AP's beacons every 100 ms, so this
-+ * many seconds without a single frame is a firmware that stopped receiving.
++/* How long a link that is handing frames over may go without the firmware
++ * delivering one before its receiver is taken for dead. The airtime counters
++ * of this chip read 0 on this bus, so the frames the host itself received are
++ * what counts, and only while it is sending: a link that has been idle has
++ * nothing to receive and is not a stall.
 + */
 +#define MT_SOC_RX_STALL_TIME		(30 * HZ)
  
  /*
   * A scan of the whole band takes about two seconds here, and 13 while a
-@@ -169,11 +173,17 @@
+@@ -169,11 +176,17 @@
  
  /*
   * What the vendor puts in ucScnSourceMask: 1 ENUM_SCN_NORMAL, 2 ENUM_SCN_ROMAING.
@@ -47,7 +50,7 @@
  
  static bool scan_dbdc_off = true;
  module_param(scan_dbdc_off, bool, 0644);
-@@ -779,10 +789,9 @@
+@@ -779,10 +792,9 @@
   * descriptors from address zero as soon as it uses one. Give every ring the
   * firmware has sized real, empty descriptors.
   */
@@ -59,7 +62,7 @@
  	static const u32 rings[] = {
  		MT_SOC_TX_RING_BASE + 1 * MT_RING_SIZE,
  		MT_SOC_TX_RING_BASE + 2 * MT_RING_SIZE,
-@@ -805,7 +814,17 @@
+@@ -805,7 +817,17 @@
  			continue;
  
  		memset(mem, 0, size * MT_RING_SIZE);
@@ -78,7 +81,7 @@
  
  		mt76_wr(dev, reg + 0, (u32)addr);
  		mt76_wr(dev, reg + 4, size);
-@@ -815,6 +834,21 @@
+@@ -815,6 +837,21 @@
  	}
  }
  
@@ -100,7 +103,7 @@
  static int mt7921_soc_dma_init(struct mt792x_dev *dev)
  {
  	static const struct mt792x_dma_layout layout = {
-@@ -857,6 +891,8 @@
+@@ -857,6 +894,8 @@
  	netif_napi_add_tx(dev->mt76.tx_napi_dev, &dev->mt76.tx_napi,
  			  mt792x_poll_tx);
  	napi_enable(&dev->mt76.tx_napi);
@@ -109,7 +112,7 @@
  
  	ret = mt792x_dma_enable(dev);
  	if (ret)
-@@ -882,19 +918,35 @@
+@@ -882,19 +921,35 @@
   * the two fields the vendor's scnSendScanReqV2() sets and the common code does
   * not are these:
   *
@@ -149,7 +152,7 @@
  
  	BUILD_BUG_ON(sizeof(*req) > MT7921_SOC_SCAN_REQ_LEN);
  	BUILD_BUG_ON(offsetof(struct mt76_connac_hw_scan_req, bssid) + 2 != 1112);
-@@ -905,8 +957,13 @@
+@@ -905,8 +960,13 @@
  	memmove(req->bssid + 2, req->bssid, 2 * ETH_ALEN);
  	memset(req->bssid, 0, 2);
  
@@ -165,7 +168,7 @@
  
  	if (scan_dbdc_off)
  		req->scan_func |= BIT(1);		/* ENUM_SCN_DBDC_SCAN_DIS */
-@@ -949,7 +1006,11 @@
+@@ -949,7 +1009,11 @@
  	if (cmd == MCU_CE_CMD(START_HW_SCAN)) {
  		struct mt76_connac_hw_scan_req *req = (void *)skb->data;
  
@@ -178,7 +181,7 @@
  
  		/*
  		 * What was asked for, kept while it waits: a scan whose done
-@@ -976,19 +1037,28 @@
+@@ -976,19 +1040,28 @@
  
  	/* All callers are in the common code. See mt7921_soc_domain_msg() */
  	if (cmd == MCU_CE_CMD(SET_CHAN_DOMAIN)) {
@@ -215,7 +218,86 @@
  	}
  
  	return mt7921_soc_mcu_send_one(mdev, skb, cmd, seq);
-@@ -1364,7 +1434,7 @@
+@@ -1065,19 +1138,26 @@
+ 	if (time_after(jiffies, soc->last_restart + MT_SOC_RESTART_CALM))
+ 		soc->restarts = 0;
+ 
+-	if (soc->restarts < MT_SOC_RESTART_MAX) {
+-		soc->restarts++;
+-		soc->last_restart = jiffies;
++	if (soc->restarts < MT_SOC_RESTART_MAX)
+ 		return true;
+-	}
+ 
+ 	dev_err_ratelimited(dev->mt76.dev,
+-			    "no more WF restarts: %d, under 10 minutes apart\n",
+-			    MT_SOC_RESTART_MAX);
++			    "WF restarts: %d within %u s, waiting for the next chance\n",
++			    MT_SOC_RESTART_MAX,
++			    jiffies_to_msecs(MT_SOC_RESTART_CALM) / 1000);
+ 
+ 	return false;
+ }
+ 
++/* Only a start that got somewhere counts against the next burst */
++static void mt7921_soc_restart_used(struct mt792x_dev *dev)
++{
++	struct mt7921_soc *soc = mt7921_soc_of(dev);
++
++	soc->restarts++;
++	soc->last_restart = jiffies;
++}
++
+ /*
+  * The reset of the PCIe chip does not exist on this bus, the power cycle is
+  * what the vendor driver has. The firmware stays where the bootloader put it.
+@@ -1087,6 +1167,14 @@
+ {
+ 	int ret;
+ 
++	/*
++	 * Ask before touching the part: a refusal after the stop below leaves
++	 * it off, and nothing in a stop can bring it back. The caller keeps
++	 * what it had, and the next attempt is the one this waits for.
++	 */
++	if (!mt7921_soc_may_restart(dev))
++		return -ECANCELED;
++
+ 	if (owned) {
+ 		ret = mt792x_dma_disable(dev, false);
+ 		if (ret)
+@@ -1096,13 +1184,12 @@
+ 	if (powered)
+ 		mt7921_soc_wf_stop(dev);
+ 
+-	if (!mt7921_soc_may_restart(dev))
+-		return -ECANCELED;
+-
+ 	ret = mt7921_soc_wf_start(dev);
+ 	if (ret)
+ 		return ret;
+ 
++	mt7921_soc_restart_used(dev);
++
+ 	return mt792x_wpdma_reset(dev, false);
+ }
+ 
+@@ -1124,6 +1211,14 @@
+ 	bool owned = powered;
+ 	int i, err;
+ 
++	/*
++	 * Ask before the tear-down below: a refusal only leaves the chip
++	 * alone, while one after it has lost the tokens and masked the
++	 * interrupts, and the part would stay that way until a reboot.
++	 */
++	if (!mt7921_soc_may_restart(dev))
++		return -ECANCELED;
++
+ 	/* The power cycle below takes it from the firmware */
+ 	mt7921_soc_of(dev)->sta_rec = false;
+ 	mt7921_soc_of(dev)->ch_granted = false;
+@@ -1364,15 +1459,23 @@
  	mt7921_mcu_radio_led_ctrl(dev, EXT_CMD_RADIO_OFF_LED);
  	mt792x_mutex_release(dev);
  
@@ -224,7 +306,23 @@
  }
  
  static void mt7921_soc_queue_rx_skb(struct mt76_dev *mdev, enum mt76_rxq_id q,
-@@ -1587,12 +1657,102 @@
+ 				    struct sk_buff *skb, u32 *info)
+ {
+ 	struct mt792x_dev *dev = container_of(mdev, struct mt792x_dev, mt76);
++	struct mt7921_soc *soc = mt7921_soc_of(dev);
+ 	__le32 *rxd = (__le32 *)skb->data;
+ 
++	/*
++	 * Every descriptor the DMA fills is a sign that the receiver works.
++	 * The airtime counters this would otherwise be read from are 0 on
++	 * this bus, and two NAPI threads may be here at once.
++	 */
++	atomic64_inc(&soc->rx_seen);
++
+ 	if (le32_get_bits(rxd[0], MT_RXD0_PKT_TYPE) == PKT_TYPE_RX_EVENT &&
+ 	    le32_get_bits(rxd[0], MT_RXD0_PKT_FLAG) != 0x1) {
+ 		if (mt7921_soc_rx_event(dev, skb))
+@@ -1587,12 +1690,120 @@
  	}
  }
  
@@ -277,16 +375,29 @@
 +static void mt7921_soc_rx_watch(struct mt792x_dev *dev, unsigned long now)
 +{
 +	struct mt7921_soc *soc = mt7921_soc_of(dev);
-+	struct mt76_channel_state *state = dev->mphy.chan_state;
 +	unsigned long last = READ_ONCE(soc->last_event);
++	unsigned long tx = READ_ONCE(soc->tx_seen);
 +	u64 rx;
 +
-+	if (!state || !READ_ONCE(soc->scan_connected)) {
++	if (!READ_ONCE(soc->scan_connected)) {
 +		soc->rx_watch_armed = false;
 +		return;
 +	}
 +
-+	rx = READ_ONCE(state->cc_rx);
++	/*
++	 * Only a link that is handing frames over can be said to receive
++	 * nothing it should have. An idle link (and an upload whose only
++	 * answers are ACKs) delivers no frame of its own for as long as it
++	 * stays quiet, and the airtime counters read 0 on this chip, so
++	 * without this the watchdog restarts a healthy connection every
++	 * minute and, after enough of those, leaves the chip off for good.
++	 */
++	if (!tx || time_after(now, tx + MT_SOC_RX_STALL_TIME)) {
++		soc->rx_watch_armed = false;
++		return;
++	}
++
++	rx = atomic64_read(&soc->rx_seen);
 +	if (rx != soc->rx_watch_val) {
 +		soc->rx_watch_val = rx;
 +		soc->rx_watch_last = now;
@@ -294,13 +405,18 @@
 +		return;
 +	}
 +
-+	if (!soc->rx_watch_armed ||
-+	    !time_after(now, soc->rx_watch_last + MT_SOC_RX_STALL_TIME))
++	if (!soc->rx_watch_armed) {
++		/* Frames are being handed over again: the window starts here */
++		soc->rx_watch_armed = true;
++		soc->rx_watch_last = now;
++		return;
++	}
++
++	if (!time_after(now, soc->rx_watch_last + MT_SOC_RX_STALL_TIME))
 +		return;
 +
-+	/* An MCU that has not said anything either is the same dead end */
-+	if (last && time_after(last, soc->rx_watch_last +
-+				     MT_SOC_RX_STALL_TIME))
++	/* An MCU that has said something lately is alive, whatever RX does */
++	if (last && time_after(last, now - MT_SOC_RX_STALL_TIME))
 +		return;
 +
 +	if (soc->tx_stall_restart &&
@@ -309,7 +425,7 @@
 +	soc->tx_stall_restart = now;
 +
 +	dev_warn(dev->mt76.dev,
-+		 "RX stalled: no frame for %u ms while associated, last event %u ms ago\n",
++		 "RX stalled: nothing from the firmware for %u ms while frames were waiting, last event %u ms ago\n",
 +		 jiffies_to_msecs(now - soc->rx_watch_last),
 +		 last ? jiffies_to_msecs(now - last) : 0);
 +
@@ -328,28 +444,28 @@
  	unsigned int queued;
  	bool handed;
  
-@@ -1613,53 +1773,70 @@
+@@ -1613,6 +1824,12 @@
  	 * host ring, which have a token too. An idle boot therefore never
  	 * arms the watchdog, and the first frame that is taken arms it.
  	 *
 +	 * RX-only traffic has no token to watch: the firmware receives and
-+	 * answers, and only its own beacons go out. The counters of the PHY
-+	 * still move in that case, so a link that stops answering while the
-+	 * station receives is caught by them as well.
++	 * answers, and only its own beacons go out. There is no signal on this
++	 * chip that tells such a link from an idle one (the airtime counters
++	 * read 0 on this bus), so the RX check below only runs while frames
++	 * are being handed over and a missing answer is expected.
 +	 *
  	 * A scan is no reason to look away: this firmware has been seen to
  	 * take frames and free none while mac80211 rescans every few seconds,
  	 * and a scan of its own takes about 3.5 s, well short of the stall
- 	 * time.
- 	 */
+@@ -1621,45 +1838,63 @@
  	handed = tokens || queued;
--	if (!handed) {
-+	if (!handed)
+ 	if (!handed) {
  		soc->tx_watch_start = now;
 -		return;
--	}
-+	else
++	} else {
++		WRITE_ONCE(soc->tx_seen, now);
 +		mt7921_soc_tx_check(dev, now, tokens, queued);
+ 	}
  
 -	/*
 -	 * last_tx_free is 0 until the firmware first gives a frame back, so
@@ -360,13 +476,20 @@
 -		since = soc->tx_watch_start;
 -	if (!time_after(now, since + MT_SOC_TX_STALL_TIME))
 -		return;
-+	mt7921_soc_rx_watch(dev, now);
-+}
- 
+-
 -	if (soc->tx_stall_restart &&
 -	    time_before(now, soc->tx_stall_restart + MT_SOC_TX_STALL_GAP))
 -		return;
 -	soc->tx_stall_restart = now;
++	mt7921_soc_rx_watch(dev, now);
++}
+ 
+-	dev_warn(dev->mt76.dev,
+-		 "TX stalled: none back in %u ms, %u tokens, %u queued (vo %u be %u psd %u)\n",
+-		 jiffies_to_msecs(now - since), tokens, queued,
+-		 mt7921_soc_tx_pending(dev, MT_TXQ_VO),
+-		 mt7921_soc_tx_pending(dev, MT_TXQ_BE),
+-		 mt7921_soc_tx_pending(dev, MT_TXQ_PSD));
 +/*
 + * The retry between the attempts of the common init work. A failure there
 + * leaves the WF part in a state only a power cycle clears, which is what the
@@ -382,21 +505,24 @@
 +	bool owned = powered;
 +	int i, ret;
  
--	dev_warn(dev->mt76.dev,
--		 "TX stalled: none back in %u ms, %u tokens, %u queued (vo %u be %u psd %u)\n",
--		 jiffies_to_msecs(now - since), tokens, queued,
--		 mt7921_soc_tx_pending(dev, MT_TXQ_VO),
--		 mt7921_soc_tx_pending(dev, MT_TXQ_BE),
--		 mt7921_soc_tx_pending(dev, MT_TXQ_PSD));
+-	mt7921_soc_stall_dump(dev);
++	/* The same ask as the runtime path, before anything is taken down */
++	if (!mt7921_soc_may_restart(dev))
++		return -ECANCELED;
+ 
+-	if (!tx_stall_reset) {
+-		dev_warn(dev->mt76.dev,
+-			 "stall: not resetting, tx_stall_reset=0\n");
+-		return;
 +	/* The ownership may be gone with a hung MCU; the power cycle then
 +	 * takes the chip from it instead of waiting for a reply.
 +	 */
 +	if (powered) {
 +		mt7921_soc_force_host_csr_irq(dev);
 +		owned = !__mt792xe_mcu_drv_pmctrl(dev);
-+	}
+ 	}
  
--	mt7921_soc_stall_dump(dev);
+-	mt792x_reset(&dev->mt76);
 +	/* The rings and their interrupts run from the probe: they have to be
 +	 * quiet while the WFDMA is taken down and back up.
 +	 */
@@ -404,15 +530,9 @@
 +	mt76_for_each_q_rx(&dev->mt76, i)
 +		napi_disable(&dev->mt76.napi[i]);
 +	napi_disable(&dev->mt76.tx_napi);
- 
--	if (!tx_stall_reset) {
--		dev_warn(dev->mt76.dev,
--			 "stall: not resetting, tx_stall_reset=0\n");
--		return;
--	}
++
 +	ret = mt7921_soc_wf_restart(dev, powered, owned);
- 
--	mt792x_reset(&dev->mt76);
++
 +	mt76_for_each_q_rx(&dev->mt76, i)
 +		napi_enable(&dev->mt76.napi[i]);
 +	napi_enable(&dev->mt76.tx_napi);
@@ -428,7 +548,7 @@
  	.mcu_init = mt7921_soc_mcu_init,
  	.drv_own = mt7921_soc_drv_own,
  	.fw_own = mt7921_soc_fw_own,
-@@ -1765,6 +1942,7 @@
+@@ -1765,6 +2000,7 @@
  	timer_setup(&soc->rx_retry, mt7921_soc_rx_retry, 0);
  	skb_queue_head_init(&soc->ba_events);
  	INIT_WORK(&soc->ba_work, mt7921_soc_ba_work);
@@ -436,7 +556,7 @@
  
  	ret = mt7921_soc_parse_fem(soc, d);
  	if (ret)
-@@ -1777,6 +1955,10 @@
+@@ -1777,6 +2013,10 @@
  	/* Not write-combined: this has no business reading ahead in there */
  	mtk_connsys_get_emi(connsys, &emi_addr, &soc->emi_size);
  	soc->emi = devm_ioremap(d, emi_addr, soc->emi_size);
@@ -447,7 +567,7 @@
  
  	dev->fw_features = MT792x_FW_CAP_CNM;
  	dev->hif_ops = &mt7921_soc_hif_ops;
-@@ -1812,9 +1994,13 @@
+@@ -1812,9 +2052,13 @@
  	/*
  	 * The chip has this ID but no MT_HW_CHIPID to read it from on this bus.
  	 * The revision does not matter, there are no patches to choose from.
@@ -462,7 +582,7 @@
  
  	mt76_wr(dev, dev->irq_map->host_irq_enable, 0);
  
-@@ -1834,6 +2020,8 @@
+@@ -1834,6 +2078,8 @@
  	if (ret)
  		goto err_cleanup_dma;
  
@@ -471,7 +591,7 @@
  	return 0;
  
  err_cleanup_dma:
-@@ -1845,19 +2033,38 @@
+@@ -1845,19 +2091,38 @@
  		napi_disable(&mdev->napi[i]);
  	mt792x_dma_cleanup(dev);
  	tasklet_kill(&mdev->irq_tasklet);
@@ -511,7 +631,7 @@
  	mt76_free_device(&dev->mt76);
  
  	return ret;
-@@ -1927,6 +2134,8 @@
+@@ -1927,6 +2192,8 @@
  
  	skb_queue_purge(&dev->mt76.mcu.res_q);
  	mtk_connsys_power_off(soc->connsys, MTK_CONNSYS_RADIO_WIFI);
@@ -551,18 +671,24 @@
  	/* Rings short of window memory hear of nothing that would fill them */
  	struct timer_list rx_retry;
  	/* The firmware decides on block ack and these say what it decided */
-@@ -57,6 +70,10 @@
+@@ -57,6 +70,16 @@
  	/* When no frames were waiting, and the last restart for a stall */
  	unsigned long tx_watch_start;
  	unsigned long tx_stall_restart;
-+	/* The RX airtime last seen, when it last moved, and whether it counts */
++	/* What the host received (every RX descriptor) and when it last moved,
++	 * whether that check is armed, and when frames were last handed over.
++	 * The airtime counters read 0 on this bus, so the driver counts itself;
++	 * the RX check only runs while the link is sending.
++	 */
++	atomic64_t rx_seen;
 +	u64 rx_watch_val;
 +	unsigned long rx_watch_last;
 +	bool rx_watch_armed;
++	unsigned long tx_seen;
  	/* The scan that waits for a done event, and the last one given up on */
  	unsigned long scan_start;
  	unsigned long scan_give_up;
-@@ -79,6 +96,22 @@
+@@ -79,6 +102,22 @@
  	void __iomem *infra;
  	void __iomem *emi;
  	u32 emi_size;
@@ -585,7 +711,7 @@
  	u8 *nvram;
  	size_t nvram_size;
  	size_t nvram_total;
-@@ -100,6 +133,9 @@
+@@ -100,6 +139,9 @@
  int mt7921_soc_dma_window_init(struct platform_device *pdev);
  void mt7921_soc_dma_full(struct device *d);
  int mt7921_soc_nvram_load(struct mt792x_dev *dev);

@@ -59,7 +59,7 @@ tar -xf linux-7.3.4.tar.xz
 | `03-display.patch` | `mediatek-drm`、DSI、DSC、面板与背光相关改动（120 Hz） |
 | `04-media-camera.patch` | HI846 传感器、CAMSV、SENINF 及相机 IOMMU/SMI 适配 |
 | `05-net-wireless.patch` | `mt76` / `mt7921soc` legacy CE 命令层、扫描超时与吞吐修复 |
-| `05b-wifi-calibration-cache.patch` | Wi-Fi 校准缓存：保存并复用完整 176128 字节 EMI 校准负载（缓存文件魔数 `CAL1`，恢复用 `USE_BACKUP 0x02`，ROM `RECAL` 兜底），debugfs `mt7921soc/cal_cache`；操作记录见 [`wifi-calibration-cache.md`](wifi-calibration-cache.md) |
+| `05b-wifi-calibration-cache.patch` | Wi-Fi 校准缓存：保存并复用完整 176128 字节 EMI 校准负载（缓存文件魔数 `CAL1`，恢复用 `USE_BACKUP 0x02`，ROM `RECAL` 兜底），debugfs `mt7921soc/cal_cache`；同一补丁还带 `mt7921soc` 的 TX/RX 停顿看门狗与 WF 重启上限（R3 修正 RX 判据与“先断电再拒绝”）。操作记录见 [`wifi-calibration-cache.md`](wifi-calibration-cache.md) |
 | `06-bluetooth.patch` | `btmtkbeif` HCI、RFCOMM 与 HID 支持 |
 | `07-audio.patch` | MT6897 AFE、MT6368 编解码器、AW88261 功放及声卡 machine 驱动 |
 | `08-iommu-memory.patch` | `mtk-iommu`、`mtk-smi` 与 `reserved-memory` 适配 |
