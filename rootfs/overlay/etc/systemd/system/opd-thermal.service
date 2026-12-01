@@ -12,7 +12,9 @@ Type=oneshot
 RemainAfterExit=yes
 # udev may autoload lvts_thermal from the OF modalias as soon as the platform
 # devices are created, i.e. before opd-gpu.service has powered the MFG domain.
-# Reload here so the GPU window is probed again with the GPU powered.
+# /etc/modprobe.d/opd-thermal-blacklist.conf stops that autoload; this service
+# then loads the module once, after opd-gpu.service.  The remove is kept for
+# images that still autoloaded it before the blacklist was deployed.
 ExecStartPre=-/sbin/modprobe -r lvts_thermal
 ExecStart=/sbin/modprobe lvts_thermal
 ExecStop=/sbin/modprobe -r lvts_thermal
