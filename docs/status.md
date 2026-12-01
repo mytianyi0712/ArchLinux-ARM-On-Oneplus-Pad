@@ -21,6 +21,9 @@
 | CPU 调度与亲和性 | 可用（可选启用） | `opd-sched` 守护进程按 TOML 白名单接管进程；默认 `/etc/opd/sched.toml` 全部规则 `enabled=false`，不改变任何进程 |
 | 手写笔 | 可用 | OnePlus Pencil 支持 BLE 配对、电量上报及侧键通过 `uinput` 映射 |
 | 摄像头 | 部分可用 | 前后摄均可输出 3264×2448 @ 30 fps 画面并完成自动对焦，适配 libcamera / PipeWire / `plasma-camera`；暂不支持双摄并发 |
+| 传感器（IMU/ALS） | 不支持 | 硬件存在：BMI3xy（加速度/陀螺）、TCS3408（色温/ALS）、STK37600（ALS/接近）、磁力计、MHA100KN 霍尔；Linux 驱动与 DT 未接入，屏幕旋转/自动亮度不可用 |
+| 闪光灯 | 不支持 | vendor overlay 有 `flashlights_dunhuang` + `flash@0`，mainline 无该驱动、主 DTS 未移植 |
+| 振动 / NFC | 无硬件 | 本机生效 overlay（e01-id1）无 haptic/NFC 节点；`mt6368_vibr` 用作后摄 AF 电源，手机变体的 AW86927/SN220T 不适用 |
 | USB-C 扩展坞 | 部分可用 | 平板供电模式（source + host）下键鼠与 NVMe 硬盘正常；接入 PD 电源后 USB 2.0 端口会失效 |
 | 充电 | 部分可用 | 支持原厂 5 V 充电；9 V PD 与 SuperVOOC 暂不可用 |
 | 电量计 | 可用 | 采用原厂 ZCV 查表、IR 内阻补偿与库仑计数，电量读数与电压匹配 |

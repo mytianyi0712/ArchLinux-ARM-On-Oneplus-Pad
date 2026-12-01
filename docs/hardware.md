@@ -21,6 +21,9 @@
 | 电源管理与充电 | MT6375（TCPC / 充电）、MT6363、原厂电量计 |
 | 温度传感器 | MT6897 LVTS 三域（MCU / AP / GPU，共 30 路）+ MT6375 电池温区；r221 起由 `lvts_thermal` 接入 thermal 框架 |
 | 摄像头 | 后置 HI846 + GT9779 对焦马达；前置 HI846 |
+| 闪光灯 | `flashlights_dunhuang` + `flash@0`（vendor overlay `fragment@70`，含 enable/flash/PWM 引脚）；Linux 驱动与主 DTS 尚未移植 |
+| 传感器 | 加速度计/陀螺仪 BMI3xy（i2c1）、色温/ALS TCS3408（i2c3 `0x39`）、ALS/接近 STK37600（i2c3 `0x48`）、磁力计（i2c0 `0x0c`，型号待读 ID）、霍尔 MHA100KN；Linux 侧驱动/DT 尚未接入 |
+| 触觉 / NFC | **本机无振动马达、无 NFC**：生效 overlay（`dtbo_idx=1`，e01-id1）无 haptic/NFC 节点，`mt6368_vibr` 被用作后摄 AF 电源；手机变体 overlay 里的 AW86927/SN220T 不适用于本机 |
 | 手写笔 | OnePlus Pencil（BLE HID） |
 
 ### 为什么 Linux 只显示约 6.22 GiB 内存？
