@@ -12,7 +12,7 @@ output/
 │   ├── boot-r220-larb29.img              r220 回滚 boot 镜像（A/B 通用，64 MiB）
 │   ├── SILICIUM_UEFI-opd2407-r214.fd     UEFI FD 固件（2 MiB，调试参考）
 │   └── Image-r206                        基线内核 Image（两槽相同）
-├── arch-initramfs.cpio                   内嵌到内核的 initramfs 归档
+├── arch-initramfs.cpio                   已发布基线的 initramfs 归档（构建时嵌入的是 build/ 下的重建版）
 ├── dtb/
 │   ├── opd2407-r221.dtb                  r221 设备树（含 30 个 LVTS 温区）
 │   └── opd2407-r220.dtb                  r220 回滚设备树
@@ -59,8 +59,11 @@ output/
 
 ## 重新生成产物
 
-- `./scripts/build-kernel.sh`：编译内核与内树模块，`Image` 输出到 `output/kernel/`，DTB 输出到 `output/dtb/opd2407-r221.dtb`。
-- `./scripts/build-modules.sh`：编译树外驱动模块与内树 LVTS 模块，更新 `output/modules/` 下的对应 `.ko` 文件（含 `thermal/lvts_thermal.ko`）。
+- `./scripts/build-initramfs.sh`（或 `make initramfs`）：从 `initramfs/` 重建 `build/arch-initramfs.cpio`，并校验归档内 `init` 与源码 sha256 一致；已发布的 `output/arch-initramfs.cpio` 默认不被覆盖。
+- `./scripts/build-kernel.sh /path/to/linux-7.3.4 [release]`：先重建 initramfs，再编译内核与内树模块，`Image` 输出到 `output/kernel/Image`，DTB 输出到 `output/dtb/opd2407-<release>.dtb`（`release` 默认取 `scripts/release.txt`，当前 `r221`）。
+- `./scripts/build-modules.sh /path/to/linux-7.3.4`：编译树外驱动模块与内树 LVTS 模块，更新 `output/modules/` 下的对应 `.ko` 文件（含 `thermal/lvts_thermal.ko`）。
 - `./scripts/pack-boot.sh`：基于现有 `boot` 底包重新打包 `Image` 与 `DTB`，生成新的 64 MiB 启动镜像；底包决定保留哪一份 UEFI FD。
+
+上述脚本在生成产物后都会调用 `scripts/update-sums.sh` 把结果写回本目录的 `SHA256SUMS`，因此 **`SHA256SUMS` 不再需要手工维护**；需要单独补记时用 `make sums`。`make check` 本身**只校验、不改写**：先 `sha256sum -c` 逐条比对，再断言 `kernel/Image`、当次 `RELEASE` 的 DTB 与 `modules/thermal/lvts_thermal.ko` 都已入清单且哈希匹配——被篡改或过期的产物会直接报错，而不是被“自动批准”。
 
 历史版本的构建镜像请留存在仓库外或通过 GitHub Releases 分发，不要直接提交到 Git 历史中。

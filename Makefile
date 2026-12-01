@@ -3,30 +3,62 @@
 # KDIR points at a Linux 7.3.4 source tree.
 KDIR ?= ../linux-7.3.4
 JOBS ?= 12
+# Release tag used to name output/dtb/opd2407-<RELEASE>.dtb (default r221).
+RELEASE ?= $(shell cat scripts/release.txt 2>/dev/null || echo r221)
+# A pristine 7.3.4 tree for `make check-patches TREE=...` (clean-tree replay).
+TREE ?=
 
-.PHONY: help kernel modules dtb boot check clean-output
+.PHONY: help kernel modules initramfs dtb boot sums check check-patches clean-output
 
 help:
-	@echo "make kernel   KDIR=/path/to/linux-7.3.4   build Image + DTB"
-	@echo "make modules  KDIR=/path/to/linux-7.3.4   build out-of-tree drivers"
-	@echo "make dtb                                   regenerate DTB only"
-	@echo "make boot     BASE=... IMAGE=... DTB=...   pack OPDL boot image"
-	@echo "make check                                 verify output checksums"
+	@echo "make kernel   KDIR=/path/to/linux-7.3.4 [RELEASE=r221]   build Image + DTB + initramfs"
+	@echo "make modules  KDIR=/path/to/linux-7.3.4                 build out-of-tree drivers"
+	@echo "make initramfs                                          rebuild build/arch-initramfs.cpio"
+	@echo "make dtb                                                regenerate DTB only"
+	@echo "make boot     BASE=... IMAGE=... DTB=... OUT=...        pack OPDL boot image"
+	@echo "make sums                                               refresh SHA256SUMS for built artifacts"
+	@echo "make check                                              verify output checksums"
+	@echo "make check-patches [TREE=/path/to/clean-7.3.4]          validate patch series"
+	@echo "make clean-output                                       remove built kernel/modules"
 
 kernel:
-	JOBS=$(JOBS) ./scripts/build-kernel.sh "$(KDIR)"
+	JOBS=$(JOBS) OPD_RELEASE=$(RELEASE) ./scripts/build-kernel.sh "$(KDIR)"
 
 modules:
 	JOBS=$(JOBS) ./scripts/build-modules.sh "$(KDIR)"
 
+initramfs:
+	@mkdir -p build
+	./scripts/build-initramfs.sh --out build/arch-initramfs.cpio
+	@echo "initramfs -> build/arch-initramfs.cpio (embedded by make kernel)"
+
 dtb:
 	cd kernel/dts && python3 patch-dts.py
+	@test -d output/dtb || mkdir -p output/dtb
+	@cp kernel/dts/opd2407-frontrear.dtb output/dtb/opd2407-$(RELEASE).dtb
+	@echo "DTB -> output/dtb/opd2407-$(RELEASE).dtb"
 
 boot:
 	./scripts/pack-boot.sh --base "$(BASE)" --image "$(IMAGE)" --dtb "$(DTB)" --out "$(OUT)"
 
-check:
+# Recompute manifest entries for this build's published artifacts.
+sums:
+	./scripts/update-sums.sh "dtb/opd2407-$(RELEASE).dtb" modules/thermal/lvts_thermal.ko
+
+# Strict verification: every entry in SHA256SUMS must match its file, and the
+# published artifacts the build scripts generate (the release DTB and the LVTS
+# module) must be listed.  It never rewrites the manifest, so a tampered or
+# stale artifact fails instead of being blessed.  build-kernel.sh and
+# pack-boot.sh already call update-sums.sh on success.
+# check-patches runs first: a broken series means the shipped sources cannot
+# reproduce these binaries.
+check: check-patches
 	cd output && sha256sum -c SHA256SUMS
+	./scripts/update-sums.sh --verify \
+	    "dtb/opd2407-$(RELEASE).dtb" modules/thermal/lvts_thermal.ko
+
+check-patches:
+	./scripts/check-patches.sh $(if $(TREE),--tree "$(TREE)")
 
 clean-output:
-	rm -rf output/kernel output/modules/*/*.ko
+	rm -rf output/kernel output/modules/*/*.ko build

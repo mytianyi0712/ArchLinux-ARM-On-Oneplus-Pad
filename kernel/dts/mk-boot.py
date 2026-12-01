@@ -16,6 +16,9 @@ OPDL = 0x700000
 IMG = 0x800000
 DTB = 0x3400000
 TAIL_END = 0x4000000
+# The OPDL/UEFI side refuses a DTB above 64 KiB even though the layout has
+# room for more (audit §15.1: the shipped DTB is already 63,395 bytes).
+DTB_MAX = 0x10000
 
 
 def main(base_path, image_path, dtb_path, out_path):
@@ -23,11 +26,18 @@ def main(base_path, image_path, dtb_path, out_path):
     image = open(image_path, "rb").read()
     dtb = open(dtb_path, "rb").read()
 
-    assert len(base) == 0x4000000, "unexpected boot image size"
-    assert base[OPDL:OPDL + 4] == b"OPDL", "no OPDL tail"
-    assert IMG + len(image) <= DTB, (
-        "Image too big: %#x bytes, max %#x" % (len(image), DTB - IMG))
-    assert DTB + len(dtb) <= TAIL_END
+    if len(base) != 0x4000000:
+        raise SystemExit("unexpected boot image size: %#x" % len(base))
+    if base[OPDL:OPDL + 4] != b"OPDL":
+        raise SystemExit("no OPDL tail in %s" % base_path)
+    if IMG + len(image) > DTB:
+        raise SystemExit("Image too big: %#x bytes, max %#x"
+                         % (len(image), DTB - IMG))
+    if len(dtb) > DTB_MAX:
+        raise SystemExit("DTB too big: %d bytes, max %d (64 KiB)"
+                         % (len(dtb), DTB_MAX))
+    if DTB + len(dtb) > TAIL_END:
+        raise SystemExit("DTB does not fit before the OPDL tail")
 
     base[IMG:IMG + len(image)] = image
     base[DTB:DTB + len(dtb)] = dtb

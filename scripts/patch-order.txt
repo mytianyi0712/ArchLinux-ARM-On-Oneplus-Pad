@@ -1,0 +1,23 @@
+# OPD2407 Linux 7.3.4 补丁应用顺序（唯一事实来源）。
+#
+# build-kernel.sh 与 check-patches.sh 都读这个文件，不要再依赖
+# `kernel/patches/*.patch` 的 glob 顺序：在 zh_CN.UTF-8 等 locale 下
+# `05b-...` 会排在 `05-net-...` 前面，而 05b 依赖 05 新建的 soc.c/soc.h
+# （05 以 /dev/null -> 新文件的形式创建它们），干净树必然失败。
+#
+# 规则：一行一个补丁文件名，顺序即应用顺序；05-net-wireless 必须在
+# 05b-wifi-calibration-cache 之前。新增补丁请同时更新本文件，
+# check-patches.sh 会检查“目录里有、清单里没有”的补丁。
+01-arch-arm64.patch
+02-clk.patch
+03-display.patch
+04-media-camera.patch
+05-net-wireless.patch
+05b-wifi-calibration-cache.patch
+06-bluetooth.patch
+07-audio.patch
+08-iommu-memory.patch
+09-include.patch
+10-docs.patch
+11-drivers-other.patch
+12-thermal-dvfs.patch

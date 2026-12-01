@@ -73,7 +73,7 @@
 ├── kernel/
 │   ├── config/         Linux 7.3.4 配置文件
 │   ├── patches/        按子系统拆分的内核补丁系列（01–12）
-│   ├── drivers/        树外内核模块（相机、GPU、背光、充电、旧版触摸）
+│   ├── drivers/        树外内核模块（相机、GPU、背光、充电、LVTS 探针；touch/ 为停用留档）
 │   └── dts/            OPD2407 设备树、DTB 生成脚本与 OPDL 打包工具
 ├── initramfs/          基于静态 busybox 的内嵌 init 脚本
 ├── rootfs/             Arch Linux ARM 系统配置覆盖层（systemd、udev、modprobe 等）
@@ -106,7 +106,14 @@
 make kernel KDIR=/path/to/linux-7.3.4
 ```
 
-脚本会自动复制配置文件、按顺序打入 `kernel/patches/01..12` 补丁（Wi-Fi 校准缓存为 `05b`）、编译 `Image` 与内树模块，并重新生成 DTB：`Image` 输出到 `output/kernel/`，DTB 输出到 `output/dtb/opd2407-r221.dtb`。
+脚本会先由 `initramfs/` 重建 `build/arch-initramfs.cpio`（并校验归档内 `init` 与源码一致，不改写已发布的 `output/arch-initramfs.cpio`），再复制配置文件、按 `scripts/patch-order.txt` 的显式顺序打入 `kernel/patches/01..12` 补丁（Wi-Fi 校准缓存 `05b` 必须在 `05-net-wireless` 之后，不能用 glob 排序）、编译 `Image` 与内树模块，并重新生成 DTB：`Image` 输出到 `output/kernel/`，DTB 输出到 `output/dtb/opd2407-<RELEASE>.dtb`（`RELEASE` 默认 `r221`，可用第二个参数或 `RELEASE=` 指定）。产物会自动写回 `output/SHA256SUMS`。
+
+发布前建议跑一次干净树验证：
+
+```bash
+make check-patches TREE=/path/to/clean-7.3.4   # 按 patch-order.txt 回放全部补丁
+make check                                     # 校验 SHA256SUMS 与补丁序列
+```
 
 ### 2. 构建树外驱动模块
 
@@ -116,7 +123,7 @@ make kernel KDIR=/path/to/linux-7.3.4
 make modules KDIR=/path/to/linux-7.3.4
 ```
 
-这会编译相机链路（`mtk-camsv`、`mtk-seninf`、`gt9779`）、GPU 上电（`opd_gpu_pwr`）、背光（`opd_ktz8866_bl`）和充电管理（`opd_mt6375`）等树外模块。
+这会编译相机链路（`mtk-camsv`、`mtk-seninf`、`gt9779`）、GPU 上电（`opd_gpu_pwr`）、背光（`opd_ktz8866_bl`）、充电管理（`opd_mt6375`）与 LVTS 探针（`opd_lvts_probe`）等树外模块。目录缺失会直接报错（临时跳过用 `--lenient`），构建前会清掉旧 `.ko`，构建后逐个校验存在性与 `vermagic`。旧的 `kernel/drivers/touch/` 已停建，触摸驱动随 `03-display.patch` 走面板驱动。
 
 脚本还会单独编译内树的 LVTS 热传感器模块：`make M=drivers/thermal/mediatek` 生成 `lvts_thermal.ko`，并复制到 `output/modules/thermal/`。该模块基于补丁 `12-thermal-dvfs.patch`，必须用与目标内核同源的源码树编译（当前 `vermagic` 为 `7.3.4`）。
 
@@ -197,7 +204,14 @@ systemctl enable --now opd-thermal.service
 - **LVTS 模块**：`output/modules/thermal/lvts_thermal.ko` (`a6154318…`)
 - **回滚基线**：`r220`，`output/images/boot-r220-larb29.img` (`7c030d2e…`)，两槽可刷同一文件
 
-`output/SHA256SUMS` 已包含 r220 回滚基线与 r221 新增产物（两个 boot 变体、r221 DTB、thermal 模块），`make check` 会一并校验。
+`output/SHA256SUMS` 已包含 r220 回滚基线与 r221 新增产物（两个 boot 变体、r221 DTB、thermal 模块）；`make check` 会校验整份清单、断言 `kernel/Image`/当次 DTB/`lvts_thermal.ko` 都已入清单，并先跑一遍 `check-patches`。
+
+发布前还需要一次干净树验证（详见 [`docs/build.md`](docs/build.md) §7）：
+
+```bash
+make check-patches TREE=/path/to/clean-7.3.4
+make kernel KDIR=/path/to/clean-7.3.4 && make modules KDIR=/path/to/clean-7.3.4 && make check
+```
 
 ---
 

@@ -6,8 +6,22 @@ output/**
 # kernel / firmware build trees
 firmware/mu/
 firmware/degasPkg/Drivers/DegasVcpDxe/test/test_vcp_image
+firmware/degasPkg/**/*.log
+
+# kernel patch check artifacts (check-patches.sh replays on a throwaway copy,
+# but a rejected hunk in a kernel tree would leave these behind)
+kernel/patches/*.rej
+kernel/patches/*.orig
+
+# build/ holds the generated initramfs archive embedded by `make kernel`
+build/
+
+# Kernel module build products.  Note: userspace/ must never ship a .ko
+# (stylus loads uinput with modprobe); only output/ (git-ignored) holds the
+# built modules for a release.
 *.o
 *.ko
+*.ko.zst
 *.mod
 *.mod.c
 *.cmd

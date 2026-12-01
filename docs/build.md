@@ -38,11 +38,15 @@ tar -xf linux-7.3.4.tar.xz
 
 `build-kernel.sh` 会自动完成以下工作：
 
-1. 将 `kernel/config/opd2407-7.3.4.config` 复制为内核目录的 `.config`；
-2. 将 `CONFIG_INITRAMFS_SOURCE` 指向仓库中的 `output/arch-initramfs.cpio`；
-3. 按编号顺序打入 `kernel/patches/01..12` 及 Wi-Fi 校准缓存补丁 `05b`（检测到已应用的补丁会自动跳过）；
-4. 执行 `make ARCH=arm64 LLVM=1 olddefconfig` 并编译 `Image` 与内树模块；
-5. 重新生成设备树：`Image` 复制到 `output/kernel/Image`，DTB 复制到 `output/dtb/opd2407-r221.dtb`。
+1. 先把 `initramfs/init` 重新打包成 `build/arch-initramfs.cpio`（见 4. 节），并校验归档里的 `init` 与源码 sha256 一致；`build/` 是构建产物目录，已发布基线里的 `output/arch-initramfs.cpio` 不会被改写；
+2. 将 `kernel/config/opd2407-7.3.4.config` 复制为内核目录的 `.config`；
+3. 将 `CONFIG_INITRAMFS_SOURCE` 指向刚重建的 `build/arch-initramfs.cpio`；
+4. 按 `scripts/patch-order.txt` 的显式顺序打入 `kernel/patches/01..12` 及 `05-net-wireless` 之后的 Wi-Fi 校准缓存补丁 `05b`（检测到已应用的补丁会自动跳过，并在内核树写入 `.opd-applied-patches` 戳记，避免二次运行时被后续本地修改干扰）；
+5. 执行 `make ARCH=arm64 LLVM=1 olddefconfig` 并编译 `Image` 与内树模块；
+6. 重新生成设备树：`Image` 复制到 `output/kernel/Image`，DTB 复制到 `output/dtb/opd2407-<RELEASE>.dtb`（`RELEASE` 来自 `scripts/release.txt`，可用第二个参数或 `RELEASE=` 覆盖，默认 `r221`）；
+7. 用 `scripts/update-sums.sh`（或 `make sums`）把本次重建的 DTB 写回 `output/SHA256SUMS`（`kernel/Image` 属临时构建产物，与内树 `.ko` 一样不入清单）。`make check` 只校验不改写，所以过期/被改的产物会直接失败。
+
+> **补丁顺序**：不要再用 `for p in kernel/patches/*.patch`。glob 的排序受 locale 影响，在 `zh_CN.UTF-8` 下 `05b-...` 会排在 `05-net-wireless.patch` 之前，而 `05b` 依赖 `05` 用 `/dev/null ->` 新建的 `soc.c/soc.h`，干净树必然失败。唯一事实来源是 `scripts/patch-order.txt`；`make check-patches` 会检查清单与目录一致。`make check-patches TREE=/path/to/clean-7.3.4` 还会在临时 overlay 上按顺序真实回放全部补丁。
 
 ### 内核补丁系列概览
 
@@ -70,12 +74,14 @@ tar -xf linux-7.3.4.tar.xz
 
 ```bash
 cp kernel/config/opd2407-7.3.4.config linux-7.3.4/.config
-for p in kernel/patches/*.patch; do patch -p1 -d linux-7.3.4 < "$p"; done
+# 顺序必须读 scripts/patch-order.txt，不要用 glob（见上文“补丁顺序”）
+sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' scripts/patch-order.txt \
+  | while read -r p; do patch -p1 -d linux-7.3.4 < "kernel/patches/$p"; done
 make -C linux-7.3.4 ARCH=arm64 LLVM=1 olddefconfig
 make -C linux-7.3.4 ARCH=arm64 LLVM=1 -j12 Image modules
 ```
 
-生成的 `Image` 体积约为 45 MB（已包含内建驱动与压缩后的 initramfs）。
+生成的 `Image` 体积约为 45 MB（已包含内建驱动与压缩后的 initramfs）。手工流程同样要先按 4. 节重建 `build/arch-initramfs.cpio` 并把 `CONFIG_INITRAMFS_SOURCE` 指过去，否则 `Image` 里嵌的是旧 init。
 
 ---
 
@@ -90,11 +96,18 @@ make -C linux-7.3.4 ARCH=arm64 LLVM=1 -j12 Image modules
 
 | 源码目录 | 编译产物 | 说明 |
 |---|---|---|
-| `kernel/drivers/camera` | `mtk-seninf.ko`、`mtk-camsv.ko`、`gt9779.ko` | 相机链路模块（`hi846.ko` 在内核树内编译） |
+| `kernel/drivers/camera` | `mtk-seninf.ko`、`mtk-camsv.ko`、`gt9779.ko` | 相机链路模块（`hi846.ko` 在内核树内编译，需在设备端由模块加载流程提供） |
 | `kernel/drivers/gpu` | `opd_gpu_pwr.ko` | MFG 时钟控制与 GPUEB 上电管理 |
-| `kernel/drivers/backlight` | `opd-ktz8866-bl.ko` | 双 KTZ8866 硬件 I2C 背光驱动 |
-| `kernel/drivers/charger` | `opd-mt6375.ko` | MT6375 充电与电量计驱动 |
-| `kernel/drivers/touch` | `opd-touch-p1.ko` | 早期独立的 NT36532 触摸驱动（现已由面板驱动接管，仅留档） |
+| `kernel/drivers/backlight` | `opd-ktz8866-bl.ko` | 双 KTZ8866 硬件 I2C 背光驱动（产物收到 `output/modules/core/`） |
+| `kernel/drivers/charger` | `opd-mt6375.ko` | MT6375 充电与电量计驱动（产物收到 `output/modules/core/`） |
+| `kernel/drivers/thermal-probe` | `opd_lvts_probe.ko` | LVTS 只读寄存器探针（调试用，产物收到 `output/modules/thermal/`） |
+
+脚本对模块目录的处理（审计 §2.9）：
+
+- **目录缺失不再静默跳过**：任一 `kernel/drivers/<d>/Makefile` 不存在就报错退出；确实要跳过的临时场景可加 `--lenient`（或 `MODULES_LENIENT=1`）。
+- **构建前清理旧 `.ko`**：源码目录与 `output/modules/<sub>/` 里该目录声明过的 `.ko` 先删除，重命名/删除的模块不会残留下来被误装。
+- **构建后逐个校验**：每个 `obj-m` 声明的 `.ko` 都必须存在，若有 `modinfo` 还会核对 `vermagic` 与内核树 `kernelrelease` 一致。
+- `touch` **不在此列表**：`kernel/drivers/touch/` 是 r215 旧副本，现役触摸驱动随 `03-display.patch` 走面板驱动；该目录的 `Makefile` 只有一句 `$(error ...)`，防止 `make M=... modules` 重新产出可被误装的旧 `.ko`（审计 §2.4）。
 
 ### 2.1 LVTS 热传感器模块（内树，单独编译）
 
@@ -146,22 +159,30 @@ python3 patch-dts.py        # 生成 opd2407-frontrear.dts 与 opd2407-frontrear
 # 或在根目录直接执行：make dtb
 ```
 
-`kernel/dts/base/opd2407-r215.dts` 是冻结的基线源文件，`patch-dts.py` 在此基础上以脚本化方式完成前后摄端点配置、CAMSV C（`camsv@1a102000` / larb29）接入、`mdp` IOMMU larb 列表修正（改为 `<0x54 0x55 0x77>`，避免与显示 IOMMU 争抢 larb13/14）、288 MHz 链路频率，以及 3 个 `lvts` 节点、30 个温区与 42 条 cooling-map 的生成。`build-kernel.sh` 会把结果复制为 `output/dtb/opd2407-r221.dtb`。
+`kernel/dts/base/opd2407-r215.dts` 是冻结的基线源文件，`patch-dts.py` 在此基础上以脚本化方式完成前后摄端点配置、CAMSV C（`camsv@1a102000` / larb29）接入、`mdp` IOMMU larb 列表修正（改为 `<0x54 0x55 0x77>`，避免与显示 IOMMU 争抢 larb13/14）、288 MHz 链路频率，以及 3 个 `lvts` 节点、30 个温区与 42 条 cooling-map 的生成。`build-kernel.sh` 会把结果复制为 `output/dtb/opd2407-<RELEASE>.dtb`（`RELEASE` 默认 `r221`，取 `scripts/release.txt` 或用第二个参数 / `RELEASE=` 指定；`make dtb` 同样使用该变量）。
 
 只调整设备树时无需重编整个内核，重新生成 DTB 后直接以现有 `boot` 镜像为底包重新打包即可。
 
 ---
 
-## 4. 重新打包 initramfs（可选）
+## 4. 重新打包 initramfs
 
-`output/arch-initramfs.cpio` 是当前随内核嵌入的 initramfs 归档。如果你修改了 `initramfs/init`，需要先重新打包 `.cpio`，再重新编译内核 `Image` 使其生效：
+initramfs 归档**只能由脚本从 `initramfs/` 生成**，不允许手工改归档 —— 否则源码与编进 `Image` 的 init 会悄悄分叉（审计 §2.9 的 r34 旧 init 事故）：
 
 ```bash
-mkdir -p /tmp/opd-initramfs/{bin,dev,proc,sys,tmp}
-cp initramfs/init /tmp/opd-initramfs/init
-cp /path/to/aarch64-static-busybox /tmp/opd-initramfs/bin/busybox
-( cd /tmp/opd-initramfs && find . -print0 | cpio --null -o -H newc ) > output/arch-initramfs.cpio
+./scripts/build-initramfs.sh            # 默认写 build/arch-initramfs.cpio；或 make initramfs
 ```
+
+脚本会：
+
+1. 从 `initramfs/` 准备 `{bin,dev,proc,sys,tmp}` 与 `init`；
+2. 找到静态 aarch64 `busybox`：依次用 `--busybox PATH`、`$OPD_BUSYBOX`、以及已发布 `output/arch-initramfs.cpio` 里的 `bin/busybox`（仓库从不跟踪 bin/busybox），都找不到时报错并给出获取方式；
+3. 用 `cpio -H newc` 打包到 `build/arch-initramfs.cpio`（`build/` 是构建产物，已 gitignore），并**校验归档内 `./init` 的 sha256 与 `initramfs/init` 相同**，不一致直接失败；
+4. `SOURCE_DATE_EPOCH=...` 时产出逐字节可复现的归档。
+
+已发布的 `output/arch-initramfs.cpio` 默认**不被覆盖**（覆盖会改动已发布哈希）；确需更新发布归档时显式写：`./scripts/build-initramfs.sh --out output/arch-initramfs.cpio` 并随后重编内核、更新清单。
+
+`build-kernel.sh` 每次都会先重新生成 `build/arch-initramfs.cpio` 并把它设为 `CONFIG_INITRAMFS_SOURCE`，所以“改了 init 再编内核，编进去的还是旧 init”不再可能。只重打 `boot` 镜像不会更新 `Image` 里已内嵌的 initramfs，仍需重编内核。
 
 ---
 
@@ -184,6 +205,8 @@ cp /path/to/aarch64-static-busybox /tmp/opd-initramfs/bin/busybox
 0x3400000  DTB
 0x4000000  镜像结束（总计 64 MiB）
 ```
+
+输出位于 `output/` 下时，`pack-boot.sh` 会把新镜像自动写进 `output/SHA256SUMS`（`make check` 随即覆盖它）；输出在 `output/` 之外时只打印哈希，不写清单。
 
 ---
 
@@ -218,7 +241,7 @@ python3 -m venv /tmp/venv-mu
 
 ```bash
 # 主机侧核对 output/SHA256SUMS（含 r220 回滚基线与 r221 新增产物）
-make check
+make check                 # sha256sum -c + “重建产物必须已入清单”校验 + check-patches
 
 # 主机侧确认自建镜像哈希
 sha256sum output/images/boot-custom.img
@@ -242,3 +265,21 @@ opd2407-r220.dtb (回滚)           efec29b26694b9548d7bc268342be63fea6f35da1901
 ```
 
 `output/SHA256SUMS` 已包含 r220 回滚基线与 r221 新增产物（两个 boot 变体、r221 DTB、`lvts_thermal.ko`），`make check` 会一起校验。
+
+> 清单里没有 `images/boot-r222-vcp*.img`、`test/**` 等调试产物，`kernel/Image` 之前也从未入清单；现在 `build-kernel.sh` 会把 `kernel/Image` 与当次 `RELEASE` 的 DTB 写回清单，`make check` 额外断言这三项（kernel/Image、当次 DTB、`lvts_thermal.ko`）在清单中且哈希匹配。
+
+### 干净树构建验证
+
+每次发布前至少跑一次：
+
+```bash
+# 1) 在全新解压的 7.3.4 上按 patch-order.txt 回放全部补丁（临时 overlay，不动原树）
+make check-patches TREE=/path/to/clean-7.3.4
+
+# 2) 用干净树完整编一遍，再对比产物
+make kernel KDIR=/path/to/clean-7.3.4 RELEASE=r221
+make modules KDIR=/path/to/clean-7.3.4
+make check
+```
+
+`check-patches --tree` 会先把树里“补丁声明会新建的文件”查一遍：若已存在（说明树其实打过补丁）就报错而不是假通过。历史事故里出现过“发布的是新二进制 + 旧源码”，干净树构建 + `make check` 是唯一能挡住它的门。
