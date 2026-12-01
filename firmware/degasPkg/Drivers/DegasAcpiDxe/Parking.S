@@ -139,9 +139,11 @@ DegasParkingMarker:
   ubfx x4, x4, #8, #8
   lsl x4, x4, #6
   add x4, x4, #512
-  mov x3, #4992
+  // The marker rows are written into the published framebuffer, so base and
+  // stride must match Include/DegasDisplay.h (0xf93af000, 11264 B/row).
+  mov x3, #11264
   mov x2, #0xf000
-  movk x2, #0xfcc2, lsl #16
+  movk x2, #0xf93a, lsl #16
   madd x2, x4, x3, x2
   add x2, x2, #64
   mov x6, #16

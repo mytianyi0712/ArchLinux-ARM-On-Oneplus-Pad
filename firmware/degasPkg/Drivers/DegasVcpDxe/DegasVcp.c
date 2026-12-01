@@ -376,13 +376,17 @@ STATIC VOID      *mDegasVcpRegistration;
 // keep a live callback and a re-read for the rest of the boot.
 #define DEGAS_VCP_MAX_ATTEMPTS 3U
 STATIC UINTN     mDegasVcpAttempts;
+// PartitionInfo handles appear one per partition as PartitionDxe connects, so
+// a "vcp_x not found" seen while this count is still growing is an enumeration
+// race, not a final answer.
+STATIC UINTN     mDegasVcpPartitionsSeen;
 
 // Returns TRUE when the result is final, FALSE when the storage stack may
 // still be settling and the notify should keep the retry armed.
 STATIC
 BOOLEAN
 VcpInspectPartition (
-  VOID
+  IN UINTN  PartitionCount
   )
 {
   EFI_STATUS           Status;
@@ -393,10 +397,18 @@ VcpInspectPartition (
   VCP_IMAGE_INFO        Info;
   BOOLEAN               Parsed;
   BOOLEAN               Match;
+  BOOLEAN               Enumerating;
   CHAR8                 Text[192];
   CHAR16                ActiveSlot;
   CHAR16                SlotName[8];
   CHAR8                 PartName[8];
+
+  // Did the partition list grow since the previous attempt? If it did, a
+  // missing vcp partition may simply not be enumerated yet.
+  Enumerating = (PartitionCount > mDegasVcpPartitionsSeen);
+  if (Enumerating) {
+    mDegasVcpPartitionsSeen = PartitionCount;
+  }
 
   ActiveSlot = VcpReadActiveSlot ();
   SlotName[0] = L'v';
@@ -420,7 +432,9 @@ VcpInspectPartition (
     DEBUG ((DEBUG_ERROR, "DEGAS VCP partition not found (slot=%c): %r\n",
             (CHAR8)ActiveSlot, Status));
     VcpPublishStatus ("part=none");
-    return TRUE;
+    // Retry while PartitionInfo handles are still being installed; otherwise
+    // the partition really is absent and the answer is final.
+    return !Enumerating;
   }
 
   if ((BlockIo->Media->BlockSize == 0) ||
@@ -567,18 +581,20 @@ VcpRunInspection (
 
   // BlockIo without PartitionInfo means the disk stack is only half up; wait
   // for the notify that follows PartitionDxe instead of reporting a false
-  // negative and never looking again.
+  // negative and never looking again. The two states are kept distinct so a
+  // serial/variable reader can tell "no storage driver" from "no partition
+  // table yet".
   if ((BlockIoCount == 0) || (PartitionCount == 0)) {
     // The wait itself is not an attempt: a BlockIo that never appears must
     // keep the notify armed for as long as the boot allows.
     mDegasVcpDeferred = TRUE;
-    VcpPublishStatus ("part=no-blockio");
+    VcpPublishStatus ((BlockIoCount == 0) ? "part=no-blockio" : "part=no-partinfo");
     return;
   }
 
   mDegasVcpAttempts++;
   mDegasVcpDeferred = FALSE;
-  if (VcpInspectPartition () || (mDegasVcpAttempts >= DEGAS_VCP_MAX_ATTEMPTS)) {
+  if (VcpInspectPartition (PartitionCount) || (mDegasVcpAttempts >= DEGAS_VCP_MAX_ATTEMPTS)) {
     mDegasVcpInspected = TRUE;
     return;
   }

@@ -42,7 +42,7 @@ STATIC UINT32 GceWindowsStart(VOID){
  if(!mWindowsGceReady || mWindowsGceAttempted)return 56;
  mWindowsGceAttempted=TRUE;
  for(I=0;I<mWindowsGceCount;I++)if(Packet[I]!=mWindowsGceWords[I])return 57;
- WriteBackDataCacheRange((VOID *)(UINTN)0xfcc2f000,4992U*2712U);
+ WriteBackDataCacheRange((VOID *)(UINTN)DEGAS_DISPLAY_VRAM_BASE,DEGAS_DISPLAY_FRAME_BYTES);
  ArmDataSynchronizationBarrier();
  Result=GceRunProgram(mWindowsGceWords,mWindowsGceCount,DEGAS_GCE_FRAME_SENTINEL,Packet,GceFrameGuard,TRUE,NULL,TRUE);
  mWindowsGceActive=(Result==0);

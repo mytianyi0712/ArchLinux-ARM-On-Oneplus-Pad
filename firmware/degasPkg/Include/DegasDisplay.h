@@ -2,64 +2,70 @@
 #define DEGAS_DISPLAY_H
 //
 // Single source of truth for the OPD2407 display-memory layout and for the
-// geometry the firmware is allowed to publish or accept.
+// geometry this firmware publishes or accepts.
 //
-// Two different "framebuffer" numbers appear in this firmware, and they are
-// NOT two competing truths: they are two windows of one reserved span, and
-// mixing them up is what produced the 2800x2000/11264-vs-1220x2712/4992
-// disagreement between DegasGopDxe and everything else.
+// OPD2407 hands off ONE landscape surface at the start of the Display Reserved
+// span, and four independent observations agree on it:
 //
-//   UEFI memory map (MemoryMapLib "Display Reserved", matches iomem
-//   "f93af000-ffffefff : reserved"):
-//       [0x0f93af000, 0x0fffff000)   0x6c50000 bytes
+//   DT   opd2407-frontrear.dts, /framebuffer@fc16f000 (simple-framebuffer):
+//          reg    = <0x00 0xf93af000 0x00 0x6c50000>
+//          width  = <0xaf0> (2800), height = <0x7d0> (2000)
+//          stride = <0x2c00> (11264)
+//        and the panel node is compatible = "oplus,nt36532w-2800x2000".
+//   LK   retained log: "OVL0 L0 con=000021ff ... pitch=00002c00 addr=f93af000"
+//        (the OVL layer-base register 0x14402f40 and pitch register 0x14402044
+//        hold exactly these values when UEFI starts).
+//   UEFI on-device pstore: "OPD FB base=F93AF000 w=2800 h=2000 bpp=32
+//        stride=2816 size=157C000 region=6C50000".
+//   LK   mblock: start 0xf93af000, size 0x6c50000, name:framebuffer; ATAG
+//        videolfb fb_base=0xf93af000, vram=0x6c50000.
 //
-//   Inside that span, the ATAG video window that LK hands to Android and that
-//   the kernel device tree describes (atag,videolfb-fb_base_l = 0xfcc2f000,
-//   vramSize 0x33d0000):
-//       [0x0fcc2f000, 0x0fffff000)   0x33d0000 bytes
+// 2800 visible pixels with a 2816-pixel (11264-byte) aligned scan line is the
+// proven layout; one aligned frame is 11264 * 2000 = 0x157C000 bytes and the
+// reservation holds several of them.
 //
-// The split is exact: 0x6c50000 - 0x33d0000 = 0x3880000 and
-// 0x0f93af000 + 0x3880000 = 0x0fcc2f000.
+// The 1220x2712 / 1248-pixel / 4992-byte / 0xfcc2f000 combination that this
+// platform package inherited from the Xiaomi 14T ("degas", MT6897) template and
+// from docs/LK-FRAMEBUFFER-ANALYSIS.md describes the 14T's LK handoff, not this
+// device. It is kept below only as a tolerated alternative so an un-repointed
+// .dsc still passes the guards instead of refusing to draw; nothing in this
+// firmware publishes it any more.
 //
-// Proven handoff contract (archive: LK-FRAMEBUFFER-ANALYSIS.md, reproduced
-// from the retained LK log and the stock BL2_EXT disassembly): layer 0 base
-// 0xfcc2f000, pitch 4992, visible 1220x2712, aligned 1248x2720, 32 bpp,
-// pixel word 0xAARRGGBB little-endian.
-//
-// The OVL layer-base register (0x14402f40) is LK/vendor-owned and may hold
-// either window start depending on the boot phase, while the OVL pitch
-// register (0x14402044) holds whichever pitch that layer was programmed
-// with. Guards therefore validate "one of the supported geometries" instead
-// of a single hard-coded constant, and every stride used for addressing is
-// taken from the published mode, never from a literal.
+// Consequences that used to be spread across modules as literals:
+//   * every stride used for addressing comes from the published mode
+//     (Mode->Info->PixelsPerScanLine * 4), never from a literal;
+//   * a guard accepts either supported pitch at a base inside the reserved
+//     span, because the OVL registers are LK-owned and phase-dependent;
+//   * the published base is the start of the reserved span, which is where the
+//     OVL actually scans.
 //
 
-// Whole reserved span.
+// Whole reserved span ("Display Reserved" in the UEFI memory map).
 #define DEGAS_DISPLAY_RESERVED_BASE   0x0f93af000ULL
 #define DEGAS_DISPLAY_RESERVED_SIZE   0x006c50000ULL
 #define DEGAS_DISPLAY_RESERVED_END    (DEGAS_DISPLAY_RESERVED_BASE + DEGAS_DISPLAY_RESERVED_SIZE)
 
-// Window inside the span that the GOP publishes and the kernel scans.
-#define DEGAS_DISPLAY_VRAM_BASE       0x0fcc2f000ULL
-#define DEGAS_DISPLAY_VRAM_SIZE       0x0033d0000ULL
-#define DEGAS_DISPLAY_VRAM_END        (DEGAS_DISPLAY_VRAM_BASE + DEGAS_DISPLAY_VRAM_SIZE)
+// Published surface: the OVL layer starts at the reserved base.
+#define DEGAS_DISPLAY_VRAM_BASE       DEGAS_DISPLAY_RESERVED_BASE
+#define DEGAS_DISPLAY_VRAM_SIZE       DEGAS_DISPLAY_RESERVED_SIZE
+#define DEGAS_DISPLAY_VRAM_END        DEGAS_DISPLAY_RESERVED_END
 
 // Published mode (must match degas.dsc PcdFrameBuffer*; checked at runtime by
 // DegasGopDxe so the .dsc and this header cannot drift apart silently).
-#define DEGAS_DISPLAY_WIDTH           1220U
-#define DEGAS_DISPLAY_HEIGHT          2712U
+#define DEGAS_DISPLAY_WIDTH           2800U
+#define DEGAS_DISPLAY_HEIGHT          2000U
 #define DEGAS_DISPLAY_COLOR_DEPTH     32U
-#define DEGAS_DISPLAY_PPSL            1248U
-#define DEGAS_DISPLAY_PITCH           (DEGAS_DISPLAY_PPSL * 4U)   // 4992
+#define DEGAS_DISPLAY_PPSL            2816U
+#define DEGAS_DISPLAY_PITCH           (DEGAS_DISPLAY_PPSL * 4U)   // 11264
+#define DEGAS_DISPLAY_FRAME_BYTES     ((UINT64)DEGAS_DISPLAY_PITCH * DEGAS_DISPLAY_HEIGHT) // 0x157C000
 
-// Alternative geometry seen in the OVL registers. The 2800x2000 panel with a
-// 2816-pixel (11264-byte) scan line is the tablet's native panel configuration
-// and appeared in an earlier build of this same driver; a guard that rejects
-// it turns a perfectly drawable surface into EFI_UNSUPPORTED.
-#define DEGAS_DISPLAY_ALT_WIDTH       2800U
-#define DEGAS_DISPLAY_ALT_HEIGHT      2000U
-#define DEGAS_DISPLAY_ALT_PPSL        2816U
-#define DEGAS_DISPLAY_ALT_PITCH       (DEGAS_DISPLAY_ALT_PPSL * 4U)  // 11264
+// Xiaomi 14T donor geometry. Accepted by the guards so a stale .dsc cannot make
+// the firmware refuse to draw, but never published by this build.
+#define DEGAS_DISPLAY_ALT_BASE        0x0fcc2f000ULL
+#define DEGAS_DISPLAY_ALT_WIDTH       1220U
+#define DEGAS_DISPLAY_ALT_HEIGHT      2712U
+#define DEGAS_DISPLAY_ALT_PPSL        1248U
+#define DEGAS_DISPLAY_ALT_PITCH       (DEGAS_DISPLAY_ALT_PPSL * 4U)  // 4992
 
 // OVL layer base / pitch registers shared by both layers.
 #define DEGAS_OVL0_BASE_REG           0x14402f40U
@@ -92,6 +98,40 @@ DegasDisplayHeightForPitch (
 
   if (Pitch == DEGAS_DISPLAY_ALT_PITCH) {
     return DEGAS_DISPLAY_ALT_HEIGHT;
+  }
+
+  return 0;
+}
+
+// Width that belongs to a supported pitch, or 0 when unsupported.
+STATIC UINT32
+DegasDisplayWidthForPitch (
+  IN UINT32  Pitch
+  )
+{
+  if (Pitch == DEGAS_DISPLAY_PITCH) {
+    return DEGAS_DISPLAY_WIDTH;
+  }
+
+  if (Pitch == DEGAS_DISPLAY_ALT_PITCH) {
+    return DEGAS_DISPLAY_ALT_WIDTH;
+  }
+
+  return 0;
+}
+
+// Pixels-per-scan-line that belongs to a supported pitch, or 0 when unsupported.
+STATIC UINT32
+DegasDisplayPpslForPitch (
+  IN UINT32  Pitch
+  )
+{
+  if (Pitch == DEGAS_DISPLAY_PITCH) {
+    return DEGAS_DISPLAY_PPSL;
+  }
+
+  if (Pitch == DEGAS_DISPLAY_ALT_PITCH) {
+    return DEGAS_DISPLAY_ALT_PPSL;
   }
 
   return 0;
@@ -130,6 +170,30 @@ DegasDisplayGeometryConsistent (
          (Height == DEGAS_DISPLAY_HEIGHT) &&
          (ColorDepth == DEGAS_DISPLAY_COLOR_DEPTH) &&
          (PixelsPerScanLine == DEGAS_DISPLAY_PPSL);
+}
+
+// True when the geometry is one this platform can hand off (the published one
+// or the tolerated donor alternative). Used by the guards, which must not turn
+// a legitimate register state into "refuse to draw".
+STATIC BOOLEAN
+DegasDisplayGeometrySupported (
+  IN UINT32  Width,
+  IN UINT32  Height,
+  IN UINT32  ColorDepth,
+  IN UINT32  PixelsPerScanLine
+  )
+{
+  // Both handoff geometries are 32 bpp.
+  if (ColorDepth != DEGAS_DISPLAY_COLOR_DEPTH) {
+    return FALSE;
+  }
+
+  return ((Width == DEGAS_DISPLAY_WIDTH) &&
+          (Height == DEGAS_DISPLAY_HEIGHT) &&
+          (PixelsPerScanLine == DEGAS_DISPLAY_PPSL)) ||
+         ((Width == DEGAS_DISPLAY_ALT_WIDTH) &&
+          (Height == DEGAS_DISPLAY_ALT_HEIGHT) &&
+          (PixelsPerScanLine == DEGAS_DISPLAY_ALT_PPSL));
 }
 
 #endif

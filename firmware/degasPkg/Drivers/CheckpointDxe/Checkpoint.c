@@ -26,6 +26,7 @@
 #include <Guid/Fdt.h>
 #include <Guid/EventGroup.h>
 #include <Protocol/DxeSmmReadyToLock.h>
+#include "../../Include/DegasDisplay.h"
 #include "BdsLifecycle.h"
 STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL *mUfsGop;
 STATIC EFI_HANDLE mCheckpointImage;
@@ -44,6 +45,12 @@ STATIC EFI_STATUS Label(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop,UINTN Y,CONST CHAR8 *T
  EFI_GRAPHICS_OUTPUT_BLT_PIXEL *Buffer; UINTN X,R,C,J,K,N;
  EFI_STATUS Status; CONST UINTN W=1020,H=75,Scale=5;
  Buffer=AllocatePool(W*H*sizeof(*Buffer)); if(Buffer==NULL)return EFI_OUT_OF_RESOURCES;
+ // Diagnostics call Label() with fixed rows chosen for the old portrait mode.
+ // Keep them on-screen for any published geometry instead of letting a row
+ // beyond the bottom turn every label into a silent EFI_INVALID_PARAMETER.
+ if(Gop->Mode && Gop->Mode->Info && Gop->Mode->Info->VerticalResolution>=H &&
+    Y>Gop->Mode->Info->VerticalResolution-H)
+  Y=Gop->Mode->Info->VerticalResolution-H;
  for(N=0;N<W*H;N++){Buffer[N].Blue=0;Buffer[N].Green=0;Buffer[N].Red=0;Buffer[N].Reserved=0;}
   for(X=0;*Text && X+30<=W;Text++,X+=30){
    CONST UINT8 *Glyph;
@@ -591,7 +598,10 @@ STATIC EFI_STATUS RunMenu(VOID){
  S=gBS->LocateProtocol(&gEfiGraphicsOutputProtocolGuid,NULL,(VOID **)&Gop);
  if(!EFI_ERROR(S)){
  EFI_GRAPHICS_OUTPUT_BLT_PIXEL Color={0,0,0,0};
- S=Gop->Blt(Gop,&Color,EfiBltVideoFill,0,0,0,0,1220,2712,0);
+ // Clear exactly the published surface, whatever geometry LK handed off.
+ UINTN FillW=Gop->Mode->Info->HorizontalResolution;
+ UINTN FillH=Gop->Mode->Info->VerticalResolution;
+ S=Gop->Blt(Gop,&Color,EfiBltVideoFill,0,0,0,0,FillW,FillH,0);
  SerialPortWrite((UINT8 *)(EFI_ERROR(S)?"DXE GOP FAILED\n":"DXE GOP OK\n"),EFI_ERROR(S)?15:11);
  }
  if(EFI_ERROR(S))return S;

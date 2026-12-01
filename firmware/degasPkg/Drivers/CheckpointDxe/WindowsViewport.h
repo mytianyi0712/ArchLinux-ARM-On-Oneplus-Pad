@@ -1,8 +1,12 @@
 // Diagnostic-only inset for reading bugcheck parameters behind rounded corners.
 // Keeps the inherited scanout, pitch and complete reserved VRAM range intact.
+// The inset rectangle is sized for the portrait donor mode (1220x2712), so it
+// only arms when that geometry is published; OPD2407's landscape mode leaves it
+// disabled (DEGAS_DIAGNOSTIC_INSET is 0 by default).
 #ifndef DEGAS_WINDOWS_VIEWPORT_H
 #define DEGAS_WINDOWS_VIEWPORT_H
 #include <Protocol/GraphicsOutput.h>
+#include "../../Include/DegasDisplay.h"
 #ifndef DEGAS_DIAGNOSTIC_INSET
 #define DEGAS_DIAGNOSTIC_INSET 0
 #endif
@@ -11,8 +15,8 @@
 #define DEGAS_VIEW_Y 196U
 #define DEGAS_VIEW_WIDTH 964U
 #define DEGAS_VIEW_HEIGHT 2320U
-#define DEGAS_VIEW_OFFSET ((DEGAS_VIEW_Y * 1248ULL + DEGAS_VIEW_X) * 4ULL)
-#define DEGAS_VIEW_BYTES (((DEGAS_VIEW_HEIGHT * 4992ULL) + 4095ULL) & ~4095ULL)
+#define DEGAS_VIEW_OFFSET ((DEGAS_VIEW_Y * DEGAS_DISPLAY_ALT_PPSL + DEGAS_VIEW_X) * 4ULL)
+#define DEGAS_VIEW_BYTES (((DEGAS_VIEW_HEIGHT * DEGAS_DISPLAY_ALT_PITCH) + 4095ULL) & ~4095ULL)
 STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL *mViewGop;
 STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL_BLT mViewOriginalBlt;
 STATIC EFI_GRAPHICS_OUTPUT_MODE_INFORMATION mViewOriginalInfo;
@@ -58,11 +62,11 @@ STATIC EFI_STATUS DegasWindowsInsetArm (VOID)
   if (EFI_ERROR (S)) return S;
   if (Gop == NULL || Gop->Mode == NULL || Gop->Mode->Info == NULL || Gop->Blt == NULL ||
       Gop->Mode->MaxMode != 1 || Gop->Mode->Mode != 0 ||
-      Gop->Mode->FrameBufferBase != 0xfcc2f000ULL ||
-      Gop->Mode->FrameBufferSize < 4992ULL * 2712ULL ||
-      Gop->Mode->Info->HorizontalResolution != 1220 ||
-      Gop->Mode->Info->VerticalResolution != 2712 ||
-      Gop->Mode->Info->PixelsPerScanLine != 1248 ||
+      Gop->Mode->FrameBufferBase != DEGAS_DISPLAY_ALT_BASE ||
+      Gop->Mode->FrameBufferSize < (UINTN)DEGAS_DISPLAY_ALT_PITCH * DEGAS_DISPLAY_ALT_HEIGHT ||
+      Gop->Mode->Info->HorizontalResolution != DEGAS_DISPLAY_ALT_WIDTH ||
+      Gop->Mode->Info->VerticalResolution != DEGAS_DISPLAY_ALT_HEIGHT ||
+      Gop->Mode->Info->PixelsPerScanLine != DEGAS_DISPLAY_ALT_PPSL ||
       Gop->Mode->Info->PixelFormat != PixelBlueGreenRedReserved8BitPerColor ||
       (DEGAS_VIEW_OFFSET & 4095) != 0 ||
       DEGAS_VIEW_OFFSET + DEGAS_VIEW_BYTES > Gop->Mode->FrameBufferSize) return EFI_UNSUPPORTED;

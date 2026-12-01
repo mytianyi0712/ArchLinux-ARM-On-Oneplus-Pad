@@ -12,7 +12,6 @@
 // Pitch is not a single constant: the OVL pitch register holds whichever
 // geometry LK programmed, so the readiness checks accept any supported one and
 // never rewrite it to a literal (see Include/DegasDisplay.h).
-#define DEGAS_OVL_PITCH       DEGAS_DISPLAY_PITCH
 
 STATIC BOOLEAN mDegasOpaqueVerified;
 STATIC BOOLEAN mDegasOpaqueRollbackFailed;

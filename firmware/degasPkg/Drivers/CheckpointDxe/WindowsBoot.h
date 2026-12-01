@@ -177,9 +177,9 @@ STATIC EFI_STATUS WindowsBoot(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop){
  // clears are then constrained to the inner Windows surface.
  if(ParkingPrepared){
   for(UINTN Ap=1;Ap<8;Ap++)for(UINTN Y=512+64*Ap;Y<528+64*Ap;Y++){
-   volatile UINT32 *Row=(volatile UINT32 *)(UINTN)(0xfcc2f000ULL+4992ULL*Y);
+   volatile UINT32 *Row=(volatile UINT32 *)(UINTN)(DEGAS_DISPLAY_VRAM_BASE+DEGAS_DISPLAY_PITCH*Y);
    for(UINTN X=16;X<32;X++)Row[X]=0xffffffffU;
-   WriteBackDataCacheRange((VOID *)(UINTN)(0xfcc2f000ULL+4992ULL*Y+64),64);
+   WriteBackDataCacheRange((VOID *)(UINTN)(DEGAS_DISPLAY_VRAM_BASE+DEGAS_DISPLAY_PITCH*Y+64),64);
   }
   MemoryFence();
  }

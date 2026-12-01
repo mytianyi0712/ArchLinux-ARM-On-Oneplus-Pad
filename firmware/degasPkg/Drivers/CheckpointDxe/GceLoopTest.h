@@ -3,10 +3,11 @@
 // Reset-only autonomous frame-loop probe. CPU changes pixels, never submits
 // frames. The immutable GCE packet owns all DSI transfer/acknowledgment writes.
 STATIC VOID GceLoopPaint(UINT32 Color){
- volatile UINT32 *Fb=(volatile UINT32 *)(UINTN)0xfcc2f000;
+ volatile UINT32 *Fb=(volatile UINT32 *)(UINTN)DEGAS_DISPLAY_VRAM_BASE;
  UINTN X,Y;
- for(Y=1900;Y<2020;Y++)for(X=360;X<860;X++)Fb[Y*1248+X]=Color;
- WriteBackDataCacheRange((VOID *)(UINTN)Fb,4992U*2712U);
+ CONST UINTN Y0=DEGAS_DISPLAY_HEIGHT-120;
+ for(Y=Y0;Y<Y0+120;Y++)for(X=360;X<860;X++)Fb[Y*DEGAS_DISPLAY_PPSL+X]=Color;
+ WriteBackDataCacheRange((VOID *)(UINTN)Fb,DEGAS_DISPLAY_FRAME_BYTES);
  ArmDataSynchronizationBarrier();
 }
 STATIC VOID GceLoopProgress(UINT32 Tick,UINT32 Count){

@@ -12,7 +12,9 @@ STATIC VOID BootObservation(CONST CHAR8 *Phase,BOOLEAN Force){
  if(!mBootObservationActive)return;
  if(!Force && GetTimeInNanoSecond(Now-mBootObservationTick)<2000000000ULL)return;
  mBootObservationTick=Now;
- if(!DegasFrameSample((volatile UINT32 *)(UINTN)0xfcc2f000,0xcea000,1220,2712,1248,&F))return;
+ if(!DegasFrameSample((volatile UINT32 *)(UINTN)DEGAS_DISPLAY_VRAM_BASE,
+   DEGAS_DISPLAY_FRAME_BYTES,DEGAS_DISPLAY_WIDTH,DEGAS_DISPLAY_HEIGHT,
+   DEGAS_DISPLAY_PPSL,&F))return;
  DEBUG((DEBUG_ERROR,"DEGAS BOOT OBS phase=%a sample=%u us=%Lu reads=%u wdt=%08x length=%08x rgb=%08x alpha=%08x sampled=%u zero_alpha=%u opaque=%u nonblack=%u\n",
   Phase,++mBootObservationCount,GetTimeInNanoSecond(Now-mBootBudgetStart)/1000,
   mUfsReads,MmioRead32(0x1c00a000),MmioRead32(0x1c00a004),

@@ -123,9 +123,10 @@ STATIC BOOLEAN DegasDisplayIdle(VOID) {
 //
 //   2. Is the OVL still the LK handoff this firmware owns?  That answer comes
 //      from the layer registers, which LK programmed and which may legitimately
-//      describe either supported geometry (see Include/DegasDisplay.h). There
-//      is no single "true" constant here, so the guard accepts any supported
-//      pitch at a base inside the reserved span.
+//      describe either supported geometry (see Include/DegasDisplay.h). The
+//      guard therefore accepts any supported pitch at a base inside the
+//      reserved span, and logs when the registers disagree with the published
+//      surface instead of silently drawing into a buffer nobody scans.
 //
 STATIC BOOLEAN DegasDisplaySurface(
   OUT UINT64 *Base,
@@ -136,7 +137,7 @@ STATIC BOOLEAN DegasDisplaySurface(
   // Prefer the published mode: BltLib built its configuration from exactly
   // these fields, so any addressing derived from them matches what it wrote.
   if ((mFrameBuffer.Mode != NULL) && (mFrameBuffer.Mode->Info != NULL) &&
-      DegasDisplayGeometryConsistent(
+      DegasDisplayGeometrySupported(
         mFrameBuffer.Mode->Info->HorizontalResolution,
         mFrameBuffer.Mode->Info->VerticalResolution,
         (mFrameBuffer.Mode->Info->PixelFormat == PixelBlueGreenRedReserved8BitPerColor) ? 32 : 0,
@@ -166,11 +167,14 @@ STATIC BOOLEAN DegasDisplayHardwareGuard(VOID) {
   UINT32 OvlPitch;
   UINT64 OvlBase;
   UINT32 OvlHeight;
+  UINT64 PubBase;
+  UINT32 PubPitch;
+  STATIC BOOLEAN Logged;
 
   // DSI CON_CTRL (0x1400d014) is intentionally not checked: LK leaves it
   // non-zero, and it is not a display-ownership precondition. DSI busy is a
   // separate precondition verified by DegasDisplayIdle.
-  if (!DegasDisplaySurface(NULL,NULL,NULL,NULL)) return FALSE;
+  if (!DegasDisplaySurface(&PubBase,&PubPitch,NULL,NULL)) return FALSE;
 
   OvlPitch = MmioRead32(DEGAS_OVL0_PITCH_REG) & DEGAS_OVL_PITCH_MASK;
   if (!DegasDisplayPitchSupported(OvlPitch)) {
@@ -194,6 +198,20 @@ STATIC BOOLEAN DegasDisplayHardwareGuard(VOID) {
     DEBUG((DEBUG_ERROR,"DEGAS OVL guard: base %lx + %u*%u outside Display Reserved\n",
       OvlBase,OvlPitch,OvlHeight));
     return FALSE;
+  }
+
+  // The OVL registers are the only runtime authority on what the display engine
+  // actually scans. BltLib writes at the published base/pitch, so a mismatch
+  // means the firmware is drawing into an off-screen buffer: it would "work"
+  // (every Blt succeeds) while the panel keeps showing the stale LK image.
+  // Do not fail the guard for it - the LK handoff may legitimately describe
+  // either supported geometry and refusing here is what used to break drawing -
+  // but say so once, loudly, so the next boot log names the real values.
+  if (!Logged && ((OvlBase != PubBase) || (OvlPitch != PubPitch))) {
+    Logged = TRUE;
+    DEBUG((DEBUG_ERROR,
+      "DEGAS OVL guard: published base=%lx pitch=%u but OVL0 scans base=%lx pitch=%u (drawing follows the published mode)\n",
+      PubBase,PubPitch,OvlBase,OvlPitch));
   }
 
   return TRUE;
@@ -339,18 +357,52 @@ GetFrameBufferInfos (
   EFI_MEMORY_REGION_DESCRIPTOR FrameBufferRegion;
   UINT64                       BytesPerScanLine;
   UINT64                       SurfaceSize;
+  UINT32                       OvlPitch;
+  UINT64                       OvlBase;
+  UINT32                       OvlWidth;
+  UINT32                       OvlHeight;
+  UINT32                       OvlPpsl;
+  BOOLEAN                      UseOvl;
 
-  // OPD2407: the published surface is the ATAG video window LK reserved for
-  // layer 0 (0xfcc2f000, 0x33d0000 bytes) inside the larger "Display
-  // Reserved" span. See Include/DegasDisplay.h for why both numbers exist.
-  *BaseAddress = DEGAS_DISPLAY_VRAM_BASE;
-  FrameBufferRegion.Address = *BaseAddress;
-  FrameBufferRegion.Length  = DEGAS_DISPLAY_VRAM_SIZE;
+  // OPD2407 hands off the landscape surface at the start of the Display
+  // Reserved span (see Include/DegasDisplay.h for the four agreeing sources).
+  // The OVL registers are the runtime authority: if LK programmed a supported
+  // geometry, publish exactly that, because it is what the display engine
+  // scans. BltLib is then configured from the same numbers, so every stride
+  // used later (alpha patch, cache flush) matches the hardware.
+  OvlPitch = MmioRead32(DEGAS_OVL0_PITCH_REG) & DEGAS_OVL_PITCH_MASK;
+  OvlBase  = MmioRead32(DEGAS_OVL0_BASE_REG);
+  OvlWidth  = DegasDisplayWidthForPitch (OvlPitch);
+  OvlHeight = DegasDisplayHeightForPitch (OvlPitch);
+  OvlPpsl   = DegasDisplayPpslForPitch (OvlPitch);
 
-  *Width      = FixedPcdGet32 (PcdFrameBufferWidth);
-  *Height     = FixedPcdGet32 (PcdFrameBufferHeight);
+  // Base and geometry are taken from the same source, never mixed: a valid
+  // pitch with an unusable base is not a usable handoff either.
+  UseOvl = (OvlWidth != 0) &&
+           ((OvlBase & (SIZE_4KB - 1)) == 0) &&
+           DegasDisplayInReserved (OvlBase, (UINT64)OvlPitch * OvlHeight);
+  if (UseOvl) {
+    *BaseAddress       = OvlBase;
+    *Width             = OvlWidth;
+    *Height            = OvlHeight;
+    *PixelsPerScanLine = OvlPpsl;
+  } else {
+    // Registers are not a usable handoff (display powered down, mid-program,
+    // or an unknown pitch): fall back to the compiled geometry at the reserved
+    // base. The guard below still validates the resulting span.
+    DEBUG ((EFI_D_ERROR,
+      "DEGAS GOP OVL registers not a usable handoff: base=%lx pitch=%u; using compiled geometry\n",
+      OvlBase, OvlPitch));
+    *BaseAddress       = DEGAS_DISPLAY_VRAM_BASE;
+    *Width             = FixedPcdGet32 (PcdFrameBufferWidth);
+    *Height            = FixedPcdGet32 (PcdFrameBufferHeight);
+    *PixelsPerScanLine = FixedPcdGet32 (PcdFrameBufferPixelsPerScanLine);
+  }
+
+  FrameBufferRegion.Address = DEGAS_DISPLAY_RESERVED_BASE;
+  FrameBufferRegion.Length  = DEGAS_DISPLAY_RESERVED_SIZE;
+
   *ColorDepth = FixedPcdGet8 (PcdFrameBufferColorDepth);
-  *PixelsPerScanLine = FixedPcdGet32 (PcdFrameBufferPixelsPerScanLine);
   if (*PixelsPerScanLine == 0) {
     *PixelsPerScanLine = *Width;
   }
@@ -363,15 +415,20 @@ GetFrameBufferInfos (
     DEBUG ((EFI_D_ERROR, "Frame Buffer PixelsPerScanLine is smaller than the visible width!\n"));
     return EFI_UNSUPPORTED;
   }
-  // degas.dsc and this driver's guard must describe the same surface. If they
-  // disagree, the guards would validate one geometry while BltLib writes
-  // another - which is exactly how the 2800/2000/11264 mode came to reject
-  // every fill. Fail the load instead of publishing an unsupported mode.
-  if (!DegasDisplayGeometryConsistent (*Width, *Height, *ColorDepth, *PixelsPerScanLine)) {
+  // A published mode must be one the guards and the OVL can agree on. The
+  // .dsc values are only the fallback; when they are the donor geometry (or
+  // any other stale pair) the register-derived mode above wins and this warns.
+  if (!DegasDisplayGeometrySupported (*Width, *Height, *ColorDepth, *PixelsPerScanLine)) {
     DEBUG ((EFI_D_ERROR,
-      "Frame Buffer mode %ux%u/%u bpp/ppsl %u is not the OPD2407 handoff geometry!\n",
+      "Frame Buffer mode %ux%u/%u bpp/ppsl %u is not a supported OPD2407 handoff geometry!\n",
       *Width, *Height, *ColorDepth, *PixelsPerScanLine));
     return EFI_UNSUPPORTED;
+  }
+  if (!DegasDisplayGeometryConsistent (*Width, *Height, *ColorDepth, *PixelsPerScanLine)) {
+    DEBUG ((EFI_D_ERROR,
+      "DEGAS GOP: published mode %ux%u/ppsl %u differs from the compiled OPD2407 geometry %ux%u/ppsl %u\n",
+      *Width, *Height, *PixelsPerScanLine,
+      DEGAS_DISPLAY_WIDTH, DEGAS_DISPLAY_HEIGHT, DEGAS_DISPLAY_PPSL));
   }
   if ((*ColorDepth != 16) && (*ColorDepth != 24) && (*ColorDepth != 32)) {
     DEBUG ((EFI_D_ERROR, "Color Depth %u is not Supported!\n", *ColorDepth));

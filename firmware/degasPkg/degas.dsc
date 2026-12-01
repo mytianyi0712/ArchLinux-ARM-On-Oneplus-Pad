@@ -68,10 +68,10 @@
  gArmTokenSpaceGuid.PcdArmArchTimerIntrNum|30
  gArmTokenSpaceGuid.PcdArmArchTimerVirtIntrNum|27
  gArmTokenSpaceGuid.PcdArmArchTimerHypIntrNum|26
- gSiliciumPkgTokenSpaceGuid.PcdFrameBufferWidth|1220
- gSiliciumPkgTokenSpaceGuid.PcdFrameBufferHeight|2712
+ gSiliciumPkgTokenSpaceGuid.PcdFrameBufferWidth|2800
+ gSiliciumPkgTokenSpaceGuid.PcdFrameBufferHeight|2000
  gSiliciumPkgTokenSpaceGuid.PcdFrameBufferColorDepth|32
- gSiliciumPkgTokenSpaceGuid.PcdFrameBufferPixelsPerScanLine|1248
+ gSiliciumPkgTokenSpaceGuid.PcdFrameBufferPixelsPerScanLine|2816
 [LibraryClasses]
  FdtLib|MdePkg/Library/BaseFdtLib/BaseFdtLib.inf
   ArmSmcLib|MdePkg/Library/ArmSmcLib/ArmSmcLib.inf

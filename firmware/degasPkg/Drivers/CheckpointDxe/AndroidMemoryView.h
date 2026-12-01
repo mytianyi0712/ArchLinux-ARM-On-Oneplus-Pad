@@ -1,9 +1,14 @@
 // Android-only EFI memory view. The vendor DRM driver releases the complete
 // DT videolfb reservation into the page allocator. Those pages must be RAM in
 // Linux's linear map, not an omitted range or an EFI nomap framebuffer.
-#define ANDROID_FB_BASE 0xfcc2f000ULL
-#define ANDROID_FB_EFI_END 0xfd919000ULL
-#define ANDROID_FB_END 0xfffff000ULL
+//
+// OPD2407's DT reserves one framebuffer block, [0xf93af000, 0xfffff000), and
+// the vendor DRM driver releases all of it. The Xiaomi 14T donor split that
+// range at 0xfcc2f000 + one 0xcea000 frame; this device has no such split, so
+// the whole descriptor is released and no extra descriptor is fabricated.
+#define ANDROID_FB_BASE DEGAS_DISPLAY_VRAM_BASE
+#define ANDROID_FB_END DEGAS_DISPLAY_RESERVED_END
+#define ANDROID_FB_EFI_END ANDROID_FB_END
 #ifndef DEGAS_ANDROID_MAP_HOST_TEST
 STATIC EFI_GET_MEMORY_MAP mAndroidOriginalGetMemoryMap;
 STATIC EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *mAndroidViewInfo[8];
@@ -27,6 +32,19 @@ STATIC EFI_STATUS AndroidProjectMemoryMap(EFI_MEMORY_DESCRIPTOR *Map,UINTN *Byte
   Found++;
  }
  if(Found!=1)return EFI_COMPROMISED_DATA;
+#if (ANDROID_FB_EFI_END == ANDROID_FB_END)
+ // OPD2407: the DT reservation is one block and the vendor DRM driver releases
+ // all of it, so the single descriptor simply becomes WB LoaderData.
+ for(I=0;I<*Bytes;I+=Stride){
+  D=(VOID *)((UINT8 *)Map+I);
+  if(D->PhysicalStart==ANDROID_FB_BASE){
+   D->Type=EfiLoaderData;D->Attribute=EFI_MEMORY_WB;break;
+  }
+ }
+ return EFI_SUCCESS;
+#else
+ // Donor layout: the LK frame ends before the reservation does, so the tail
+ // needs its own released descriptor.
  if(Capacity-*Bytes<Stride){*Bytes+=Stride;return EFI_BUFFER_TOO_SMALL;}
  for(I=0;I<*Bytes;I+=Stride){
   D=(VOID *)((UINT8 *)Map+I);
@@ -38,6 +56,7 @@ STATIC EFI_STATUS AndroidProjectMemoryMap(EFI_MEMORY_DESCRIPTOR *Map,UINTN *Byte
  D->Type=EfiLoaderData;D->PhysicalStart=ANDROID_FB_EFI_END;
  D->NumberOfPages=(ANDROID_FB_END-ANDROID_FB_EFI_END)/EFI_PAGE_SIZE;
  D->Attribute=EFI_MEMORY_WB;*Bytes+=Stride;return EFI_SUCCESS;
+#endif
 }
 #ifndef DEGAS_ANDROID_MAP_HOST_TEST
 STATIC EFI_STATUS EFIAPI AndroidGetMemoryMap(UINTN *Bytes,EFI_MEMORY_DESCRIPTOR *Map,

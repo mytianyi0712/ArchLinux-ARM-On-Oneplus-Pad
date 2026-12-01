@@ -22,7 +22,7 @@ STATIC BOOLEAN GceMapEmpty(UINT64 Value){
 // A conflicting already registered root may panic inside GZ before the write;
 // the independently armed hardware watchdog provides recovery in that case.
 STATIC UINT32 GceMappingInstall(UINT32 *Root,UINT32 *Leaf){
- STATIC CONST UINT64 Markers[]={0x107400000ULL,0x1074ff000ULL,0xfcc2f000ULL};
+ STATIC CONST UINT64 Markers[]={0x107400000ULL,0x1074ff000ULL,DEGAS_DISPLAY_VRAM_BASE};
  UINT64 Before[ARRAY_SIZE(Markers)],Value;UINT32 Status,I,Ns;ARM_SMC_ARGS Q={0};
  DEBUG((DEBUG_ERROR,"DEGAS GCEMAP begin MAPPING ONLY RESET REQUIRED\n"));
  if(Root==NULL || Leaf==NULL)return 10;
