@@ -49,8 +49,8 @@
 + * @second_pipe: first component of the second pipe in ddp_comp, or 0 if none
 + * @pipe_width: width of the screen that each pipe has, with a second pipe
 + * @boot_power: this holds the power domains of the bootloader's display, which still
-+ *              runs until the first commit, and keeps them on from there: the hardware
-+ *              voter of MT6897 does not finish turning them off
++ *              runs until the first commit, and is dropped by the first disable:
++ *              keeping it forever stops the display power domain from gating
 + * @latch_vblanks: with a second pipe, the vblanks that a flip has waited since the
 + *                 layers were last written
   * @ddp_comp_nr: number of components in ddp_comp
@@ -697,7 +697,7 @@
  	struct drm_device *dev = mtk_crtc->base.dev;
  	int i;
  
-@@ -833,12 +1230,22 @@
+@@ -833,12 +1230,33 @@
  				   mtk_crtc->cmdq_vblank_cnt == 0,
  				   msecs_to_jiffies(500));
  #endif
@@ -718,12 +718,23 @@
 +
  	mtk_crtc_ddp_hw_fini(mtk_crtc);
 -	mtk_ddp_comp_power_off(comp);
-+	if (!mtk_crtc->boot_power)
-+		mtk_crtc_power_off(mtk_crtc, mtk_crtc_num_power_comps(mtk_crtc));
++	/*
++	 * The hold taken at probe (boot_power) kept the bootloader's power
++	 * domains on until the first real modeset had replaced it.  That
++	 * display is gone now, so dropping the hold from the first disable on
++	 * balances the power_on() of mtk_crtc_init() and lets the domains gate
++	 * again; the next enable powers them up the normal way.
++	 */
++	if (mtk_crtc->boot_power) {
++		DRM_DEV_INFO(dev->dev, "crtc %d: first disable, dropping boot power hold\n",
++			     crtc->base.id);
++		mtk_crtc->boot_power = false;
++	}
++	mtk_crtc_power_off(mtk_crtc, mtk_crtc_num_power_comps(mtk_crtc));
  
  	mtk_crtc->enabled = false;
  }
-@@ -974,6 +1381,8 @@
+@@ -974,6 +1392,8 @@
  				&mtk_crtc->planes[mtk_crtc->layer_nr],
  				BIT(pipe),
  				mtk_crtc_plane_type(mtk_crtc->layer_nr, num_planes),
@@ -732,7 +743,7 @@
  				mtk_ddp_comp_supported_rotations(comp),
  				mtk_ddp_comp_get_blend_modes(comp),
  				mtk_ddp_comp_get_formats(comp),
-@@ -1065,6 +1474,28 @@
+@@ -1065,6 +1485,33 @@
  		return ret;
  	}
  
@@ -750,7 +761,12 @@
 +			if (IS_ERR(mtk_crtc->controller_mutex[i])) {
 +				ret = PTR_ERR(mtk_crtc->controller_mutex[i]);
 +				dev_err(dev, "Failed to get mutex %d: %d\n", i, ret);
-+				while (--i >= 0)
++				/*
++				 * controller_mutex[0] is @mutex, which this path
++				 * did not get and must not put: roll back the
++				 * ones from index 1 up, like mtk_crtc_destroy().
++				 */
++				while (i-- > 1)
 +					mtk_mutex_put(mtk_crtc->controller_mutex[i]);
 +				return ret;
 +			}
@@ -761,7 +777,7 @@
  	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++) {
  		unsigned int comp_id = path[i];
  		struct mtk_ddp_comp *comp;
-@@ -1088,6 +1519,10 @@
+@@ -1088,6 +1535,10 @@
  						&mtk_crtc->base);
  	}
  
@@ -772,14 +788,15 @@
  	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++)
  		num_comp_planes += mtk_crtc_num_comp_planes(mtk_crtc, i);
  
-@@ -1113,6 +1548,14 @@
+@@ -1113,6 +1564,15 @@
  	if (ret < 0)
  		return ret;
  
 +	/*
 +	 * The bootloader's display keeps running on these domains, and a framebuffer
 +	 * driver that goes away would take them away from under its DMA. Nothing stops
-+	 * it before the first commit. The hold stays after that, see boot_power.
++	 * it before the first commit. The hold is dropped by the first
++	 * mtk_crtc_atomic_disable() (or by destroy), see boot_power.
 +	 */
 +	if (mtk_crtc->num_controllers && !mtk_crtc_power_on(mtk_crtc))
 +		mtk_crtc->boot_power = true;
@@ -2458,8 +2475,7 @@
  
 -static void mtk_dsi_ps_control(struct mtk_dsi *dsi, bool config_vact)
 +static void mtk_dsi_ps_control_dsc(struct mtk_dsi *dsi, bool config_vact)
- {
--	u32 dsi_buf_bpp, ps_val, ps_wc, vact_nl;
++{
 +	const struct mtk_dsi_driver_data *data = dsi->driver_data;
 +	const short dsi_buf_bpp = 3;
 +	u32 ps_wc;
@@ -2484,12 +2500,13 @@
 +}
 +
 +static void mtk_dsi_ps_control_uncompressed(struct mtk_dsi *dsi, bool config_vact)
-+{
+ {
+-	u32 dsi_buf_bpp, ps_val, ps_wc, vact_nl;
 +	u32 dsi_buf_bpp, ps_val, ps_wc, size_val, vact_nl;
  
  	if (dsi->format == MIPI_DSI_FMT_RGB565)
  		dsi_buf_bpp = 2;
-@@ -430,6 +596,21 @@
+@@ -430,6 +596,40 @@
  		writel(ps_wc, dsi->regs + DSI_HSTX_CKL_WC);
  	}
  	writel(ps_val, dsi->regs + DSI_PSCTRL);
@@ -2508,10 +2525,29 @@
 +		mtk_dsi_ps_control_dsc(dsi, config_vact);
 +	else
 +		mtk_dsi_ps_control_uncompressed(dsi, config_vact);
++}
++
++/*
++ * A porch in bytes for the DSI timing registers: lines * bpp minus the DSI
++ * packet overhead. A mode whose porch is shorter than that overhead would
++ * underflow the u32 subtraction and program a huge count, so clamp at 0 and
++ * warn once.
++ */
++static u32 mtk_dsi_porch_bytes(struct device *dev, const char *what,
++			       u32 lines, u32 bpp, u32 overhead)
++{
++	u32 bytes = lines * bpp;
++
++	if (bytes < overhead) {
++		dev_warn_once(dev, "%s: %u lines x %u B < %u B overhead, using 0\n",
++			      what, lines, bpp, overhead);
++		return 0;
++	}
++	return bytes - overhead;
  }
  
  static void mtk_dsi_config_vdo_timing_per_frame_lp(struct mtk_dsi *dsi)
-@@ -452,7 +633,10 @@
+@@ -452,21 +652,30 @@
  		dsi_tmp_buf_bpp = 3;
  
  	da_hs_trail = dsi->phy_timing.da_hs_trail;
@@ -2523,7 +2559,60 @@
  
  	if (dsi->mode_flags & MIPI_DSI_MODE_VIDEO_SYNC_PULSE) {
  		horizontal_sync_active_byte =
-@@ -500,6 +684,42 @@
+-			vm->hsync_len * dsi_tmp_buf_bpp - 10;
++			mtk_dsi_porch_bytes(dsi->host.dev, "HSA",
++					    vm->hsync_len, dsi_tmp_buf_bpp, 10);
+ 		horizontal_backporch_byte =
+-			vm->hback_porch * dsi_tmp_buf_bpp - 10;
++			mtk_dsi_porch_bytes(dsi->host.dev, "HBP",
++					    vm->hback_porch, dsi_tmp_buf_bpp, 10);
+ 		hfp_byte_adjust = 12;
+ 		v_active_adjust = 32 + horizontal_sync_active_byte;
+ 		cklp_wc_min_adjust = 12 + 2 + 4 + horizontal_sync_active_byte;
+ 		cklp_wc_max_adjust = 20 + 6 + 4 + horizontal_sync_active_byte;
+ 	} else {
+-		horizontal_sync_active_byte = vm->hsync_len * dsi_tmp_buf_bpp - 4;
+-		horizontal_backporch_byte = (vm->hback_porch + vm->hsync_len) *
+-			dsi_tmp_buf_bpp - 10;
++		horizontal_sync_active_byte =
++			mtk_dsi_porch_bytes(dsi->host.dev, "HSA",
++					    vm->hsync_len, dsi_tmp_buf_bpp, 4);
++		horizontal_backporch_byte =
++			mtk_dsi_porch_bytes(dsi->host.dev, "HBP",
++					    vm->hback_porch + vm->hsync_len,
++					    dsi_tmp_buf_bpp, 10);
+ 		cklp_wc_min_adjust = 4;
+ 		cklp_wc_max_adjust = 12 + 4 + 4;
+ 		if (dsi->mode_flags & MIPI_DSI_MODE_VIDEO_BURST) {
+@@ -477,7 +686,10 @@
+ 			v_active_adjust = 22;
+ 		}
+ 	}
+-	horizontal_frontporch_byte = vm->hfront_porch * dsi_tmp_buf_bpp - hfp_byte_adjust;
++	horizontal_frontporch_byte =
++		mtk_dsi_porch_bytes(dsi->host.dev, "HFP",
++				    vm->hfront_porch, dsi_tmp_buf_bpp,
++				    hfp_byte_adjust);
+ 	v_active_roundup = (v_active_adjust + horizontal_backporch_byte + ps_wc +
+ 			   horizontal_frontporch_byte) % dsi->lanes;
+ 	if (v_active_roundup)
+@@ -490,8 +702,13 @@
+ 	hstx_cklp_wc = FIELD_PREP(HSTX_CKL_WC, (hstx_cklp_wc_min + hstx_cklp_wc_max) / 2);
+ 	writel(hstx_cklp_wc, dsi->regs + DSI_HSTX_CKL_WC);
+ 
+-	hs_vb_ps_wc = ps_wc - (dsi->phy_timing.lpx + dsi->phy_timing.da_hs_exit +
+-		      dsi->phy_timing.da_hs_prepare + dsi->phy_timing.da_hs_zero + 2) * dsi->lanes;
++	{
++		u32 overhead = (dsi->phy_timing.lpx + dsi->phy_timing.da_hs_exit +
++				dsi->phy_timing.da_hs_prepare +
++				dsi->phy_timing.da_hs_zero + 2) * dsi->lanes;
++
++		hs_vb_ps_wc = ps_wc > overhead ? ps_wc - overhead : 0;
++	}
+ 	horizontal_frontporch_byte |= FIELD_PREP(HFP_HS_EN, 1) |
+ 				      FIELD_PREP(HFP_HS_VB_PS_WC, hs_vb_ps_wc);
+ 
+@@ -500,6 +717,52 @@
  	writel(horizontal_frontporch_byte, dsi->regs + DSI_HFP_WC);
  }
  
@@ -2539,22 +2628,32 @@
 +	bpp = dsi->format == MIPI_DSI_FMT_RGB565 ? 2 : 3;
 +
 +	if (dsi->mode_flags & MIPI_DSI_MODE_VIDEO_SYNC_PULSE) {
-+		hsa_byte = ALIGN(vm->hsync_len * bpp - 10, 4);
-+		hbp_byte = ALIGN(vm->hback_porch * bpp - 10, 4);
++		hsa_byte = ALIGN(mtk_dsi_porch_bytes(dsi->host.dev, "HSA",
++						    vm->hsync_len, bpp, 10), 4);
++		hbp_byte = ALIGN(mtk_dsi_porch_bytes(dsi->host.dev, "HBP",
++						    vm->hback_porch, bpp, 10), 4);
 +	} else {
-+		hsa_byte = ALIGN(vm->hsync_len * bpp - 4, 4);
-+		hbp_byte = ALIGN((vm->hback_porch + vm->hsync_len) * bpp - 10, 4);
++		hsa_byte = ALIGN(mtk_dsi_porch_bytes(dsi->host.dev, "HSA",
++						    vm->hsync_len, bpp, 4), 4);
++		hbp_byte = ALIGN(mtk_dsi_porch_bytes(dsi->host.dev, "HBP",
++						    vm->hback_porch + vm->hsync_len,
++						    bpp, 10), 4);
 +	}
-+	hfp_byte = ALIGN(vm->hfront_porch * bpp - 12, 4);
++	hfp_byte = ALIGN(mtk_dsi_porch_bytes(dsi->host.dev, "HFP",
++					    vm->hfront_porch, bpp, 12), 4);
 +
 +	if (dsi->dsc)
 +		ps_wc = dsi->dsc->slice_count * dsi->dsc->slice_chunk_size;
 +	else
 +		ps_wc = vm->hactive * bpp;
 +
-+	hs_vb_ps_wc = ps_wc - (timing->lpx + timing->da_hs_exit +
-+			       timing->da_hs_prepare + timing->da_hs_zero + 2) *
-+			      dsi->lanes;
++	{
++		u32 overhead = (timing->lpx + timing->da_hs_exit +
++				timing->da_hs_prepare + timing->da_hs_zero + 2) *
++			       dsi->lanes;
++
++		hs_vb_ps_wc = ps_wc > overhead ? ps_wc - overhead : 0;
++	}
 +
 +	writel(hsa_byte, dsi->regs + DSI_HSA_WC);
 +	writel(hbp_byte, dsi->regs + DSI_HBP_WC);
@@ -2566,7 +2665,31 @@
  static void mtk_dsi_config_vdo_timing_per_line_lp(struct mtk_dsi *dsi)
  {
  	u32 horizontal_sync_active_byte;
-@@ -565,26 +785,128 @@
+@@ -518,13 +781,19 @@
+ 	else
+ 		dsi_tmp_buf_bpp = 3;
+ 
+-	horizontal_sync_active_byte = (vm->hsync_len * dsi_tmp_buf_bpp - 10);
++	horizontal_sync_active_byte =
++		mtk_dsi_porch_bytes(dsi->host.dev, "HSA",
++				    vm->hsync_len, dsi_tmp_buf_bpp, 10);
+ 
+ 	if (dsi->mode_flags & MIPI_DSI_MODE_VIDEO_SYNC_PULSE)
+-		horizontal_backporch_byte = vm->hback_porch * dsi_tmp_buf_bpp - 10;
++		horizontal_backporch_byte =
++			mtk_dsi_porch_bytes(dsi->host.dev, "HBP",
++					    vm->hback_porch, dsi_tmp_buf_bpp, 10);
+ 	else
+-		horizontal_backporch_byte = (vm->hback_porch + vm->hsync_len) *
+-					    dsi_tmp_buf_bpp - 10;
++		horizontal_backporch_byte =
++			mtk_dsi_porch_bytes(dsi->host.dev, "HBP",
++					    vm->hback_porch + vm->hsync_len,
++					    dsi_tmp_buf_bpp, 10);
+ 
+ 	data_phy_cycles = timing->lpx + timing->da_hs_prepare +
+ 			  timing->da_hs_zero + timing->da_hs_exit + 3;
+@@ -565,26 +834,128 @@
  	writel(horizontal_frontporch_byte, dsi->regs + DSI_HFP_WC);
  }
  
@@ -2703,7 +2826,7 @@
  }
  
  static void mtk_dsi_start(struct mtk_dsi *dsi)
-@@ -607,6 +929,11 @@
+@@ -607,6 +978,11 @@
  {
  	u32 inten = LPRX_RD_RDY_INT_FLAG | CMD_DONE_INT_FLAG | VM_DONE_INT_FLAG;
  
@@ -2715,7 +2838,7 @@
  	writel(inten, dsi->regs + DSI_INTEN);
  }
  
-@@ -691,6 +1018,134 @@
+@@ -691,6 +1067,138 @@
  	}
  }
  
@@ -2767,8 +2890,12 @@
 +	u32 val;
 +
 +	mtk_dsi_mask(dsi, DSI_INTSTA, FRAME_DONE_INT_FLAG, 0);
-+	readl_poll_timeout(dsi->regs + DSI_INTSTA, val, val & FRAME_DONE_INT_FLAG,
-+			   100, 70 * USEC_PER_MSEC);
++	ret = readl_poll_timeout(dsi->regs + DSI_INTSTA, val,
++				 val & FRAME_DONE_INT_FLAG,
++				 100, 70 * USEC_PER_MSEC);
++	if (ret)
++		dev_warn_once(dsi->host.dev,
++			      "no frame end before stopping the video\n");
 +
 +	mtk_dsi_set_cmd_mode(dsi);
 +	if (second)
@@ -2850,7 +2977,7 @@
  static int mtk_dsi_poweron(struct mtk_dsi *dsi)
  {
  	struct device *dev = dsi->host.dev;
-@@ -700,20 +1155,38 @@
+@@ -700,20 +1208,38 @@
  	if (++dsi->refcount != 1)
  		return 0;
  
@@ -2893,7 +3020,7 @@
  	}
  
  	phy_power_on(dsi->phy);
-@@ -735,20 +1208,45 @@
+@@ -735,20 +1261,45 @@
  	if (dsi->driver_data->has_shadow_ctl)
  		writel(FORCE_COMMIT | BYPASS_SHADOW,
  		       dsi->regs + dsi->driver_data->reg_shadow_dbg_off);
@@ -2940,18 +3067,26 @@
  err_refcount:
  	dsi->refcount--;
  	return ret;
-@@ -756,6 +1254,10 @@
+@@ -756,6 +1307,18 @@
  
  static void mtk_dsi_poweroff(struct mtk_dsi *dsi)
  {
 +	/* It stays off when it could not get its power domain */
-+	if (dsi->driver_data->polled && !dsi->refcount)
++	if (dsi->driver_data->polled && !dsi->refcount) {
++		/*
++		 * This used to return silently, which hid an unbalanced
++		 * poweron/poweroff pair. Only the deferred poweron failure makes
++		 * an early poweroff legitimate, so say it once.
++		 */
++		dev_warn_once(dsi->host.dev,
++			      "poweroff without a poweron (refcount already 0)\n");
 +		return;
++	}
 +
  	if (WARN_ON(dsi->refcount == 0))
  		return;
  
-@@ -769,9 +1271,12 @@
+@@ -769,9 +1332,12 @@
  	 * mtk_dsi_start() needs to be called in mtk_output_dsi_enable(),
  	 * after dsi is fully set.
  	 */
@@ -2966,7 +3101,7 @@
  	mtk_dsi_reset_engine(dsi);
  	mtk_dsi_lane0_ulp_mode_enter(dsi);
  	mtk_dsi_clk_ulp_mode_enter(dsi);
-@@ -785,6 +1290,9 @@
+@@ -785,6 +1351,9 @@
  
  	phy_power_off(dsi->phy);
  
@@ -2976,7 +3111,7 @@
  	dsi->lanes_ready = false;
  }
  
-@@ -793,8 +1301,7 @@
+@@ -793,8 +1362,7 @@
  	if (dsi->enabled)
  		return;
  
@@ -2986,7 +3121,7 @@
  
  	dsi->enabled = true;
  }
-@@ -804,6 +1311,14 @@
+@@ -804,6 +1372,14 @@
  	if (!dsi->enabled)
  		return;
  
@@ -3001,7 +3136,7 @@
  	dsi->enabled = false;
  }
  
-@@ -825,6 +1340,17 @@
+@@ -825,6 +1401,17 @@
  	struct mtk_dsi *dsi = bridge_to_dsi(bridge);
  
  	drm_display_mode_to_videomode(adjusted, &dsi->vm);
@@ -3019,7 +3154,7 @@
  }
  
  static void mtk_dsi_bridge_atomic_disable(struct drm_bridge *bridge,
-@@ -832,7 +1358,9 @@
+@@ -832,7 +1419,9 @@
  {
  	struct mtk_dsi *dsi = bridge_to_dsi(bridge);
  
@@ -3029,7 +3164,7 @@
  }
  
  static void mtk_dsi_bridge_atomic_enable(struct drm_bridge *bridge,
-@@ -840,10 +1368,10 @@
+@@ -840,10 +1429,10 @@
  {
  	struct mtk_dsi *dsi = bridge_to_dsi(bridge);
  
@@ -3044,7 +3179,7 @@
  }
  
  static void mtk_dsi_bridge_atomic_pre_enable(struct drm_bridge *bridge,
-@@ -853,12 +1381,35 @@
+@@ -853,12 +1442,35 @@
  	struct drm_device *drm = bridge->dev;
  	int ret;
  
@@ -3083,7 +3218,7 @@
  }
  
  static void mtk_dsi_bridge_atomic_post_disable(struct drm_bridge *bridge,
-@@ -866,7 +1417,17 @@
+@@ -866,7 +1478,17 @@
  {
  	struct mtk_dsi *dsi = bridge_to_dsi(bridge);
  
@@ -3102,7 +3237,7 @@
  }
  
  static enum drm_mode_status
-@@ -875,14 +1436,45 @@
+@@ -875,14 +1497,45 @@
  			  const struct drm_display_mode *mode)
  {
  	struct mtk_dsi *dsi = bridge_to_dsi(bridge);
@@ -3149,7 +3284,7 @@
  
  	return MODE_OK;
  }
-@@ -904,14 +1496,40 @@
+@@ -904,14 +1557,40 @@
  {
  	struct mtk_dsi *dsi = dev_get_drvdata(dev);
  
@@ -3190,7 +3325,7 @@
  }
  
  static int mtk_dsi_encoder_init(struct drm_device *drm, struct mtk_dsi *dsi)
-@@ -964,11 +1582,23 @@
+@@ -964,11 +1643,23 @@
  	struct drm_device *drm = data;
  	struct mtk_dsi *dsi = dev_get_drvdata(dev);
  
@@ -3217,7 +3352,7 @@
  }
  
  static void mtk_dsi_unbind(struct device *dev, struct device *master,
-@@ -976,7 +1606,11 @@
+@@ -976,7 +1667,11 @@
  {
  	struct mtk_dsi *dsi = dev_get_drvdata(dev);
  
@@ -3230,7 +3365,7 @@
  }
  
  static const struct component_ops mtk_dsi_component_ops = {
-@@ -995,6 +1629,15 @@
+@@ -995,6 +1690,15 @@
  	dsi->lanes = device->lanes;
  	dsi->format = device->format;
  	dsi->mode_flags = device->mode_flags;
@@ -3246,7 +3381,7 @@
  	dsi->next_bridge = devm_drm_of_get_bridge(dev, dev->of_node, 1, 0);
  	if (IS_ERR(dsi->next_bridge)) {
  		ret = PTR_ERR(dsi->next_bridge);
-@@ -1009,10 +1652,13 @@
+@@ -1009,10 +1713,13 @@
  
  	drm_bridge_add(&dsi->bridge);
  
@@ -3261,7 +3396,7 @@
  		return ret;
  	}
  
-@@ -1025,7 +1671,10 @@
+@@ -1025,7 +1732,10 @@
  	struct mtk_dsi *dsi = host_to_dsi(host);
  
  	component_del(host->dev, &mtk_dsi_component_ops);
@@ -3273,7 +3408,7 @@
  	return 0;
  }
  
-@@ -1108,6 +1757,116 @@
+@@ -1108,6 +1818,116 @@
  	}
  }
  
@@ -3390,7 +3525,7 @@
  static ssize_t mtk_dsi_host_send_cmd(struct mtk_dsi *dsi,
  				     const struct mipi_dsi_msg *msg, u8 flag)
  {
-@@ -1122,32 +1881,41 @@
+@@ -1122,32 +1942,41 @@
  		return 0;
  }
  
@@ -3440,7 +3575,7 @@
  	if (ret)
  		goto restore_dsi_mode;
  
-@@ -1185,14 +1953,32 @@
+@@ -1185,14 +2014,32 @@
  		 recv_cnt, *((u8 *)(msg->tx_buf)));
  
  restore_dsi_mode:
@@ -3477,7 +3612,7 @@
  static const struct mipi_dsi_host_ops mtk_dsi_ops = {
  	.attach = mtk_dsi_host_attach,
  	.detach = mtk_dsi_host_detach,
-@@ -1203,7 +1989,6 @@
+@@ -1203,7 +2050,6 @@
  {
  	struct mtk_dsi *dsi;
  	struct device *dev = &pdev->dev;
@@ -3485,7 +3620,7 @@
  	int ret;
  
  	dsi = devm_drm_bridge_alloc(dev, struct mtk_dsi, bridge,
-@@ -1212,6 +1997,8 @@
+@@ -1212,6 +2058,8 @@
  		return PTR_ERR(dsi);
  
  	dsi->driver_data = of_device_get_match_data(dev);
@@ -3494,7 +3629,7 @@
  
  	dsi->engine_clk = devm_clk_get(dev, "engine");
  	if (IS_ERR(dsi->engine_clk))
-@@ -1236,9 +2023,9 @@
+@@ -1236,9 +2084,9 @@
  	if (IS_ERR(dsi->phy))
  		return dev_err_probe(dev, PTR_ERR(dsi->phy), "Failed to get MIPI-DPHY\n");
  
@@ -3507,7 +3642,7 @@
  
  	dsi->host.ops = &mtk_dsi_ops;
  	dsi->host.dev = dev;
-@@ -1247,17 +2034,19 @@
+@@ -1247,17 +2095,19 @@
  
  	platform_set_drvdata(pdev, dsi);
  
@@ -3534,7 +3669,7 @@
  	dsi->bridge.of_node = dev->of_node;
  	dsi->bridge.type = DRM_MODE_CONNECTOR_DSI;
  
-@@ -1310,8 +2099,33 @@
+@@ -1310,8 +2160,33 @@
  	.support_per_frame_lp = true,
  };
  
@@ -3725,9 +3860,9 @@
 +void opd_tddi_touch_stop(void);
 +
 +#endif /* _OPD_TDDI_H */
---- a/drivers/gpu/drm/panel/opd-touch-p1.c
+--- /dev/null
 +++ b/drivers/gpu/drm/panel/opd-touch-p1.c
-@@ -0,0 +1,3763 @@
+@@ -0,0 +1,3876 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * opd_touch_spi - OPD2407 (MT6897) NT36532 firmware download over the
@@ -4105,6 +4240,19 @@
 +module_param(irq_drain, int, 0444);
 +MODULE_PARM_DESC(irq_drain, "1=read and discard one report before enable_irq() (default 1)");
 +
++/*
++ * IRQ storm guard. Without video the NT36532 firmware has no vsync/TE to sync
++ * to (DPMS off, reset in flight) and can keep the IRQ line asserted forever, one
++ * unparsable frame after the other; an unbounded threaded handler then eats the
++ * CPU until the touch watchdog hard resets the whole TDDI die, display
++ * included.  After this many consecutive bad frames the IRQ is masked and only
++ * a later panel prepare/reload enables it again.
++ */
++#define OPD_TP_IRQ_STORM_MAX	16
++static int irq_storm_max = OPD_TP_IRQ_STORM_MAX;
++module_param(irq_storm_max, int, 0444);
++MODULE_PARM_DESC(irq_storm_max, "consecutive unparsable frames before the IRQ is masked (0=off, default 16)");
++
 +static int max_x = 2800;
 +module_param(max_x, int, 0444);
 +MODULE_PARM_DESC(max_x, "reported ABS_MT_POSITION_X maximum (panel pixels, default 2800)");
@@ -4356,6 +4504,9 @@
 +	u32 irq_count;
 +	u32 csum_errors;
 +	u32 reports;
++	/* consecutive frames that could not be parsed (IRQ storm guard) */
++	u32 bad_streak;
++	bool irq_storm;
 +	/* IRQ was disabled by the panel side (TDDI reset in progress) */
 +	bool irq_off;
 +
@@ -4782,6 +4933,22 @@
 +{
 +	struct opd_tp *tp = data;
 +	u32 cleanup = 0;
++
++	/*
++	 * The panel owns the TDDI rails and reset line while it is prepared:
++	 * asserting RESET and dropping AVDD here would kill a display that is
++	 * still running (the panel driver only enables them back on its next
++	 * prepare).  Only this driver's own state is undone then.
++	 */
++	if (opd_tddi_panel_is_prepared()) {
++		pr_info(TAG ": cleanup: panel still prepared, leaving TDDI power alone\n");
++		tp->rst_rel = false;
++		tp->avdd_on = false;
++		tp->vtp_on = false;
++		opd_unprep(tp);
++		opd_pinmux_restore(tp);
++		return;
++	}
 +
 +	if (tp->rst_rel || tp->avdd_on || tp->vtp_on) {
 +		pr_info(TAG ": cleanup: assert reset, AVDD off, VTP back to %u\n",
@@ -6227,12 +6394,16 @@
 + */
 +static u8 *opd_tp_fw_buf;
 +static u32 opd_tp_fw_len;
++/* Serialises the cache with the panel-reload workqueue and the sysfs store */
++static DEFINE_MUTEX(opd_tp_fw_lock);
 +
 +static void opd_tp_fw_uncache(void)
 +{
++	mutex_lock(&opd_tp_fw_lock);
 +	vfree(opd_tp_fw_buf);
 +	opd_tp_fw_buf = NULL;
 +	opd_tp_fw_len = 0;
++	mutex_unlock(&opd_tp_fw_lock);
 +}
 +
 +static int opd_tp_fw_cache(void)
@@ -6241,45 +6412,55 @@
 +	loff_t sz, pos = 0;
 +	ssize_t got;
 +	u8 *buf;
++	int ret = 0;
++
++	mutex_lock(&opd_tp_fw_lock);
 +
 +	if (opd_tp_fw_buf)
-+		return 0;
++		goto out;
 +	if (!fw_path || !*fw_path) {
 +		pr_err(TAG ": empty fw_path\n");
-+		return -EINVAL;
++		ret = -EINVAL;
++		goto out;
 +	}
 +
 +	f = filp_open(fw_path, O_RDONLY, 0);
 +	if (IS_ERR(f)) {
 +		pr_info(TAG ": firmware %s not visible here (%ld), retrying later\n",
 +			fw_path, PTR_ERR(f));
-+		return PTR_ERR(f);
++		ret = PTR_ERR(f);
++		goto out;
 +	}
 +	sz = i_size_read(file_inode(f));
 +	if (sz <= NVT_IMG_HDR_OFF || sz > NVT_IMG_MAX) {
 +		pr_err(TAG ": bad file size %lld\n", sz);
 +		filp_close(f, NULL);
-+		return -EINVAL;
++		ret = -EINVAL;
++		goto out;
 +	}
 +	buf = vmalloc(sz);
 +	if (!buf) {
 +		pr_err(TAG ": vmalloc(%lld) failed\n", sz);
 +		filp_close(f, NULL);
-+		return -ENOMEM;
++		ret = -ENOMEM;
++		goto out;
 +	}
 +	got = kernel_read(f, buf, sz, &pos);
 +	filp_close(f, NULL);
 +	if (got != sz) {
 +		pr_err(TAG ": read %zd of %lld\n", got, sz);
 +		vfree(buf);
-+		return -EIO;
++		ret = -EIO;
++		goto out;
 +	}
 +
 +	opd_tp_fw_buf = buf;
 +	opd_tp_fw_len = (u32)sz;
 +	pr_info(TAG ": firmware cached from %s (%u bytes)\n", fw_path,
 +		opd_tp_fw_len);
-+	return 0;
++out:
++	mutex_unlock(&opd_tp_fw_lock);
++	return ret;
 +}
 +
 +static int nvt_fw_download(struct opd_tp *tp)
@@ -6654,6 +6835,38 @@
 + * Threaded handler (IRQF_ONESHOT): all SPI traffic happens here, in process
 + * context, under tp->lock.  One 110-byte frame = one CS assertion.
 + */
++
++/*
++ * Called from the threaded handler for every frame it could not use.  Masks the
++ * IRQ after irq_storm_max consecutive bad frames so an asserted line in a mode
++ * where the firmware cannot sync (video stopped) cannot spin the handler until
++ * the touch watchdog resets the die.  disable_irq_nosync() is the only safe
++ * variant here: disable_irq() would wait for this very handler to return.
++ */
++static void opd_tp_bad_frame(struct opd_tp *tp, struct device *dev,
++			     const char *why)
++{
++	if (irq_storm_max <= 0)
++		return;
++
++	if (++tp->bad_streak < irq_storm_max)
++		return;
++
++	if (tp->irq_requested && !tp->irq_off) {
++		disable_irq_nosync(tp->irq);
++		tp->irq_off = true;
++	}
++	if (!tp->irq_storm) {
++		tp->irq_storm = true;
++		dev_warn(dev,
++			 TAG ": %u bad frames in a row (%s), masking touch IRQ until the panel is prepared again\n",
++			 tp->bad_streak, why);
++	} else {
++		dev_warn_ratelimited(dev, TAG ": bad frame (%s), IRQ still masked\n",
++				     why);
++	}
++}
++
 +static irqreturn_t opd_tp_irq_thread(int irq, void *dev_id)
 +{
 +	struct opd_tp *tp = dev_id;
@@ -6674,6 +6887,7 @@
 +	if (ret) {
 +		dev_err_ratelimited(dev, TAG ": report read failed %d (irq %u)\n",
 +				    ret, tp->irq_count);
++		opd_tp_bad_frame(tp, dev, "read failed");
 +		return IRQ_HANDLED;
 +	}
 +	tp->reports++;
@@ -6688,8 +6902,10 @@
 +		if (verbose)
 +			dev_info(dev, TAG ": csum-bad raw %*phN\n",
 +				 NVT_POINT_DATA_LEN, rpt);
-+		if (check_csum)
++		if (check_csum) {
++			opd_tp_bad_frame(tp, dev, "checksum");
 +			return IRQ_HANDLED;
++		}
 +	}
 +
 +	/* vendor nvt_wdt_fw_recovery(): the first 6 bytes become 0xFD/0xFE */
@@ -6703,6 +6919,7 @@
 +			dev_warn_ratelimited(dev,
 +					     TAG ": fw watchdog/reset pattern 0x%02x\n",
 +					     rpt[0]);
++			opd_tp_bad_frame(tp, dev, "fw watchdog");
 +			return IRQ_HANDLED;
 +		}
 +	}
@@ -6752,6 +6969,12 @@
 +	if (verbose && tp->reports <= NVT_VERBOSE_REPORTS)
 +		dev_info(dev, TAG ": frame #%u: %d finger(s), status=0x%02x\n",
 +			 tp->reports, fingers, rpt[0] & 0x07);
++
++	/* A frame we could parse: the line is behaving, clear the guard. */
++	if (tp->bad_streak) {
++		tp->bad_streak = 0;
++		tp->irq_storm = false;
++	}
 +
 +	return IRQ_HANDLED;
 +}
@@ -6840,6 +7063,9 @@
 +	}
 +
 +	enable_irq(irq);
++	tp->bad_streak = 0;
++	tp->irq_storm = false;
++	tp->irq_off = false;
 +	dev_info(dev, TAG ": irq %d requested (GPIO%d, type=%d) and enabled\n",
 +		 irq, irq_gpio >= 0 ? irq_gpio : 9, irq_type);
 +	return 0;
@@ -6994,13 +7220,21 @@
 +	int ret;
 +
 +	/*
-+	 * The panel reset already reset the die; make the sequence explicit.
-+	 * Re-read the rails/PMIC state first: opd_power_on() relies on
-+	 * tp->vtp_entry, which opd_precondition() fills in.
++	 * No reset pulse here.  This runs from the panel's prepare path
++	 * (opd_tddi_panel_prepared() -> opd_tp_panel_reload()), and the panel
++	 * driver has already asserted and released the TDDI reset in its
++	 * init_sequence.  The old 2.1 ms GPIO60 low pulse was therefore a
++	 * second, asynchronous reset of the die, fired after the panel's init
++	 * sequence and often while the video was already running: it wiped the
++	 * panel state and could black-screen the display.  Only the reset
++	 * release below stays, so the line is high for the download.
 +	 */
-+	w32(tp->pio, PIO_DOUT1_CLR, BIT(28));
-+	wmb();
-+	usleep_range(2100, 2600);
++	if (!opd_tddi_panel_is_prepared()) {
++		/* Not a panel prepare: the die may still be in reset. */
++		w32(tp->pio, PIO_DOUT1_CLR, BIT(28));
++		wmb();
++		usleep_range(2100, 2600);
++	}
 +
 +	/*
 +	 * Only the first bring-up establishes the rails.  A later panel reset
@@ -7086,6 +7320,9 @@
 +			nvt_read_reg(tp, NVT_EVENT_BUF_ADDR, rpt, sizeof(rpt));
 +			mutex_unlock(&tp->lock);
 +		}
++		/* The die has been reset and reloaded: the line is sane again. */
++		tp->bad_streak = 0;
++		tp->irq_storm = false;
 +		enable_irq(tp->irq);
 +		tp->irq_off = false;
 +	}
@@ -7273,6 +7510,10 @@
 +		raw_max_y = 1;
 +	if (irq_gpio < -1)
 +		irq_gpio = -1;
++	if (irq_storm_max < 0)
++		irq_storm_max = 0;
++	if (irq_storm_max > 4096)
++		irq_storm_max = 4096;
 +
 +	/* speed_hz=0 keeps the DT value; anything else is applied before the
 +	 * first frame so long 1025-byte reads/writes run at the swept clock.
@@ -7406,6 +7647,13 @@
 +
 +	if (!nvt_fw_running(tp)) {
 +		if (!input_force) {
++			/*
++			 * Keep the device reachable even though the firmware is
++			 * not running: without this the TDDI glue finds no
++			 * device and every later panel prepare is a permanent
++			 * no-op instead of retrying the download.
++			 */
++			opd_tp_global = tp;
 +			pr_err(TAG ": input NOT registered: firmware is not running (0x1FB151 != 0xA*) and input_force=0\n");
 +			return 0;
 +		}
@@ -7491,9 +7739,9 @@
 +MODULE_AUTHOR("OPD2407 bring-up");
 +MODULE_DESCRIPTION("OPD2407 NT36532: SPI-core firmware download + NVTCapacitive MT-B input (no DT change); P1 adds E3/E4/E5 jump diagnostics");
 +MODULE_LICENSE("GPL");
---- a/drivers/gpu/drm/panel/panel-novatek-nt36532-main.c
+--- /dev/null
 +++ b/drivers/gpu/drm/panel/panel-novatek-nt36532-main.c
-@@ -0,0 +1,1312 @@
+@@ -0,0 +1,1344 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Novatek NT36532 DriverIC panels driver
@@ -7739,6 +7987,19 @@
 +	return dsi_ctx.accum_err;
 +}
 +
++/*
++ * Called through drm_panel_disable() by panel_bridge_atomic_disable(), which
++ * the atomic helpers run for the last bridge of the chain first: this happens
++ * before mtk_dsi_bridge_atomic_disable() stops the video.  Quiescing the touch
++ * IRQ here closes the window where the NT36532 firmware has no vsync/TE to
++ * sync to but keeps raising IRQs, the DPMS-off IRQ storm hard reset.
++ */
++static int nt36532_disable(struct drm_panel *panel)
++{
++	opd_tddi_touch_stop();
++	return 0;
++}
++
 +static int nt36532_unprepare(struct drm_panel *panel)
 +{
 +	struct nt36532 *ctx = to_nt36532(panel);
@@ -7796,6 +8057,7 @@
 +
 +static const struct drm_panel_funcs nt36532_panel_funcs = {
 +	.prepare = nt36532_prepare,
++	.disable = nt36532_disable,
 +	.unprepare = nt36532_unprepare,
 +	.get_modes = nt36532_get_modes,
 +};
@@ -7972,6 +8234,13 @@
 +	.bits_per_component = 8,
 +	.bits_per_pixel = 8 << 4,
 +	.block_pred_enable = true,
++	/*
++	 * Per link, like the oplus config: each host drives half of the 3000
++	 * pixel line and the whole 2120 line height.  Without these the DSC
++	 * encoder and the PPS are computed from a 0 width/height.
++	 */
++	.pic_width = 1500,
++	.pic_height = 2120,
 +};
 +
 +static const struct panel_mode *nt36532_get_current_mode(struct nt36532 *ctx)
@@ -8124,7 +8393,7 @@
 +	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x65, 0x52);
 +	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x73, 0x52);
 +	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x84, 0x1c, 0x1c, 0x1c);
-+	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xff, 0x10);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0x10);
 +	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xfb, 0x01);
 +	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_TEAR_ON, 0x00);
 +	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x3b,
@@ -8501,6 +8770,17 @@
 +	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfb, 0x01);	/* vendor:453 */
 +	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb2, 0x91);	/* vendor:454 */
 +	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb3, 0x40);	/* vendor:455 */
++	/*
++	 * DSC enable.  The vendor's oplus table omits 0x90/0x91 because the
++	 * panel leaves its bootloader with these already armed, but this
++	 * driver resets the panel (oplus_reset) right before the table, and a
++	 * reset restores the panel defaults.  The MTK host consumes the pixel
++	 * stream as compressed for both links (dsc_config/mtk_dsi PS DSC), so
++	 * tell the panel so too, like the csot and boe paths do.  The
++	 * rate-control block 0x91 is left to the panel's own table.
++	 */
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x90, 0x03);	/* DSC enable */
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x9d, 0x01);	/* DSC PPS on */
 +	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0x10);	/* vendor:457 */
 +	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfb, 0x01);	/* vendor:458 */
 +	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x3b, 0x03, 0xc6, 0x1a, 0x0a, 0x0a, 0x00);	/* vendor:459 */

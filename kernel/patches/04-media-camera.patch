@@ -1,6 +1,18 @@
 --- a/drivers/media/i2c/hi846.c
 +++ b/drivers/media/i2c/hi846.c
-@@ -15,9 +15,28 @@
+@@ -6,18 +6,39 @@
+ #include <linux/delay.h>
+ #include <linux/gpio/consumer.h>
+ #include <linux/i2c.h>
++#include <linux/list.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/pm.h>
+ #include <linux/property.h>
+ #include <linux/regulator/consumer.h>
++#include <linux/slab.h>
+ #include <media/v4l2-ctrls.h>
  #include <media/v4l2-device.h>
  #include <media/v4l2-fwnode.h>
  
@@ -15,22 +27,21 @@
  #define HI846_RGB_DEPTH			10
  
 +/*
-+ * The 3264x2448 mode needs a 288 MHz link frequency.  The OPD2407 DTS
-+ * currently lists only 80/200 MHz, so the standard DT validation would
-+ * reject the full-resolution mode at probe time even though the vendor
-+ * camera stack runs this exact sensor at 288 MHz.  Allow it explicitly
-+ * until the DTS grows the third entry; the parameter stays writable so the
-+ * check can be restored once the DTS is fixed.
++ * The 3264x2448 mode needs a 288 MHz link frequency.  The OPD2407 DTS lists
++ * it (patch-dts.py adds the third entry), so the standard DT validation
++ * works.  The bypass stays available for boards whose DTS has not been
++ * updated yet, but it is opt-in: silently accepting a frequency the DT does
++ * not describe hides a real integration error.
 + */
-+static bool allow_unsupported_link_freq = true;
-+module_param(allow_unsupported_link_freq, bool, 0644);
++static bool allow_unsupported_link_freq;
++module_param(allow_unsupported_link_freq, bool, 0444);
 +MODULE_PARM_DESC(allow_unsupported_link_freq,
-+		 "accept link frequencies missing from DT (needed for 3264x2448)");
++		 "accept link frequencies missing from DT (debug; OPD2407 DTS lists 288 MHz)");
 +
  /* Frame length lines / vertical timings */
  #define HI846_REG_FLL			0x0006
  #define HI846_FLL_MAX			0xffff
-@@ -386,7 +405,13 @@
+@@ -386,7 +407,13 @@
  	{HI846_REG_UNKNOWN_005C,		0x2101},
  	{HI846_REG_FLL,				0x09de},
  	{HI846_REG_LLP,				0x0ed8},
@@ -45,7 +56,7 @@
  	{HI846_REG_BINNING_MODE,		0x0022},
  	{HI846_REG_HBIN_MODE,			0x0000},
  	{HI846_REG_UNKNOWN_0A24,		0x0000},
-@@ -760,7 +785,7 @@
+@@ -760,7 +787,7 @@
  	{0x005c, 0x2101},
  	{0x0006, 0x09de},
  	{0x0008, 0x0ed8},
@@ -54,14 +65,21 @@
  	{0x000c, 0x0022},
  	{0x0a22, 0x0000},
  	{0x0a24, 0x0000},
-@@ -958,6 +983,19 @@
+@@ -958,6 +985,26 @@
  	{HI846_REG_TG_ENABLE,			0x0100},
  };
  
 +/*
 + * Vendor (OPlus) 1280x720/4-lane table writes these too; upstream hi846
-+ * omits them.  Test whether they restore CSI2 frame start/end packets.
++ * omits them.  It was an experiment to see whether they restore CSI2 frame
++ * start/end packets; the 1280x720 stream already works without them, so the
++ * sequence stays off unless explicitly enabled for a bring-up session.
 + */
++static bool vendor_1280x720_fixup;
++module_param(vendor_1280x720_fixup, bool, 0444);
++MODULE_PARM_DESC(vendor_1280x720_fixup,
++		 "debug: apply the untested vendor 1280x720 MIPI register fixup");
++
 +static const struct hi846_reg hi846_vendor_1280x720_fixup[] = {
 +	{0x0040, 0x0200},
 +	{0x0042, 0x0100},
@@ -74,7 +92,7 @@
  static const struct hi846_reg mode_1632x1224_config[] = {
  	{HI846_REG_MODE_SELECT,			0x0000},
  	{HI846_REG_Y_ODD_INC_FOBP,		0x3311},
-@@ -1027,6 +1065,63 @@
+@@ -1027,6 +1074,63 @@
  	{HI846_REG_TG_ENABLE,			0x0100},
  };
  
@@ -138,7 +156,7 @@
  static const char * const hi846_test_pattern_menu[] = {
  	"Disabled",
  	"Solid Colour",
-@@ -1042,9 +1137,11 @@
+@@ -1042,9 +1146,11 @@
  
  #define FREQ_INDEX_640	0
  #define FREQ_INDEX_1280	1
@@ -150,7 +168,7 @@
  };
  
  static const struct hi846_reg_list hi846_init_regs_list_2lane = {
-@@ -1134,6 +1231,31 @@
+@@ -1134,6 +1240,31 @@
  			.width = 1632 * 2,
  			.height = 1224 * 2,
  		},
@@ -182,7 +200,139 @@
  	}
  };
  
-@@ -1354,9 +1476,17 @@
+@@ -1150,6 +1281,123 @@
+ 
+ #define HI846_NUM_SUPPLIES ARRAY_SIZE(hi846_supply_names)
+ 
++/*
++ * Shared-rail bookkeeping.
++ *
++ * The rear HI846 takes vdda from the MT6368 VTP regulator (a 1.8..2.8 V
++ * rail the vendor stack shares with other camera/touch loads); the front
++ * sensor's vdda is a fixed 2.8 V regulator (regulator-cam1-avdd).  The
++ * regulator core reference-counts enable/disable but not the voltage, so a
++ * plain "set 1.8 V in power_off()" browns out any other user of a shared
++ * rail that is still streaming, and is simply refused by a fixed-voltage
++ * supply.  Count the users of each distinct supply node and only restore
++ * the previous voltage when the last user powers down.
++ */
++struct hi846_rail_user {
++	struct list_head node;
++	struct device_node *np;	/* DT node of the regulator */
++	unsigned int users;
++	int orig_uv;		/* voltage before the first user raised it */
++};
++
++static LIST_HEAD(hi846_rail_users);
++static DEFINE_MUTEX(hi846_rail_users_lock);
++
++/* Caller must hold hi846_rail_users_lock. */
++static struct hi846_rail_user *hi846_rail_find(struct device_node *np)
++{
++	struct hi846_rail_user *u;
++
++	list_for_each_entry(u, &hi846_rail_users, node)
++		if (u->np == np)
++			return u;
++	return NULL;
++}
++
++/*
++ * Raise the supply to the sensor's 2.8 V and take a reference.  Returns 0 on
++ * success; the caller must pair it with hi846_rail_drop().
++ */
++static int hi846_rail_raise(struct device *dev, struct regulator *reg,
++			    const char *supply)
++{
++	struct device_node *np;
++	struct hi846_rail_user *u;
++	int ret;
++
++	np = of_parse_phandle(dev->of_node, supply, 0);
++	if (!np) {
++		/* No phandle (ACPI or a hand-built fwnode): nothing is shared. */
++		return regulator_set_voltage(reg, 2800000, 2800000);
++	}
++
++	mutex_lock(&hi846_rail_users_lock);
++	u = hi846_rail_find(np);
++	if (!u) {
++		u = kzalloc(sizeof(*u), GFP_KERNEL);
++		if (!u) {
++			mutex_unlock(&hi846_rail_users_lock);
++			of_node_put(np);
++			return -ENOMEM;
++		}
++		u->np = np;
++		list_add(&u->node, &hi846_rail_users);
++	} else {
++		/* Our own reference is redundant with the one the entry keeps. */
++		of_node_put(np);
++	}
++
++	if (!u->users) {
++		/* Remember where the rail was so the last user restores it. */
++		u->orig_uv = regulator_get_voltage(reg);
++		ret = regulator_set_voltage(reg, 2800000, 2800000);
++		if (ret) {
++			/* Nothing raised: do not leave an empty entry behind. */
++			list_del(&u->node);
++			of_node_put(u->np);
++			kfree(u);
++			mutex_unlock(&hi846_rail_users_lock);
++			return ret;
++		}
++	}
++	u->users++;
++	mutex_unlock(&hi846_rail_users_lock);
++
++	return 0;
++}
++
++/* Release a reference taken by hi846_rail_raise(); last user restores 1.8 V. */
++static void hi846_rail_drop(struct device *dev, struct regulator *reg,
++			    const char *supply)
++{
++	struct device_node *np;
++	struct hi846_rail_user *u;
++
++	np = of_parse_phandle(dev->of_node, supply, 0);
++	if (!np) {
++		regulator_set_voltage(reg, 1800000, 1800000);
++		return;
++	}
++
++	mutex_lock(&hi846_rail_users_lock);
++	u = hi846_rail_find(np);
++	if (!u || !u->users) {
++		mutex_unlock(&hi846_rail_users_lock);
++		of_node_put(np);
++		return;
++	}
++	if (!--u->users) {
++		int uv = u->orig_uv > 0 ? u->orig_uv : 1800000;
++
++		regulator_set_voltage(reg, uv, uv);
++		list_del(&u->node);
++		of_node_put(u->np);
++		kfree(u);
++	}
++	mutex_unlock(&hi846_rail_users_lock);
++	of_node_put(np);
++}
++
+ struct hi846 {
+ 	struct gpio_desc *rst_gpio;
+ 	struct gpio_desc *shutdown_gpio;
+@@ -1170,6 +1418,7 @@
+ 	struct mutex mutex; /* protect cur_mode, streaming and chip access */
+ 	const struct hi846_mode *cur_mode;
+ 	bool streaming;
++	bool vdda_raised;	/* holds a hi846_rail_raise() reference */
+ };
+ 
+ static inline struct hi846 *to_hi846(struct v4l2_subdev *sd)
+@@ -1354,9 +1603,17 @@
  	}
  
  	ret = pm_runtime_get_if_in_use(&client->dev);
@@ -201,7 +351,7 @@
  	switch (ctrl->id) {
  	case V4L2_CID_ANALOGUE_GAIN:
  		ret = hi846_write_reg(hi846, HI846_REG_ANALOG_GAIN, ctrl->val);
-@@ -1396,7 +1526,7 @@
+@@ -1396,7 +1653,7 @@
  		break;
  
  	default:
@@ -210,7 +360,7 @@
  		break;
  	}
  
-@@ -1416,6 +1546,7 @@
+@@ -1416,6 +1673,7 @@
  	int ret;
  	struct i2c_client *client = v4l2_get_subdevdata(&hi846->sd);
  	struct v4l2_fwnode_device_properties props;
@@ -218,7 +368,7 @@
  
  	ctrl_hdlr = &hi846->ctrl_handler;
  	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 10);
-@@ -1470,6 +1601,25 @@
+@@ -1470,6 +1728,25 @@
  				     V4L2_CID_TEST_PATTERN,
  				     ARRAY_SIZE(hi846_test_pattern_menu) - 1,
  				     0, 0, hi846_test_pattern_menu);
@@ -244,13 +394,19 @@
  	if (ctrl_hdlr->error) {
  		dev_err(&client->dev, "v4l ctrl handler error: %d\n",
  			ctrl_hdlr->error);
-@@ -1525,6 +1675,54 @@
+@@ -1525,6 +1802,60 @@
  	return ret;
  }
  
-+static int dump_regs;
-+module_param(dump_regs, int, 0644);
-+MODULE_PARM_DESC(dump_regs, "dump hi846 registers before/after starting the stream");
++/*
++ * Debug: dump the whole register map around stream start.  Reading sensor
++ * registers while MIPI is active wedges the i2c bus on this board, so the
++ * knob is read-only at runtime and off by default; enable it on the module
++ * command line only.
++ */
++static bool dump_regs;
++module_param(dump_regs, bool, 0444);
++MODULE_PARM_DESC(dump_regs, "debug: dump hi846 registers before starting the stream");
 +
 +static const u16 hi846_dump_addrs[] = {
 +	0x0000, 0x0001, 0x0002, 0x0004, 0x0006, 0x0008, 0x000a, 0x000c,
@@ -299,11 +455,12 @@
  static int hi846_start_streaming(struct hi846 *hi846)
  {
  	struct i2c_client *client = v4l2_get_subdevdata(&hi846->sd);
-@@ -1557,6 +1755,20 @@
+@@ -1557,6 +1888,21 @@
  		return ret;
  	}
  
-+	if (hi846->nr_lanes == 4 && hi846->cur_mode->width == 1280) {
++	if (vendor_1280x720_fixup && hi846->nr_lanes == 4 &&
++	    hi846->cur_mode->width == 1280) {
 +		struct hi846_reg_list fixup = {
 +			.num_of_regs = ARRAY_SIZE(hi846_vendor_1280x720_fixup),
 +			.regs = hi846_vendor_1280x720_fixup,
@@ -320,7 +477,7 @@
  	hi846_set_video_mode(hi846, hi846->cur_mode->fps);
  
  	ret = __v4l2_ctrl_handler_setup(hi846->sd.ctrl_handler);
-@@ -1577,6 +1789,9 @@
+@@ -1577,6 +1923,9 @@
  	if (!(val & BIT(2)))
  		dev_info(&client->dev, "visible pixel width and height is 0\n");
  
@@ -330,7 +487,7 @@
  	ret = hi846_write_reg(hi846, HI846_REG_MODE_SELECT,
  			      HI846_MODE_STREAMING);
  	if (ret) {
-@@ -1584,6 +1799,12 @@
+@@ -1584,6 +1933,12 @@
  		return ret;
  	}
  
@@ -343,7 +500,7 @@
  	hi846->streaming = 1;
  
  	dev_dbg(&client->dev, "%s: started streaming successfully\n", __func__);
-@@ -1630,12 +1851,34 @@
+@@ -1630,11 +1985,38 @@
  
  static int hi846_power_on(struct hi846 *hi846)
  {
@@ -351,16 +508,23 @@
 +	int ret, i;
  
 -	ret = regulator_bulk_enable(HI846_NUM_SUPPLIES, hi846->supplies);
+-	if (ret < 0)
+-		return ret;
 +	/*
-+	 * VDDA shares the MT6368 VTP rail with the touch panel, whose IOVDD
-+	 * must stay at 1.8 V.  Raise the rail to the sensor's 2.8 V only for
-+	 * as long as the sensor is powered.
++	 * VDDA: raise it to 2.8 V under a shared reference count so a second
++	 * user of the same rail does not get its voltage reprogrammed.  The
++	 * front sensor's rail is a fixed 2.8 V regulator, where the raise is a
++	 * no-op and the matching drop restores its previous (2.8 V) value.
 +	 */
-+	ret = regulator_set_voltage(hi846->supplies[1].consumer,
-+				    2800000, 2800000);
- 	if (ret < 0)
- 		return ret;
- 
++	if (!hi846->vdda_raised) {
++		ret = hi846_rail_raise(hi846->sd.dev,
++				       hi846->supplies[1].consumer,
++				       "vdda-supply");
++		if (ret < 0)
++			return ret;
++		hi846->vdda_raised = true;
++	}
++
 +	/*
 +	 * Follow the vendor HI846 sequence used by OPD2407: keep RESETB
 +	 * asserted while the rails come up, wait ~1 ms between rails and
@@ -376,11 +540,10 @@
 +			goto err_reg;
 +		usleep_range(1000, 1500);
 +	}
-+
+ 
  	ret = clk_prepare_enable(hi846->clock);
  	if (ret < 0)
- 		goto err_reg;
-@@ -1643,22 +1886,26 @@
+@@ -1643,22 +2025,28 @@
  	if (hi846->shutdown_gpio)
  		gpiod_set_value_cansleep(hi846->shutdown_gpio, 0);
  
@@ -399,7 +562,9 @@
 +	while (--i >= 0)
 +		regulator_disable(hi846->supplies[i].consumer);
 +
-+	regulator_set_voltage(hi846->supplies[1].consumer, 1800000, 1800000);
++	hi846_rail_drop(hi846->sd.dev, hi846->supplies[1].consumer,
++			"vdda-supply");
++	hi846->vdda_raised = false;
  
  	return ret;
  }
@@ -411,21 +576,29 @@
  	if (hi846->rst_gpio)
  		gpiod_set_value_cansleep(hi846->rst_gpio, 1);
  
-@@ -1666,7 +1913,12 @@
+@@ -1666,7 +2054,20 @@
  		gpiod_set_value_cansleep(hi846->shutdown_gpio, 1);
  
  	clk_disable_unprepare(hi846->clock);
 -	return regulator_bulk_disable(HI846_NUM_SUPPLIES, hi846->supplies);
 +	ret = regulator_bulk_disable(HI846_NUM_SUPPLIES, hi846->supplies);
 +
-+	/* Hand the shared VTP rail back to the touch panel at 1.8 V. */
-+	regulator_set_voltage(hi846->supplies[1].consumer, 1800000, 1800000);
++	/*
++	 * Hand the shared VTP rail back at 1.8 V only when this sensor was
++	 * the one holding it up and no other user (the other HI846, the touch
++	 * panel) still needs 2.8 V.
++	 */
++	if (hi846->vdda_raised) {
++		hi846_rail_drop(hi846->sd.dev, hi846->supplies[1].consumer,
++				"vdda-supply");
++		hi846->vdda_raised = false;
++	}
 +
 +	return ret;
  }
  
  static int __maybe_unused hi846_suspend(struct device *dev)
-@@ -1695,6 +1947,7 @@
+@@ -1695,6 +2096,7 @@
  	struct v4l2_mbus_framefmt *mf = &format->format;
  	struct i2c_client *client = v4l2_get_subdevdata(sd);
  	const struct hi846_datafmt *fmt = hi846_find_datafmt(mf->code);
@@ -433,7 +606,7 @@
  	u32 tgt_fps;
  	s32 vblank_def, h_blank;
  
-@@ -1709,33 +1962,41 @@
+@@ -1709,33 +2111,41 @@
  		return 0;
  	}
  
@@ -489,7 +662,7 @@
  	dev_dbg(&client->dev, "%s: found mode: %dx%d\n", __func__,
  		hi846->cur_mode->width, hi846->cur_mode->height);
  
-@@ -1945,8 +2206,8 @@
+@@ -1945,8 +2355,8 @@
  	return 0;
  }
  
@@ -500,7 +673,7 @@
  {
  	const s64 *freqs = hi846_link_freqs;
  	int freqs_count = ARRAY_SIZE(hi846_link_freqs);
-@@ -1956,8 +2217,15 @@
+@@ -1956,8 +2366,15 @@
  		for (j = 0; j < ep->nr_of_link_frequencies; j++)
  			if (freqs[i] == ep->link_frequencies[j])
  				break;
@@ -517,7 +690,7 @@
  	}
  
  	return 0;
-@@ -2003,7 +2271,7 @@
+@@ -2003,7 +2420,7 @@
  	}
  
  	/* Check that link frequences for all the modes are in device tree */
@@ -574,9 +747,9 @@
 +mtk-vcp-venc-y := mtk_vcp_venc.o mtk_vcp_venc_hw.o mtk_vcp_venc_dma.o
 +obj-$(CONFIG_VIDEO_MEDIATEK_VCP_DEC) += mtk-vcp-vdec.o
 +mtk-vcp-vdec-y := mtk_vcp_vdec.o mtk_vcp_vdec_hw.o mtk_vcp_vdec_drv.o
---- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec.c
+--- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec.c
-@@ -0,0 +1,1072 @@
+@@ -0,0 +1,1106 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* MT6895 firmware protocol for the stateful decoder frontend. */
 +#include <linux/atomic.h>
@@ -817,7 +990,14 @@
 +		read = (read + 1) % 64;
 +	}
 +	WRITE_ONCE(r->read, cpu_to_le32(read));
-+	WRITE_ONCE(r->count, 0);
++	/*
++	 * Recompute the depth from the producer's commit pointer instead of
++	 * zeroing count (the old behaviour raced with entries the firmware
++	 * appended while this drain ran and hid them until the next
++	 * notification).
++	 */
++	write = le32_to_cpu(READ_ONCE(r->write));
++	WRITE_ONCE(r->count, cpu_to_le32((write + 64 - read) % 64));
 +	return 0;
 +}
 +
@@ -868,7 +1048,13 @@
 +		read = (read + 1) % 64;
 +	}
 +	WRITE_ONCE(r->read, cpu_to_le32(read));
-+	WRITE_ONCE(r->count, 0);
++	/*
++	 * Same as the frame rings: recompute the depth from the producer's
++	 * commit pointer instead of zeroing count, so entries appended while
++	 * this drain ran are not hidden.
++	 */
++	write = le32_to_cpu(READ_ONCE(r->write));
++	WRITE_ONCE(r->count, cpu_to_le32((write + 64 - read) % 64));
 +	dma_wmb();
 +	return 0;
 +}
@@ -1106,10 +1292,23 @@
 + */
 +void mtk_vcp_vdec_engine_destroy(struct mtk_vcp_vdec_engine *engine)
 +{
++	bool leaked;
++
 +	if (!engine)
 +		return;
 +	mtk_vcp_ipi_unregister(engine->vcp, MTK_VCP_DECODER);
-+	WARN_ON(!list_empty(&engine->sessions));
++	/*
++	 * A session still on the list means a caller leaked
++	 * mtk_vcp_vdec_destroy().  Freeing the engine would leave those
++	 * sessions dereferencing freed memory (they take engine->lock and walk
++	 * engine->sessions), so leak the engine and report instead: a leak is
++	 * recoverable, a use-after-free is not.
++	 */
++	mutex_lock(&engine->lock);
++	leaked = !list_empty(&engine->sessions);
++	mutex_unlock(&engine->lock);
++	if (WARN_ON(leaked))
++		return;
 +	kfree(engine);
 +}
 +EXPORT_SYMBOL_GPL(mtk_vcp_vdec_engine_destroy);
@@ -1636,11 +1835,19 @@
 +	mutex_lock(&d->engine->lock);
 +	list_del(&d->list);
 +	mutex_unlock(&d->engine->lock);
++	/*
++	 * Take the same lock the receive path uses to touch d->allocations:
++	 * dec_memory() runs from the IPI callback under rx_lock, so walking
++	 * the list without it is the asymmetric case (a late callback could
++	 * kfree an entry we are also freeing).
++	 */
++	mutex_lock(&d->rx_lock);
 +	list_for_each_entry_safe(a, next, &d->allocations, list) {
 +		d->ops->free(d->priv, a->type, &a->mem);
 +		list_del(&a->list);
 +		kfree(a);
 +	}
++	mutex_unlock(&d->rx_lock);
 +	kfree(d);
 +	VCPDBG("destroy: released\n");
 +	return 0;
@@ -2980,9 +3187,9 @@
 +}
 +
 +#endif
---- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_drv.c
+--- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_drv.c
-@@ -0,0 +1,3458 @@
+@@ -0,0 +1,3466 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Stateful V4L2 decoding through the MT6895 VCP firmware. */
 +#include <linux/atomic.h>
@@ -6297,6 +6504,14 @@
 +	d->hw = mtk_vcp_vdec_hw_create(pdev, d->vcp, d->ube_dev);
 +	if (IS_ERR(d->hw))
 +		return PTR_ERR(d->hw);
++	/*
++	 * Ordered on purpose: v4l2_m2m runs one job at a time for the whole
++	 * device, and the firmware protocol has one in-flight command, so a
++	 * second worker could only race it.  A 5 s-class stall therefore
++	 * holds up the next session; fixing that needs a per-session VCP
++	 * channel and an on-device test, so it is left documented rather
++	 * than guessed at.
++	 */
 +	d->queue = alloc_ordered_workqueue("mtk-vcp-vdec", WQ_MEM_RECLAIM | WQ_FREEZABLE);
 +	if (!d->queue)
 +		return -ENOMEM;

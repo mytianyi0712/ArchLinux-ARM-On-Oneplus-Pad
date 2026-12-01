@@ -607,13 +607,33 @@
 +#endif /* _DT_BINDINGS_CLK_MEDIATEK_MT6897_H */
 --- a/include/dt-bindings/memory/mtk-memory-port.h
 +++ b/include/dt-bindings/memory/mtk-memory-port.h
-@@ -6,11 +6,24 @@
+@@ -3,14 +3,44 @@
+  * Copyright (c) 2020 MediaTek Inc.
+  * Author: Yong Wu <yong.wu@mediatek.com>
+  */
++/*
++ * Two encodings live in this one header, and they are not interchangeable.
++ *
++ *   MTK_M4U_ID(larb, port)        mainline: 6-bit larb << 5 | 5-bit port.
++ *                                 Fits in 16 bits, decoded by MTK_M4U_TO_LARB /
++ *                                 MTK_M4U_TO_PORT.
++ *   MTK_M4U_PORT_ID(tab, dom, ...)
++ *                                 vendor: tab[23:20] | dom[19:16] |
++ *                                 larb[10:5] | port[4:0]. MTK_M4U_TO_DOM and
++ *                                 MTK_M4U_TO_TAB only mean anything here.
++ *
++ * Feeding a vendor id to MTK_M4U_TO_LARB silently returns the wrong larb
++ * (bits 15:5 instead of 10:5), and a mainline id passed to a vendor parser
++ * lands in the wrong domain. Check which one a user expects before touching
++ * either.  MT6897 uses the vendor encoding (see GET_DOM_ID_LEGACY in
++ * mtk_iommu.c / mtk_iommu_mt6895.c); the mainline larb drivers use the other.
++ */
  #ifndef __DT_BINDINGS_MEMORY_MTK_MEMORY_PORT_H_
  #define __DT_BINDINGS_MEMORY_MTK_MEMORY_PORT_H_
  
 -#define MTK_LARB_NR_MAX			32
 +#define MTK_LARB_NR_MAX			64
- 
++
 +
 +#define MTK_M4U_DOM_NR_MAX		16
 +#define MTK_M4U_TAB_NR_MAX		16
@@ -623,7 +643,7 @@
 +
 +#define MTK_M4U_PORT_ID(tab, dom, larb, port)	(((tab & 0xf) << 20) | ((dom & 0xf) << 16) |\
 +						((larb & 0x3f) << 5) | (port & 0x1f))
-+
+ 
 +#define MTK_M4U_DOM_ID(dom, larb, port)	MTK_M4U_PORT_ID(TAB_ID, dom, larb, port)
  #define MTK_M4U_ID(larb, port)		(((larb) << 5) | (port))
 -#define MTK_M4U_TO_LARB(id)		(((id) >> 5) & 0x1f)

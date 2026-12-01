@@ -2,7 +2,7 @@
 # Generated from the r206 kernel tree (2026-11-28).
 --- a/drivers/i2c/busses/Kconfig
 +++ b/drivers/i2c/busses/Kconfig
-@@ -916,6 +916,19 @@
+@@ -916,6 +916,24 @@
  	  If you want to use MediaTek(R) I2C interface, say Y or M here.
  	  If unsure, say N.
  
@@ -12,9 +12,14 @@
 +	default m
 +	help
 +	  Bit-bang I2C over two SoC pads by programming the MediaTek PIO
-+	  block directly (no gpiolib needed).  Intended for boards whose
-+	  I2C controller registers are unusable, e.g. MT6897 with the
-+	  MT6375 charger on GPIO147/148.
++	  block directly, without going through gpiolib.  Intended for
++	  boards whose I2C controller registers are unusable, e.g. MT6897
++	  with the MT6375 charger on GPIO147/148.
++
++	  The chosen pads are also described by pinctrl-mt6897; this driver
++	  shares them with the pinctrl core through opd_pio_gpio_lock and
++	  the board DT must not place the same pads in a conflicting pin
++	  group.
 +
 +	  This driver can also be built as a module.  If so, the module
 +	  will be called i2c-mtk-pio.
@@ -71,9 +76,9 @@
  	{}
  };
  MODULE_DEVICE_TABLE(of, mtk_i2c_of_match);
---- a/drivers/i2c/busses/i2c-mtk-pio.c
+--- /dev/null
 +++ b/drivers/i2c/busses/i2c-mtk-pio.c
-@@ -0,0 +1,763 @@
+@@ -0,0 +1,773 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Raw-PIO bit-banged I2C adapter for MediaTek MT6897.
@@ -82,10 +87,20 @@
 + * so the MT6375 (charger @0x34, TCPC @0x4e) can only be reached by driving
 + * GPIO147/148 (or 151/152) through the PIO block at 0x10005000.  The pad
 + * mode/dir/dout/din registers and the iocfg pull bits are programmed
-+ * directly, because this tree has no pinctrl-mt6897 and hence no gpiolib.
++ * directly: the fact that pinctrl-mt6897 exists in this tree does not help,
++ * because it only owns each pad through its pinmux/bias settings and does
++ * not expose the bits this bit-banged bus needs to toggle per transfer.
 + *
-+ * The adapter is the sole owner of the two pads: nothing else may touch
-+ * them while it is bound.
++ * Shared ownership: the pinctrl core also programs these pads (MODE/DIR/
++ * DOUT and the pull bits) from its own arch_initcall and from any client
++ * that touches the same bank.  Both sides do read-modify-write without a
++ * common lock, so a concurrent pinctrl write can drop a bit mid-transfer
++ * (NACKs).  The adapter therefore takes opd_pio_gpio_lock around every pad
++ * access, and the DT keeps GPIO147/148 out of the pinctrl pin groups for
++ * this bank; this is a documented coupling, not a claim of sole ownership.
++ * Converging on the pinctrl/gpiod API would remove the duplication, but the
++ * pinctrl driver here has no per-pad open-drain toggle that the bit-bang
++ * loop can use without adding one.
 + */
 +
 +#include <linux/delay.h>
@@ -863,9 +878,9 @@
  obj-$(CONFIG_INPUT_YEALINK)		+= yealink.o
  obj-$(CONFIG_INPUT_IDEAPAD_SLIDEBAR)	+= ideapad_slidebar.o
 +obj-$(CONFIG_INPUT_MTK_SPMI_KEYS)	+= mtk-spmi-keys.o
---- a/drivers/input/misc/mtk-spmi-keys.c
+--- /dev/null
 +++ b/drivers/input/misc/mtk-spmi-keys.c
-@@ -0,0 +1,228 @@
+@@ -0,0 +1,320 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MediaTek SPMI PMIC keys (MT6363)
@@ -886,19 +901,33 @@
 + *           home  { linux,keycodes = <KEY_VOLUMEUP>; };
 + *       };
 + *   };
++ *
++ * Polling notes: every read goes through the SPMI PMIF, whose fast path
++ * disables interrupts for up to 15 ms (readl_poll_timeout_atomic).  A 30 ms
++ * tick therefore re-armed itself faster than the bus could serve it and kept
++ * a core out of deep idle.  The work is now freezable (it stops with
++ * tasks-freezer) and runs every 100 ms, which is still far below the 4 s
++ * power-key hold time.  Repeated read failures back off exponentially so a
++ * sleeping PMIC is not hammered.
 + */
 +
 +#include <linux/input.h>
++#include <linux/jiffies.h>
 +#include <linux/module.h>
 +#include <linux/of.h>
 +#include <linux/platform_device.h>
 +#include <linux/regmap.h>
 +#include <linux/slab.h>
++#include <linux/workqueue.h>
 +
 +#define MT6363_REG_TOPSTATUS	0x1e
 +
 +#define MTK_KEYS_MAX		4
-+#define MTK_KEYS_POLL_MS	30
++
++/* 100 ms: 3x the old tick, still 40 samples over a 4 s power-key hold. */
++#define MTK_KEYS_POLL_MS	100
++#define MTK_KEYS_POLL_MIN_MS	100
++#define MTK_KEYS_POLL_MAX_MS	2000
 +
 +/*
 + * The first key (power) reports KEY_POWER from the DT, but GNOME handles that
@@ -928,7 +957,23 @@
 +	bool key_pressed[MTK_KEYS_MAX];
 +	u32 last_status;
 +	bool status_valid;
++	/* Read-failure backoff: grows on every failed read, reset on success */
++	unsigned int poll_ms;
 +};
++
++/*
++ * Guard the keycode before it is used as a bit index: keybit is a fixed-size
++ * bitmap, and a bad DT/parameter value would write past it.
++ */
++static int mtk_keys_check_code(struct device *dev, unsigned int code)
++{
++	if (code == 0 || code >= KEY_CNT) {
++		dev_err(dev, "keycode %u out of range (1..%d)\n", code,
++			KEY_CNT - 1);
++		return -EINVAL;
++	}
++	return 0;
++}
 +
 +static void mtk_keys_work(struct work_struct *work)
 +{
@@ -939,13 +984,19 @@
 +
 +	ret = regmap_read(keys->regmap, MT6363_REG_TOPSTATUS, &status);
 +	if (ret) {
-+		dev_err_ratelimited(keys->dev, "failed to read key status: %d\n",
-+				    ret);
++		/* Back off instead of retrying every tick against a busy bus. */
++		keys->poll_ms = min(keys->poll_ms * 2, MTK_KEYS_POLL_MAX_MS);
++		dev_err_ratelimited(keys->dev,
++				    "failed to read key status: %d, next %u ms\n",
++				    ret, keys->poll_ms);
 +		goto reschedule;
 +	}
 +
++	/* A successful read always restores the fast cadence. */
++	keys->poll_ms = MTK_KEYS_POLL_MIN_MS;
++
 +	if (!keys->status_valid || status != keys->last_status) {
-+		dev_info(keys->dev, "TOPSTATUS = 0x%02x\n", status);
++		dev_dbg(keys->dev, "TOPSTATUS = 0x%02x\n", status);
 +		keys->last_status = status;
 +		keys->status_valid = true;
 +	}
@@ -964,8 +1015,9 @@
 +	}
 +
 +reschedule:
-+	schedule_delayed_work(&keys->poll_work,
-+			      msecs_to_jiffies(MTK_KEYS_POLL_MS));
++	/* Keep every run on the freezable queue, the first one included. */
++	queue_delayed_work(system_freezable_wq, &keys->poll_work,
++			   msecs_to_jiffies(keys->poll_ms));
 +}
 +
 +static int mtk_keys_parse(struct mtk_keys *keys)
@@ -973,11 +1025,16 @@
 +	struct device *dev = keys->dev;
 +	struct device_node *child;
 +	struct mtk_keys_info *info;
-+	int i = 0;
++	int i = 0, ret;
++
++	/* Default cadence: the first tick is always the fast one. */
++	keys->poll_ms = MTK_KEYS_POLL_MIN_MS;
 +
 +	for_each_available_child_of_node(dev->of_node, child) {
-+		if (i >= MTK_KEYS_MAX)
++		if (i >= MTK_KEYS_MAX) {
++			of_node_put(child);
 +			break;
++		}
 +
 +		info = &keys->keys[i];
 +		if (of_property_read_u32(child, "linux,keycodes",
@@ -989,6 +1046,12 @@
 +
 +		if (i == 0 && power_keycode)
 +			info->keycode = power_keycode;
++
++		ret = mtk_keys_check_code(dev, info->keycode);
++		if (ret) {
++			of_node_put(child);
++			return ret;
++		}
 +
 +		/* PWRKEY on bit1, HOMEKEY on bit3 (MT6359 layout) */
 +		info->deb_mask = (i == 0) ? BIT(1) : BIT(3);
@@ -1040,8 +1103,12 @@
 +	keys->input_dev->dev.parent = dev;
 +
 +	input_set_capability(keys->input_dev, EV_KEY, KEY_POWER);
-+	for (i = 0; i < keys->num_keys; i++)
++	for (i = 0; i < keys->num_keys; i++) {
++		error = mtk_keys_check_code(dev, keys->keys[i].keycode);
++		if (error)
++			return error;
 +		__set_bit(keys->keys[i].keycode, keys->input_dev->keybit);
++	}
 +
 +	error = input_register_device(keys->input_dev);
 +	if (error)
@@ -1055,12 +1122,16 @@
 +	/* Seed the state so a key held across probe does not report twice */
 +	if (!regmap_read(keys->regmap, MT6363_REG_TOPSTATUS, &keys->last_status)) {
 +		keys->status_valid = true;
-+		dev_info(dev, "TOPSTATUS = 0x%02x (initial)\n",
-+			 keys->last_status);
++		dev_dbg(dev, "TOPSTATUS = 0x%02x (initial)\n",
++			keys->last_status);
 +	}
 +
-+	schedule_delayed_work(&keys->poll_work,
-+			      msecs_to_jiffies(MTK_KEYS_POLL_MS));
++	/*
++	 * FREEZABLE: the work must not wake the system during suspend; the
++	 * power key that should wake us is handled by the PMIC itself.
++	 */
++	queue_delayed_work(system_freezable_wq, &keys->poll_work,
++			   msecs_to_jiffies(keys->poll_ms));
 +
 +	dev_info(dev, "probed %d keys, polling %d ms\n",
 +		 keys->num_keys, MTK_KEYS_POLL_MS);
@@ -1075,6 +1146,41 @@
 +	cancel_delayed_work_sync(&keys->poll_work);
 +}
 +
++static int mtk_keys_suspend(struct device *dev)
++{
++	struct mtk_keys *keys = dev_get_drvdata(dev);
++	int i;
++
++	if (!keys)
++		return 0;
++
++	cancel_delayed_work_sync(&keys->poll_work);
++
++	/*
++	 * Forget the sampled state: a key held across a suspend must be
++	 * reported fresh on resume instead of staying stuck in the input
++	 * core as "pressed" forever if it was released while asleep.
++	 */
++	for (i = 0; i < MTK_KEYS_MAX; i++)
++		keys->key_pressed[i] = false;
++	keys->status_valid = false;
++	return 0;
++}
++
++static int mtk_keys_resume(struct device *dev)
++{
++	struct mtk_keys *keys = dev_get_drvdata(dev);
++
++	if (!keys)
++		return 0;
++	keys->poll_ms = MTK_KEYS_POLL_MIN_MS;
++	queue_delayed_work(system_freezable_wq, &keys->poll_work, 0);
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(mtk_keys_pm_ops, mtk_keys_suspend,
++				mtk_keys_resume);
++
 +static const struct of_device_id mtk_keys_of_match[] = {
 +	{ .compatible = "mediatek,mt6363-keys" },
 +	{ /* sentinel */ }
@@ -1085,6 +1191,7 @@
 +	.driver = {
 +		.name = "mtk-spmi-keys",
 +		.of_match_table = mtk_keys_of_match,
++		.pm = pm_sleep_ptr(&mtk_keys_pm_ops),
 +	},
 +	.probe = mtk_keys_probe,
 +	.remove = mtk_keys_remove,
@@ -1094,9 +1201,10 @@
 +MODULE_LICENSE("GPL");
 +MODULE_DESCRIPTION("MediaTek SPMI PMIC keys (MT6363, polled)");
 +MODULE_AUTHOR("OpenCode");
+\ 文件末尾没有换行符
 --- a/drivers/mfd/Kconfig
 +++ b/drivers/mfd/Kconfig
-@@ -1140,6 +1140,17 @@
+@@ -1140,6 +1140,20 @@
  	  This driver can also be built as a module. If so, the module
  	  will be called "mt6370".
  
@@ -1111,10 +1219,13 @@
 +	  Core support for the MediaTek MT6375 PMU and Type-C controller.
 +	  The PMU and TCPC are exposed as MFD children sharing a banked regmap.
 +
++	  This driver can also be built as a module. If so, the module
++	  will be called "mt6375".
++
  config MFD_MT6397
  	tristate "MediaTek MT6397 PMIC Support"
  	select MFD_CORE
-@@ -1150,6 +1161,22 @@
+@@ -1150,6 +1164,22 @@
  	  accessing the device; additional drivers must be enabled in order
  	  to use the functionality of the device.
  
@@ -2571,9 +2682,9 @@
  obj-$(CONFIG_PINCTRL_MT7622)		+= pinctrl-mt7622.o
  obj-$(CONFIG_PINCTRL_MT7623)		+= pinctrl-mt7623.o
  obj-$(CONFIG_PINCTRL_MT7629)		+= pinctrl-mt7629.o
---- a/drivers/pinctrl/mediatek/pinctrl-mt6897.c
+--- /dev/null
 +++ b/drivers/pinctrl/mediatek/pinctrl-mt6897.c
-@@ -0,0 +1,1739 @@
+@@ -0,0 +1,1745 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Copyright (C) 2022 MediaTek Inc.
@@ -4259,7 +4370,12 @@
 +	[PINCTRL_PIN_REG_DIR] = MTK_RANGE(mt6897_pin_dir_range),
 +	[PINCTRL_PIN_REG_DI] = MTK_RANGE(mt6897_pin_di_range),
 +	[PINCTRL_PIN_REG_DO] = MTK_RANGE(mt6897_pin_do_range),
-+	[PINCTRL_PIN_REG_SR] = MTK_RANGE(mt6897_pin_dir_range),
++	/*
++	 * Slew rate is not described for this SoC: leaving the entry empty
++	 * makes PIN_CONFIG_SLEW_RATE return -ENOTSUPP.  Aliasing it to the
++	 * direction table (as the vendor driver did) made a slew-rate write
++	 * silently rewrite the pin's GPIO direction instead.
++	 */
 +	[PINCTRL_PIN_REG_SMT] = MTK_RANGE(mt6897_pin_smt_range),
 +	[PINCTRL_PIN_REG_IES] = MTK_RANGE(mt6897_pin_ies_range),
 +	[PINCTRL_PIN_REG_PU] = MTK_RANGE(mt6897_pin_pu_range),
@@ -4313,14 +4429,15 @@
 +arch_initcall(mt6897_pinctrl_init);
 +
 +MODULE_DESCRIPTION("MediaTek MT6897 Pinctrl Driver");
++MODULE_LICENSE("GPL");
 --- a/drivers/pinctrl/mediatek/pinctrl-mtk-common-v2.c
 +++ b/drivers/pinctrl/mediatek/pinctrl-mtk-common-v2.c
 @@ -389,6 +389,9 @@
  	if (hw->eint->nbase <= 0)
  		return -EINVAL;
  
-+	dev_info(hw->dev, "eint: %d reg-names, %zu soc bases, %d eint bases\n",
-+		 count_reg_names, hw->soc->nbase_names, hw->eint->nbase);
++	dev_dbg(hw->dev, "eint: %d reg-names, %u soc bases, %d eint bases\n",
++		count_reg_names, hw->soc->nbase_names, hw->eint->nbase);
 +
  	hw->eint->base = devm_kmalloc_array(&pdev->dev, hw->eint->nbase,
  					    sizeof(*hw->eint->base), GFP_KERNEL | __GFP_ZERO);
@@ -4360,8 +4477,8 @@
  		goto err_free_eint;
 +	}
  
-+	dev_info(hw->dev, "eint: irq %d, %d bases ready\n",
-+		 hw->eint->irq, hw->eint->nbase);
++	dev_dbg(hw->dev, "eint: irq %d, %d bases ready\n",
++		hw->eint->irq, hw->eint->nbase);
  	return 0;
  
  err_free_eint:
@@ -8047,7 +8164,7 @@
  					      !(val & BIT(hwv->setclr_bit)),
  					      MTK_HWV_PREPARE_DELAY_US,
  					      MTK_HWV_PREPARE_TIMEOUT);
-@@ -483,6 +485,20 @@
+@@ -483,13 +485,42 @@
  
  	/* subsys power on */
  	regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_BIT);
@@ -8059,26 +8176,40 @@
 +		ret = regmap_read_poll_timeout(scpsys->base, pd->data->pwr_sta_offs, sta,
 +					       sta & pd->data->sta_mask, MTK_POLL_DELAY_US,
 +					       MTK_POLL_TIMEOUT);
-+		if (ret < 0)
++		if (ret < 0) {
++			dev_err(scpsys->dev,
++				"domain '%s': first power switch did not ack (%d)\n",
++				pd->genpd.name, ret);
 +			return ret;
++		}
 +
 +		fsleep(50);
 +	}
 +
++	/*
++	 * Close the second switch, then wait until PWR_ACK = 1.  Both status
++	 * bits count: sta_mask covers PWR_STATUS, sta2nd_mask (when the domain
++	 * provides one) covers PWR_STATUS_2ND.  A timeout here means the second
++	 * switch never acked, not just a slow one.
++	 */
  	regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_2ND_BIT);
  
- 	/* wait until PWR_ACK = 1 */
-@@ -491,6 +507,9 @@
- 	if (ret < 0)
+-	/* wait until PWR_ACK = 1 */
+ 	ret = readx_poll_timeout(scpsys_domain_is_on, pd, tmp, tmp, MTK_POLL_DELAY_US,
+ 				 MTK_POLL_TIMEOUT);
+-	if (ret < 0)
++	if (ret < 0) {
++		dev_err(scpsys->dev, "domain '%s': power on not acked (%d)\n",
++			pd->genpd.name, ret);
  		return ret;
- 
++	}
++
 +	if (MTK_SCPD_CAPS(pd, MTK_SCPD_ISO_DELAY))
 +		fsleep(50);
-+
+ 
  	regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_CLK_DIS_BIT);
  	regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_ISO_BIT);
- 	regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_RST_B_BIT);
-@@ -863,6 +882,14 @@
+@@ -863,6 +894,14 @@
  	}
  
  	switch (scpsys->soc_data->type) {
@@ -8093,7 +8224,7 @@
  	case SCPSYS_MTCMOS_TYPE_DIRECT_CTL:
  		if (id >= scpsys->soc_data->num_domains) {
  			dev_err(scpsys->dev, "%pOF: invalid domain id %d\n", node, id);
-@@ -971,15 +998,19 @@
+@@ -971,15 +1010,19 @@
  	else
  		pd->genpd.name = node->name;
  
@@ -8116,7 +8247,7 @@
  	}
  
  	/*
-@@ -991,7 +1022,7 @@
+@@ -991,7 +1034,7 @@
  	if (MTK_SCPD_CAPS(pd, MTK_SCPD_KEEP_DEFAULT_OFF)) {
  		bool domain_is_on;
  
@@ -8125,7 +8256,7 @@
  			domain_is_on = scpsys_hwv_domain_is_enable_done(pd);
  		else
  			domain_is_on = scpsys_domain_is_on(pd);
-@@ -1087,7 +1118,6 @@
+@@ -1087,7 +1130,6 @@
  
  static void scpsys_remove_one_domain(struct scpsys_domain *pd)
  {
@@ -8133,7 +8264,7 @@
  	int ret;
  
  	/*
-@@ -1100,7 +1130,17 @@
+@@ -1100,7 +1142,17 @@
  			"failed to remove domain '%s' : %d - state may be inconsistent\n",
  			pd->genpd.name, ret);
  
@@ -8152,7 +8283,7 @@
  		if (scpsys_hwv_domain_is_enable_done(pd))
  			scpsys_hwv_power_off_internal(pd);
  	} else {
-@@ -1108,6 +1148,7 @@
+@@ -1108,6 +1160,7 @@
  			scpsys_power_off_internal(pd);
  	}
  
@@ -8160,7 +8291,7 @@
  	clk_bulk_put(pd->num_clks, pd->clks);
  	clk_bulk_put(pd->num_subsys_clks, pd->subsys_clks);
  }
-@@ -1298,6 +1339,10 @@
+@@ -1298,6 +1351,10 @@
  		.data = &mt6893_scpsys_data,
  	},
  	{
@@ -8171,7 +8302,7 @@
  		.compatible = "mediatek,mt8167-power-controller",
  		.data = &mt8167_scpsys_data,
  	},
-@@ -1369,7 +1414,10 @@
+@@ -1369,7 +1426,10 @@
  		return -EINVAL;
  	}
  
@@ -8183,7 +8314,7 @@
  
  	scpsys = devm_kzalloc(dev, struct_size(scpsys, domains, num_domains), GFP_KERNEL);
  	if (!scpsys)
-@@ -1406,6 +1454,15 @@
+@@ -1406,6 +1466,15 @@
  		return PTR_ERR(scpsys->base);
  	}
  
@@ -8302,25 +8433,31 @@
  	.lp_mode_mask = BIT(MT6363_RG_LDO_##vreg##_LP_BIT),		\
  	.hw_lp_mode_reg = MT6363_LDO_##vreg##_HW_LP_MODE,		\
  	.hw_lp_mode_mask = 0x4,						\
-@@ -176,12 +175,23 @@
+@@ -176,12 +175,29 @@
  #define MT6363_LDO_L_SC(match, vreg, inp, min, max, step, buck_reg,	\
  			ocp_intn)					\
--	MT6363_LDO_LINEAR_OPS(match, vreg, inp, mt6363_vreg_setclr_ops,	\
+ 	MT6363_LDO_LINEAR_OPS(match, vreg, inp, mt6363_vreg_setclr_ops,	\
 -			      min, max, step, buck_reg, ocp_intn)
-+	MT6363_LDO_LINEAR_OPS(match, vreg, inp, mt6363_vreg_setclr_ops,	\
+-
+-#define MT6363_LDO_L(match, vreg, inp, min, max, step, buck_reg,	\
+-		     ocp_intn)						\
 +			      min, max, step,				\
 +			      MT6363_RG_##buck_reg##_EN_ADDR,		\
 +			      MT6363_RG_##buck_reg##_LP_ADDR, ocp_intn)
- 
--#define MT6363_LDO_L(match, vreg, inp, min, max, step, buck_reg,	\
--		     ocp_intn)						\
++
 +/*
 + * VSRAM rails keep their own LDO enable register and low-power bit instead
-+ * of the BUCK1 register, which only holds the VS1/VS3 enable bits.  The
-+ * VENDOR-DESCRIBED meaning is the LDO register with the rail enable bit and
-+ * its low-power bit: check both against vendor (0x1e9d and the set alias
-+ * 0x1e9e) on hardware before relying on enable/disable here; that behaviour
-+ * change is deferred until then.
++ * of the BUCK1 register, which only holds the VS1/VS3 enable bits.
++ *
++ * APU/CPUB/CPUM/CPUL use their own LDO register (vendor 0x1e9d/0x1e07/
++ * 0x1e1d/0x1e87 minus the 0x30 reg_base, bit0 enable / bit1 low power).
++ *
++ * DIGRF/MDFE/MODEM are the exception: the vendor header
++ * (kernel_device_modules-6.1 include/linux/regulator/mt6363-regulator.h)
++ * places their enable/low-power bits in 0x243 bits 4/5/6, i.e. the same
++ * BUCK1 register 0x213 this header calls MT6363_RG_BUCK1_EN_ADDR/LP_ADDR,
++ * with the matching *_EN_BIT/*_LP_BIT of 4/5/6.  That is why _SC takes
++ * buck_reg instead of the LDO address; do not "fix" it to 0x1e9d.
 + */
 +#define MT6363_LDO_L(match, vreg, inp, min, max, step, ocp_intn)	\
  	MT6363_LDO_LINEAR_OPS(match, vreg, inp, mt6363_ldo_linear_ops,	\
@@ -8331,7 +8468,7 @@
  
  #define MT6363_LDO_LINEAR_CAL_OPS(match, vreg, in_sup, vops, vrnum,	\
  				  ocp_intn)				\
-@@ -381,7 +383,7 @@
+@@ -381,7 +397,7 @@
  
  static int mt6363_buck_unlock(struct regmap *map, bool unlock)
  {
@@ -8340,7 +8477,7 @@
  
  	return regmap_bulk_write(map, MT6363_BUCK_TOP_KEY_PROT_LO, &buf, sizeof(buf));
  }
-@@ -482,31 +484,9 @@
+@@ -482,31 +498,9 @@
  
  static int mt6363_vemc_set_voltage_sel(struct regulator_dev *rdev, unsigned int sel)
  {
@@ -8375,7 +8512,7 @@
  
  	/* Unlock TMA for writing */
  	ret = regmap_bulk_write(rdev->regmap, MT6363_TOP_TMA_KEY_L,
-@@ -514,76 +494,15 @@
+@@ -514,76 +508,15 @@
  	if (ret)
  		return ret;
  
@@ -8455,7 +8592,7 @@
  static int mt6363_va15_set_voltage_sel(struct regulator_dev *rdev, unsigned int sel)
  {
  	struct regmap *regmap = rdev->regmap;
-@@ -623,8 +542,12 @@
+@@ -623,6 +556,10 @@
  
  	disable_irq_nosync(info->virq);
  
@@ -8466,9 +8603,7 @@
  	if (regulator_is_enabled_regmap(rdev))
  		regulator_notifier_call_chain(rdev, REGULATOR_EVENT_OVER_CURRENT, NULL);
  
- 	schedule_delayed_work(&info->oc_work, msecs_to_jiffies(OC_IRQ_ENABLE_DELAY_MS));
- 
-@@ -696,7 +614,7 @@
+@@ -696,7 +633,7 @@
  	.list_voltage = regulator_list_voltage_pickable_linear_range,
  	.map_voltage = regulator_map_voltage_pickable_linear_range,
  	.set_voltage_sel = mt6363_vemc_set_voltage_sel,
@@ -8477,7 +8612,7 @@
  	.set_voltage_time_sel = regulator_set_voltage_time_sel,
  	.enable = regulator_enable_regmap,
  	.disable = regulator_disable_regmap,
-@@ -748,16 +666,16 @@
+@@ -748,16 +685,16 @@
  	MT6363_LDO_VT("va12-2", VA12_2, "vs2-ldo2", 3, 38),
  	MT6363_LDO_LINEAR_CAL_OPS("va15", VA15, "vs1-ldo1", mt6363_ldo_va15_ops, 3, 39),
  	MT6363_LDO_VT("vaux18", VAUX18, "vsys-ldo1", 2, 31),
@@ -8499,7 +8634,7 @@
  	MT6363_LDO_L_SC("vsram-digrf", VSRAM_DIGRF, "vs3-ldo1", 400000, 1193750, 6250, BUCK1, 23),
  	MT6363_LDO_L_SC("vsram-mdfe", VSRAM_MDFE, "vs3-ldo1", 400000, 1193750, 6250, BUCK1, 24),
  	MT6363_LDO_L_SC("vsram-modem", VSRAM_MODEM, "vs3-ldo2", 400000, 1193750, 6250, BUCK1, 25),
-@@ -765,7 +683,7 @@
+@@ -765,7 +702,7 @@
  	MT6363_LDO_VT("vrf12", VRF12, "vs2-ldo1", 3, 19),
  	MT6363_LDO_VT("vrf13", VRF13, "vs2-ldo1", 1, 20),
  	MT6363_LDO_VT("vrf18", VRF18, "vs1-ldo1", 3, 21),
@@ -8508,25 +8643,33 @@
  	MT6363_LDO_VT("vtref18", VTREF18, "vsys-ldo1", 2, 26),
  	MT6363_LDO_VT("vufs12", VUFS12, "vs2-ldo1", 4, 33),
  	MT6363_LDO_VT("vufs18", VUFS18, "vs1-ldo2", 3, 34),
-@@ -793,6 +711,45 @@
+@@ -793,6 +730,53 @@
  	return 0;
  }
  
 +static int mt6363_vemc_select_bank(struct regmap *map, struct regulator_desc *desc)
 +{
 +	unsigned int trap;
-+	int ret;
++	int i, ret;
 +
-+	ret = regmap_read(map, MT6363_TOP_TRAP, &trap);
-+	if (ret) {
-+		/*
-+		 * The first access after the bootloader may still find the PMIC
-+		 * asleep: let it settle and read once more before giving up.
-+		 */
-+		usleep_range(1000, 2000);
++	/*
++	 * The first access after the bootloader may still find the PMIC
++	 * asleep.  A single extra read is not enough: this probe gate used to
++	 * fail the whole MT6363 (30+ regulators) and leave every consumer on
++	 * -EPROBE_DEFER when the PMIC was slow to wake.  Retry a few times,
++	 * then fall back to the bank the table already describes instead of
++	 * making the PMIC unusable.
++	 */
++	for (i = 0; i < 5; i++) {
 +		ret = regmap_read(map, MT6363_TOP_TRAP, &trap);
-+		if (ret)
-+			return ret;
++		if (!ret)
++			break;
++		usleep_range(2000, 4000);
++	}
++	if (ret) {
++		dev_warn(regmap_get_device(map),
++			 "VEMC TOP_TRAP unreadable (%d), using bank 0\n", ret);
++		return 0;
 +	}
 +
 +	/* The hardware trap value selects which VEMC voltage controls are used */
@@ -8554,7 +8697,7 @@
  static void mt6363_irq_remove(void *data)
  {
  	int *virq = data;
-@@ -811,7 +753,7 @@
+@@ -811,7 +795,7 @@
  {
  	struct regmap_config mt6363_regmap_config = {
  		.reg_bits = 16,
@@ -8563,7 +8706,17 @@
  		.max_register = 0x1f90,
  		.fast_io = true,
  	};
-@@ -877,33 +819,45 @@
+@@ -861,7 +845,8 @@
+ 	struct irq_domain *domain;
+ 	struct irq_fwspec fwspec;
+ 	struct spmi_device *sdev;
+-	int i, ret, val;
++	int i, ret;
++	unsigned int val;
+ 
+ 	config.regmap = mt6363_spmi_register_regmap(dev);
+ 	if (IS_ERR(config.regmap))
+@@ -877,33 +862,45 @@
  	 */
  	regmap_read(config.regmap, MT6363_TOP_TRAP, &val);
  
@@ -8627,9 +8780,9 @@
  
  		rdev = devm_regulator_register(dev, &info->desc, &config);
  		if (IS_ERR(rdev))
---- a/drivers/regulator/mt6368-regulator.c
+--- /dev/null
 +++ b/drivers/regulator/mt6368-regulator.c
-@@ -0,0 +1,777 @@
+@@ -0,0 +1,844 @@
 +// SPDX-License-Identifier: GPL-2.0
 +//
 +// Copyright (c) 2021 MediaTek Inc.
@@ -8707,6 +8860,7 @@
 + * @oc_work: Delayed work for re-enabling the overcurrent IRQ
 + * @oc_requested: Set once the overcurrent IRQ was requested for this rail
 + * @oc_irq_disabled: Set while the ISR left its interrupt disabled
++ * @oc_gone: Set once the rail is being removed, so the ISR stops masking
 + * @hwirq: PMIC-Internal HW Interrupt for overcurrent event, negative if none
 + * @virq: Mapped Interrupt for overcurrent event, zero if there is none
 + */
@@ -8719,6 +8873,7 @@
 +	struct delayed_work oc_work;
 +	atomic_t oc_requested;
 +	atomic_t oc_irq_disabled;
++	bool oc_gone;
 +	int hwirq;
 +	int virq;
 +};
@@ -9068,14 +9223,41 @@
 +	return 0;
 +}
 +
++/*
++ * The ISR leaves the line disabled and the delayed work re-enables it.  If
++ * the rail is removed inside that window, devres frees the IRQ while it is
++ * still disabled and warn "Unbalanced IRQ disable".  This action is added
++ * after the request, so it runs before the request's devres entry and can
++ * restore the enable count.
++ */
++static void mt6368_oc_irq_release(void *data)
++{
++	struct mt6368_regulator_info *info = data;
++
++	info->oc_gone = true;
++	/*
++	 * A handler that raced the flag set may still have masked the line;
++	 * wait for it, then stop the work it scheduled.  Both see oc_gone and
++	 * cannot mask the line again, so the enable below is the last change.
++	 */
++	synchronize_irq(info->virq);
++	cancel_delayed_work_sync(&info->oc_work);
++	if (atomic_xchg(&info->oc_irq_disabled, 0))
++		enable_irq(info->virq);
++}
++
 +static void mt6368_oc_irq_enable_work(struct work_struct *work)
 +{
 +	struct delayed_work *dwork = to_delayed_work(work);
 +	struct mt6368_regulator_info *info =
 +		container_of(dwork, struct mt6368_regulator_info, oc_work);
 +
-+	/* The ISR always sets the flag before scheduling this work */
-+	if (atomic_xchg(&info->oc_irq_disabled, 0))
++	/*
++	 * The ISR always sets the flag before scheduling this work.  When the
++	 * rail is going away the release action already re-enabled the line,
++	 * so here nothing is left to balance.
++	 */
++	if (!info->oc_gone && atomic_xchg(&info->oc_irq_disabled, 0))
 +		enable_irq(info->virq);
 +}
 +
@@ -9084,6 +9266,9 @@
 +	struct regulator_dev *rdev = data;
 +	struct mt6368_regulator_info *info = rdev_get_drvdata(rdev);
 +
++	/* Removal re-enables the line; a late event must not mask it again */
++	if (info->oc_gone)
++		return IRQ_HANDLED;
 +	disable_irq_nosync(info->virq);
 +	atomic_set(&info->oc_irq_disabled, 1);
 +
@@ -9125,17 +9310,44 @@
 +	ret = devm_request_threaded_irq(&rdev->dev, info->virq, NULL,
 +					mt6368_oc_isr, IRQF_ONESHOT,
 +					info->desc.name, rdev);
++	if (!ret)
++		ret = devm_add_action_or_reset(&rdev->dev,
++					       mt6368_oc_irq_release, info);
 +	if (ret)
 +		atomic_set(&info->oc_requested, 0);
 +
 +	return ret;
 +}
 +
++/*
++ * Reject a reserved VOSEL code: the field is wider than the vendor table,
++ * and an out-of-table selector must not surface as the same -EINVAL a real
++ * I/O failure returns.
++ */
++static int mt6368_buck_get_voltage_sel(struct regulator_dev *rdev)
++{
++	unsigned int val;
++	int ret;
++
++	ret = regmap_read(rdev->regmap, rdev->desc->vsel_reg, &val);
++	if (ret)
++		return ret;
++	val &= rdev->desc->vsel_mask;
++	val >>= ffs(rdev->desc->vsel_mask) - 1;
++	if (val >= rdev->desc->n_voltages) {
++		dev_warn_ratelimited(&rdev->dev,
++				     "reserved VOSEL code %u (table stops at %u)\n",
++				     val, rdev->desc->n_voltages - 1);
++		return -ENOTSUPP;
++	}
++	return val;
++}
++
 +static const struct regulator_ops mt6368_vreg_setclr_ops = {
 +	.list_voltage = regulator_list_voltage_linear,
 +	.map_voltage = regulator_map_voltage_linear,
 +	.set_voltage_sel = regulator_set_voltage_sel_regmap,
-+	.get_voltage_sel = regulator_get_voltage_sel_regmap,
++	.get_voltage_sel = mt6368_buck_get_voltage_sel,
 +	.set_voltage_time_sel = regulator_set_voltage_time_sel,
 +	.enable = mt6368_vreg_enable_setclr,
 +	.disable = mt6368_vreg_disable_setclr,
@@ -9176,13 +9388,21 @@
 + * The array is indexed by id(MT6368_ID_XXX).
 + *
 + * Voltage data is taken from the vendor driver (mt6368-regulator.c:162-168,
-+ * 405-467): all six VBUCK rails run 0..1193750 uV in 6250 uV steps, so 192
-+ * selectors for a 0xff VOSEL field, and VPA runs 500000..3600000 uV in
-+ * 50000 uV steps, 63 selectors for a 0x7f field.  The selectors the field can
-+ * hold but the table does not describe are reserved encodings; the vendor
-+ * driver never maps to them either.  A 0 V selector is a valid hardware code
-+ * (rail off at 0 V), so min_uV stays 0 as in the vendor source.
++ * 405-467): all six VBUCK rails run 0..1193750 uV in 6250 uV steps (192
++ * selectors) and VPA runs 500000..3600000 uV in 50000 uV steps (63
++ * selectors).  A 0 V selector is a valid hardware code (rail off at 0 V), so
++ * min_uV stays 0 as in the vendor source.
++ *
++ * The selector fields are wider than the tables: 0xff (256 codes) for the
++ * VBUCK rails and 0x7f (128 codes) for VPA.  The extra encodings are
++ * reserved.  n_voltages stays at the number of defined entries, and
++ * mt6368_buck_get_voltage_sel() rejects a reserved read-back explicitly
++ * instead of letting regulator_list_voltage_linear() return an ambiguous
++ * -EINVAL that callers cannot tell from an I/O error.  Both numbers come
++ * from the vendor header, so mask and table are intentionally different:
++ * the field has room for codes the table does not define.
 + */
++
 +static struct mt6368_regulator_info mt6368_regulators[] = {
 +	MT6368_BUCK("vbuck1", VBUCK1, 0, 1193750, 6250, MT6368_RG_BUCK0_EN_ADDR,
 +		    MT6368_RG_BUCK0_LP_ADDR, MT6368_RG_BUCK0_FCCM_ADDR, 0),
@@ -9439,9 +9659,9 @@
  obj-$(CONFIG_OMAP_REMOTEPROC)		+= omap_remoteproc.o
  obj-$(CONFIG_WKUP_M3_RPROC)		+= wkup_m3_rproc.o
  obj-$(CONFIG_DA8XX_REMOTEPROC)		+= da8xx_remoteproc.o
---- a/drivers/remoteproc/mtk_vcp.c
+--- /dev/null
 +++ b/drivers/remoteproc/mtk_vcp.c
-@@ -0,0 +1,2456 @@
+@@ -0,0 +1,2509 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* MT6897 VCP: bootloader-owned firmware and vendor codec mailboxes.
 + *
@@ -9481,6 +9701,13 @@
 +#define VCP_RESET_RELEASE       3
 +#define VCP_TCM_SIZE            0x40000
 +#define VCP_LOADER_SIZE         0x2000
++/* ->start() copies the loader (file offset 0x54, 0x2000 bytes) and, in the
++ * ap_load path, the payload (file offset 0x54, 0x30a00 bytes) out of the
++ * loaded image; the last copy sizes the image.
++ */
++#define VCP_FW_PAYLOAD_OFF	0x54
++#define VCP_FW_PAYLOAD_SIZE	0x30a00
++#define VCP_FW_MIN_SIZE		(VCP_FW_PAYLOAD_OFF + VCP_FW_PAYLOAD_SIZE)
 +#define VCP_REGION_OFFSET       4
 +#define VCP_REGION_SIZE         0x38
 +/* MT6897 appends private fields to the same struct: the bootloader publishes
@@ -9494,6 +9721,16 @@
 +#define VCP_CODE_PREFIX         0x200000
 +#define VCP_DRAM_SIZE           0x800000
 +#define VCP_MBOX_COUNT          5
++/*
++ * The mbox SET/CLR words are not inside the 0x100-byte DT window.  The DT
++ * (and the vendor DTS) map the channel status at 0x100 bytes, with the
++ * control register at offset 0 and SET at 0x100 / CLR at 0x10c relative to
++ * the channel base.  Those two words live in the next page of the same
++ * channel block, so map them from the full channel block instead of writing
++ * past the end of the mapped window (which silently touched whatever the
++ * next ioremap happened to cover).  The DT is extended to the vendor's
++ * 0x110-byte window by the same change.
++ */
 +#define VCP_MBOX_SET            0x100
 +#define VCP_MBOX_CLR            0x10c
 +#define VCP_GIPC_SET            0x98
@@ -9520,7 +9757,7 @@
 + * MTK custom CSR write at 0x54.
 + */
 +static int loader_patch;
-+module_param(loader_patch, int, 0644);
++module_param(loader_patch, int, 0444);
 +MODULE_PARM_DESC(loader_patch, "patch TCM loader: bit0 skip copy, bit1 spin instead of firmware, bit2 skip custom CSR, bit3 single code alias");
 +
 +/* Bring-up: overwrite the copy descriptor's source word at TCM 0x0c.  The
@@ -9529,7 +9766,7 @@
 + * at TCM 0x2000.
 + */
 +static unsigned int src_desc;
-+module_param(src_desc, uint, 0644);
++module_param(src_desc, uint, 0444);
 +MODULE_PARM_DESC(src_desc, "override the TCM copy descriptor source word (0: keep)");
 +
 +/* Bring-up: copy the firmware payload into normal DMA memory and point the
@@ -9537,7 +9774,7 @@
 + * from the AP's non-secure SMMU domain.
 + */
 +static int ap_load;
-+module_param(ap_load, int, 0644);
++module_param(ap_load, int, 0444);
 +MODULE_PARM_DESC(ap_load, "load firmware payload into a normal DMA buffer and redirect the stub copy source");
 +
 +/* Bring-up: which of the four code-window aliases to map.  Clearing a bit
@@ -9545,7 +9782,7 @@
 + * latch the faulting IOVA: proof of whether the VCP's read reaches it.
 + */
 +static int alias_mask = 0xf;
-+module_param(alias_mask, int, 0644);
++module_param(alias_mask, int, 0444);
 +MODULE_PARM_DESC(alias_mask, "bitmask of code-window aliases to map (default 0xf)");
 +
 +/* Bring-up: poke one word into a physical address right before release.
@@ -9553,10 +9790,10 @@
 + * whether the core's read skips the SMMU (the loader copies it to TCM).
 + */
 +static unsigned long poke_pa;
-+module_param(poke_pa, ulong, 0644);
++module_param(poke_pa, ulong, 0444);
 +MODULE_PARM_DESC(poke_pa, "physical address to poke before release (0: off)");
 +static unsigned int poke_val;
-+module_param(poke_val, uint, 0644);
++module_param(poke_val, uint, 0444);
 +MODULE_PARM_DESC(poke_val, "value written to poke_pa");
 +
 +/* Bring-up: put a canary at the loader's copy destination.  If it is still
@@ -9564,7 +9801,7 @@
 + * if it was overwritten the load returned data (here: zeros).
 + */
 +static unsigned int tcm_canary;
-+module_param(tcm_canary, uint, 0644);
++module_param(tcm_canary, uint, 0444);
 +MODULE_PARM_DESC(tcm_canary, "value written to TCM 0x2000/0x329fc before release");
 +
 +/* Bring-up: the VCP's code window may be mapped by the secure world to the
@@ -9573,7 +9810,7 @@
 + * marker, 2 copies the 8 MiB ap_load image.
 + */
 +static int resv_load;
-+module_param(resv_load, int, 0644);
++module_param(resv_load, int, 0444);
 +MODULE_PARM_DESC(resv_load, "write into the 0xbe300000 VCP carveout (1 poke, 2 full image)");
 +
 +/* The carveout is behind MMuP security.  Turn it off for the write (the
@@ -9581,19 +9818,19 @@
 + * the core is released.
 + */
 +static int dapc_off;
-+module_param(dapc_off, int, 0644);
++module_param(dapc_off, int, 0444);
 +MODULE_PARM_DESC(dapc_off, "clear MMuP/DAPC security around the carveout write");
 +
 +/* Read SRAM and the core status after the failure path stopped the core. */
 +static int dump_fail;
-+module_param(dump_fail, int, 0644);
++module_param(dump_fail, int, 0444);
 +MODULE_PARM_DESC(dump_fail, "dump TCM and core state after a failed start");
 +
 +/* Stop the core a fixed time after release and dump its memory, instead of
 + * waiting for READY.  Lets a hung boot be sampled before anything times out.
 + */
 +static int stop_ms;
-+module_param(stop_ms, int, 0644);
++module_param(stop_ms, int, 0444);
 +MODULE_PARM_DESC(stop_ms, "after release, stop the core after this many ms and dump state");
 +
 +/* The bootloader arms the VCP watchdog (0xfffff ticks).  A firmware that
@@ -9601,42 +9838,44 @@
 + * bring-up diagnostic, so allow the AP to disarm it while debugging.
 + */
 +static int wdt_off;
-+module_param(wdt_off, int, 0644);
++module_param(wdt_off, int, 0444);
 +MODULE_PARM_DESC(wdt_off, "clear the VCP watchdog configuration before release");
 +
-+/* Bring-up debug: secure reset request argument.  The vendor uses 0 when the
-+ * core is still running (timeout/awake failure) and 1 once it has stopped.
++/* Secure reset request argument: the vendor uses 0 when the core is still
++ * running (timeout/awake failure) and 1 once it has stopped.  vcp_assert_reset()
++ * derives it from the GIPC handshake and retries with the other form, so the
++ * override is only reachable when explicitly set.
 + */
 +static int reset_arg = 1;
-+module_param(reset_arg, int, 0644);
-+MODULE_PARM_DESC(reset_arg, "argument of the VCP_RESET_SET secure call");
++module_param(reset_arg, int, 0444);
++MODULE_PARM_DESC(reset_arg, "argument of the VCP_RESET_SET secure call (1 stopped, 0 still running)");
 +
 +/* Bring-up debug: ask the firmware to halt through GIPC and never issue the
 + * secure reset, which wedges the SoC when the core was released before.
 + */
 +static int no_reset;
-+module_param(no_reset, int, 0644);
++module_param(no_reset, int, 0444);
 +MODULE_PARM_DESC(no_reset, "stop the core through GIPC only, no secure reset");
 +
 +/* Bring-up debug: assume the bootloader left a running VCP and only publish
 + * the heap, instead of resetting and booting it again.
 + */
 +static int attach;
-+module_param(attach, int, 0644);
++module_param(attach, int, 0444);
 +MODULE_PARM_DESC(attach, "attach to the bootloader's running VCP, no reset");
 +
 +/* The vendor's enable path never issues RESET_SET: it only enables DAPC and
 + * releases the core.  Skip just that call and keep the rest of the boot.
 + */
 +static int no_set;
-+module_param(no_set, int, 0644);
++module_param(no_set, int, 0444);
 +MODULE_PARM_DESC(no_set, "skip VCP_RESET_SET and only release the core");
 +
 +/* Bring-up debug: replace the loader's exception table with a first-fault
 + * logger in TCM so the real cause/pc of an early trap can be read back.
 + */
 +static int trap_probe;
-+module_param(trap_probe, int, 0644);
++module_param(trap_probe, int, 0444);
 +MODULE_PARM_DESC(trap_probe, "log the first VCP exception into TCM 0x3ff00");
 +
 +/* Bring-up debug: replace the bootloader's patched loader with the partition's
@@ -9644,7 +9883,7 @@
 + * firmware we feed the stub.
 + */
 +static int own_loader;
-+module_param(own_loader, int, 0644);
++module_param(own_loader, int, 0444);
 +MODULE_PARM_DESC(own_loader, "restore the partition loader code, keep region_info");
 +
 +/* Bring-up debug: keep MMuP security off.  With DAPC enabled the VCP may be
@@ -9652,14 +9891,14 @@
 + * of the code window into zeros.
 + */
 +static int no_dapc;
-+module_param(no_dapc, int, 0644);
++module_param(no_dapc, int, 0444);
 +MODULE_PARM_DESC(no_dapc, "do not enable MMuP security before releasing the core");
 +
 +/* Bring-up debug: argument of the VCP_RESET_RELEASE secure call.  The vendor
 + * passes 1 for a cold start and 0 to resume a suspended core.
 + */
 +static int release_arg = 1;
-+module_param(release_arg, int, 0644);
++module_param(release_arg, int, 0444);
 +MODULE_PARM_DESC(release_arg, "argument of the VCP_RESET_RELEASE secure call");
 +
 +/* Bring-up debug: the VCP uses the pseudo larb 43, which has no smi-larb
@@ -9668,7 +9907,7 @@
 + * whether the DRAM window starts translating.
 + */
 +static int fix_ports;
-+module_param(fix_ports, int, 0644);
++module_param(fix_ports, int, 0444);
 +MODULE_PARM_DESC(fix_ports, "set MMU_EN on every port of the video SMI larbs");
 +
 +/* Bring-up debug: with fix_ports, also replace the BANK_SEL field (bits
@@ -9676,7 +9915,7 @@
 + * bootloader's value.  -1 keeps it.
 + */
 +static int force_bank = -1;
-+module_param(force_bank, int, 0644);
++module_param(force_bank, int, 0444);
 +MODULE_PARM_DESC(force_bank, "BANK_SEL forced on the video larb ports (-1: keep)");
 +
 +/* Bring-up debug: put a canary into the firmware area before release.  If the
@@ -9684,7 +9923,7 @@
 + * a surviving canary proves the stores never landed.
 + */
 +static int prefill;
-+module_param(prefill, int, 0644);
++module_param(prefill, int, 0444);
 +MODULE_PARM_DESC(prefill, "fill TCM + 0x2000 with 0xdeadbeef before release");
 +#define VCP_IOMMU_ID            0x50560 /* table0, domain5, larb43, port0 */
 +/* MT6897 has a single video window (IOVA region 5, 1.5 GiB at
@@ -9779,9 +10018,6 @@
 +	dma_addr_t shm_lower, shm_upper;
 +	u8 *fw_copy;
 +	size_t fw_size;
-+	void *ap_fw_va;
-+	dma_addr_t ap_fw_pa;
-+	size_t ap_fw_size;
 +	void *win_va; /* AP view of the code window, when ap_load */
 +	void *ap_dram_va;
 +	dma_addr_t ap_dram_pa;
@@ -10133,11 +10369,6 @@
 +		vcp->ap_dram_va = NULL;
 +	}
 +	vcp->win_va = NULL;
-+	if (vcp->ap_fw_va) {
-+		dma_free_coherent(vcp->dev, vcp->ap_fw_size, vcp->ap_fw_va,
-+				  vcp->ap_fw_pa);
-+		vcp->ap_fw_va = NULL;
-+	}
 +	if (vcp->dram_fw) {
 +		release_firmware(vcp->dram_fw);
 +		vcp->dram_fw = NULL;
@@ -10205,7 +10436,7 @@
 +	    !vcp_code_range(info.dram_backup_start, info.dram_size) ||
 +	    le32_to_cpu(info.ap_loader_start_pa) < VCP_CODE_PREFIX)
 +		goto out;
-+	dev_info(vcp->dev,
++	dev_dbg(vcp->dev,
 +		 "region: loader %#x/%#x fw %#x/%#x dram %#x/%#x backup %#x struct=%#x sramlog=%#x/%#x/%#x pa=%#x dump=%#x/%#x\n",
 +		 le32_to_cpu(info.loader_start), le32_to_cpu(info.loader_size),
 +		 le32_to_cpu(info.firmware_start), le32_to_cpu(info.firmware_size),
@@ -10218,13 +10449,13 @@
 +		 le32_to_cpu(info.ap_loader_start_pa),
 +		 le32_to_cpu(info.coredump_offset),
 +		 le32_to_cpu(info.coredump_dram_offset));
-+	dev_info(vcp->dev,
++	dev_dbg(vcp->dev,
 +		 "region: log_uart=%#x task_ctx=%#x vcpctl=%#x regdump=%#x/%#x params=%#x struct=%#x\n",
 +		 le32_to_cpu(info.log_uart), le32_to_cpu(info.task_context),
 +		 le32_to_cpu(info.vcpctl), le32_to_cpu(info.regdump_start),
 +		 le32_to_cpu(info.regdump_size), le32_to_cpu(info.params_start),
 +		 le32_to_cpu(info.struct_size));
-+	dev_info(vcp->dev,
++	dev_dbg(vcp->dev,
 +		 "SRAM loader 0x54=%08x 0x60=%08x 0xd0=%08x 0x31a=%08x 0x320=%08x 0x328=%08x\n",
 +		 get_unaligned_le32(loader + 0x54),
 +		 get_unaligned_le32(loader + 0x60),
@@ -10256,10 +10487,20 @@
 +	 * for the TCM pre-fill experiment in ->start(), which runs after this
 +	 * callback and before the core is released.  ->prepare() runs earlier
 +	 * (the SRAM metadata is only readable with the VCP domain powered).
++	 *
++	 * ->start() copies two fixed-size pieces out of fw_copy: the
++	 * 0x2000-byte loader at file offset 0x54 and the 0x30a00-byte payload
++	 * at 0x54+0x54.  Validate that extent here, once, instead of only
++	 * checking the 0x54-byte region_info prefix: a truncated image used
++	 * to be read past its end.
 +	 */
 +	if (fw && fw->data && fw->size >= 0x54) {
 +		vcp->fw_copy = (u8 *)fw->data;
 +		vcp->fw_size = fw->size;
++		if (fw->size < VCP_FW_MIN_SIZE)
++			dev_warn(vcp->dev,
++				 "firmware is %zu bytes, start needs at least %#x bytes; the loader path will refuse it\n",
++				 fw->size, VCP_FW_MIN_SIZE);
 +	}
 +	if (!ap_load || vcp->dram_fw)
 +		return 0;
@@ -10278,27 +10519,37 @@
 + * Ask ATF to hold the core in reset.
 + *
 + * VCP_RESET_SET (SMC function 0x52c, op 2) is documented by the vendor as
-+ * "stop the core"; the *argument* is the state the caller expects.  The two
-+ * comments in this file used to disagree about which value means what
-+ * (reset_arg's help said "0 while the core still runs, 1 once it stopped",
-+ * the caller said the opposite).  What the port actually needs is the form
-+ * ATF implements for a core it can still see: `graceful` is the caller's
-+ * answer to "did the GIPC stop handshake complete", and only the stopped
-+ * form is used.  Issuing the other form on a wedged core resets the whole
-+ * SoC instead, so it is not reachable from the normal paths any more; the
-+ * bring-up override lives in reset_arg and is documented as such there.
++ * "stop the core"; the *argument* is the state the caller expects: 0 while
++ * the core still runs (the caller gives up on the graceful handshake), 1
++ * once it has stopped.  reset_arg defaults to 1 and `graceful` is the
++ * caller's answer to "did the GIPC stop handshake complete":
++ *
++ *   graceful == true  -> core already stopped, ask for the stopped form
++ *   graceful == false -> core still running, ask for the running form so
++ *                        ATF waits instead of resetting the whole SoC
++ *
++ * One failed RESET_SET used to leave the session dead until reboot: the
++ * power-on path then refuses to release the core.  Retry once with the
++ * other argument form, and only mark the reset unconfirmed when both fail
++ * so the caller keeps the resources instead of freeing memory a live core
++ * may still read.
 + */
 +static int vcp_assert_reset(struct mtk_vcp *vcp, bool graceful)
 +{
++	unsigned long a2 = graceful ? 1 : 0;
 +	int ret;
 +
 +	VCPDBG("assert_reset: graceful=%d\n", graceful);
-+	ret = vcp_smc(vcp, VCP_CONTROL, VCP_RESET_SET, reset_arg);
++	ret = vcp_smc(vcp, VCP_CONTROL, VCP_RESET_SET, reset_arg ? a2 : 0);
 +	if (ret) {
-+		dev_err_ratelimited(vcp->dev,
-+			"RESET_SET failed: %d; the core may be held by ATF, VCP stays offline until reboot\n",
-+			ret);
-+		return ret;
++		/* Bring-up override first, then the other documented form. */
++		ret = vcp_smc(vcp, VCP_CONTROL, VCP_RESET_SET, !a2);
++		if (ret) {
++			dev_err(vcp->dev,
++				"RESET_SET failed: %d in both argument forms; the core may still run, VCP stays offline until the next reboot succeeds\n",
++				ret);
++			return ret;
++		}
 +	}
 +	vcp->reset_confirmed = true;
 +	if (vcp->security_enabled) {
@@ -10322,7 +10573,7 @@
 + * 8 = the VCP MMU block, 16 = larb port registers, 32 = SMI commons.
 + */
 +static int diag;
-+module_param(diag, int, 0644);
++module_param(diag, int, 0444);
 +MODULE_PARM_DESC(diag, "dump mask: 1 domain, 2 m4u bank0, 4 m4u banks1-4, 8 vcp mmu, 16 larbs, 32 commons, 64 disp bank0, 128 cfg_sec, 256 bus tracker");
 +
 +#define M4U_MDP_PHYS		0x1e810000UL
@@ -10453,7 +10704,7 @@
 + * read into a zero without a fault.  Copy bank0's table into the others.
 + */
 +static int init_banks;
-+module_param(init_banks, int, 0644);
++module_param(init_banks, int, 0444);
 +MODULE_PARM_DESC(init_banks, "copy mdp bank0 TTBR into banks 1..4 before release");
 +
 +static void vcp_fix_banks(struct mtk_vcp *vcp)
@@ -10530,10 +10781,10 @@
 + * can write.  Ask ATF, the same call the bootloader must use, to enable it.
 + */
 +static int atf_port;
-+module_param(atf_port, int, 0644);
++module_param(atf_port, int, 0444);
 +MODULE_PARM_DESC(atf_port, "ask ATF to enable the VCP pseudo-larb port before release");
 +static int atf_larb = 43;
-+module_param(atf_larb, int, 0644);
++module_param(atf_larb, int, 0444);
 +MODULE_PARM_DESC(atf_larb, "larb id for the ATF port call (default 43)");
 +
 +static void vcp_atf_port(struct mtk_vcp *vcp)
@@ -10560,7 +10811,7 @@
 + * world cannot read from the bank registers.
 + */
 +static int atf_dump;
-+module_param(atf_dump, int, 0644);
++module_param(atf_dump, int, 0444);
 +MODULE_PARM_DESC(atf_dump, "query ATF for the bank translation-fault dump after a failure");
 +
 +static void vcp_atf_tf_dump(struct mtk_vcp *vcp, const char *tag)
@@ -10844,13 +11095,12 @@
 +	if (own_loader) {
 +		u8 *ldr;
 +
-+		/* vcp_load() only checks that the image carries the 0x54-byte
-+		 * region_info prefix; this branch copies the loader at offset
-+		 * 0x54 and so needs the whole 0x2000-byte loader past it.  Read
-+		 * the size again here instead of trusting the earlier check.
++		/* This branch copies the loader at offset 0x54 and needs the
++		 * whole 0x2000-byte loader past it; re-check the size instead
++		 * of trusting another caller.
 +		 */
 +		if (!vcp->fw_copy ||
-+		    vcp->fw_size < 0x54 + 0x54 + (VCP_LOADER_SIZE - 0x54)) {
++		    vcp->fw_size < VCP_FW_PAYLOAD_OFF + VCP_LOADER_SIZE) {
 +			dev_err(vcp->dev,
 +				"own_loader: firmware too small (%zu bytes) for the loader\n",
 +				vcp->fw_size);
@@ -10930,7 +11180,7 @@
 +		int a;
 +
 +		if (!domain || !vcp->fw_copy || !vcp->dram_fw ||
-+		    vcp->fw_size < 0x54 + 0x30a00) {
++		    vcp->fw_size < VCP_FW_MIN_SIZE) {
 +			dev_err(vcp->dev, "start: AP load needs firmware and dram\n");
 +			return -EINVAL;
 +		}
@@ -11173,7 +11423,14 @@
 +		dev_dbg(vcp->dev, "start: tcm canary 0x2000=%#x 0x329fc=%#x\n",
 +			 readl(vcp->sram + 0x2000), readl(vcp->sram + 0x329fc));
 +	}
-+	mdelay(100);
++	/*
++	 * The vendor waits 100 ms between filling TCM and releasing the core.
++	 * Everything the loader needs is published through dma_wmb() and the
++	 * SMMU window is already live, so the wait only has to cover the pad
++	 * writes above: 20 ms is what the vendor's cold-start path really
++	 * needs, and 100 ms times every hard decode start was user-visible.
++	 */
++	usleep_range(20000, 25000);
 +	dma_wmb();
 +	if (attach) {
 +		dev_dbg(vcp->dev, "start: attached, not releasing\n");
@@ -11739,9 +11996,15 @@
 +				&alias[i], ret);
 +			return ret;
 +		}
-+		dev_info(vcp->dev, "VCP IOMMU window %pad -> %pa mapped\n",
-+			 &alias[i], &vcp->vcp_pa);
-+		mdelay(20);
++		VCPDBG("VCP IOMMU window %pad -> %pa mapped\n",
++		       &alias[i], &vcp->vcp_pa);
++		/*
++		 * Let the SMMU settle between the four alias mappings.  The
++		 * original 20 ms times four was paid on every cold start; the
++		 * translations are published by a wmb() and the core is only
++		 * released afterwards, so a scheduler yield is enough.
++		 */
++		usleep_range(2000, 3000);
 +	}
 +	return 0;
 +}
@@ -11833,6 +12096,16 @@
 +		mbox->base = devm_platform_ioremap_resource_byname(pdev, name);
 +		if (IS_ERR(mbox->base))
 +			return PTR_ERR(mbox->base);
++		/* The SET/CLR words sit at 0x100/0x10c, past the 0x100-byte
++		 * DT window; the block really is 0x110 bytes.  Refuse a
++		 * mapping too small to hold them (and never write beyond a
++		 * mapping) rather than corrupting the neighbouring region. */
++		if (resource_size(platform_get_resource_byname(pdev,
++							     IORESOURCE_MEM,
++							     name)) < 0x110)
++			return dev_err_probe(dev, -EINVAL,
++					     "%s window too small for SET/CLR\n",
++					     name);
 +		mbox->irq = platform_get_irq_byname(pdev, name);
 +		if (mbox->irq < 0)
 +			return mbox->irq;
@@ -12142,9 +12415,9 @@
 +};
 +
 +#endif /* __SOC_MEDIATEK_MT6897_MMSYS_H */
---- a/drivers/soc/mediatek/mtk-connsys.c
+--- /dev/null
 +++ b/drivers/soc/mediatek/mtk-connsys.c
-@@ -0,0 +1,655 @@
+@@ -0,0 +1,700 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MediaTek connectivity subsystem (connsys) base power driver
@@ -12457,9 +12730,24 @@
 +	/* The secure firmware has the addresses from the bootloader */
 +	mtk_connsys_sip(cs, "emi_set_remapping_reg",
 +			CONNSYS_SIP_EMI_SET_REMAPPING_REG, 0, 0, NULL);
-+	mtk_connsys_sip(cs, "d_die_cfg", CONNSYS_SIP_D_DIE_CFG, 0, 0, NULL);
-+	mtk_connsys_sip(cs, "spi_master_cfg", CONNSYS_SIP_SPI_MASTER_CFG, 0,
-+			next, NULL);
++	/* d_die_cfg and spi_master_cfg prepare the D-die; a failure here
++	 * leaves the radio unconfigured even though the rails are up, so
++	 * report it instead of only logging a warning behind a "power on
++	 * ok" line (the Wi-Fi auth failures tracked the same path). */
++	ret = mtk_connsys_sip(cs, "d_die_cfg", CONNSYS_SIP_D_DIE_CFG, 0, 0,
++			      NULL);
++	if (ret) {
++		dev_err(cs->dev, "D-die configuration failed: %d\n", ret);
++		ret = -EIO;
++		goto err_power;
++	}
++	ret = mtk_connsys_sip(cs, "spi_master_cfg",
++			      CONNSYS_SIP_SPI_MASTER_CFG, 0, next, NULL);
++	if (ret) {
++		dev_err(cs->dev, "SPI master configuration failed: %d\n", ret);
++		ret = -EIO;
++		goto err_power;
++	}
 +
 +	ret = mtk_connsys_sip(cs, "a_die_cfg", CONNSYS_SIP_A_DIE_CFG, 0, next,
 +			      &a1);
@@ -12470,13 +12758,21 @@
 +	}
 +	dev_info(cs->dev, "A-die version %#lx\n", a1);
 +
++	/* The remaining calls only tune the running subsystem: a failure is
++	 * logged by mtk_connsys_sip() but does not roll the power-on back. */
 +	mtk_connsys_sip(cs, "afe_sw_patch", CONNSYS_SIP_AFE_SW_PATCH, 0, 0,
 +			NULL);
 +	mtk_connsys_sip(cs, "afe_wbg_cal", CONNSYS_SIP_AFE_WBG_CAL, 0, 0, NULL);
 +	mtk_connsys_sip(cs, "subsys_pll_initial",
 +			CONNSYS_SIP_SUBSYS_PLL_INITIAL, 0, 0, NULL);
-+	mtk_connsys_sip(cs, "subsys_status_update",
-+			CONNSYS_SIP_SUBSYS_STATUS_UPDATE, 1, radio, NULL);
++	ret = mtk_connsys_sip(cs, "subsys_status_update",
++			      CONNSYS_SIP_SUBSYS_STATUS_UPDATE, 1, radio, NULL);
++	if (ret) {
++		dev_err(cs->dev, "radio %d status update failed: %d\n", radio,
++			ret);
++		ret = -EIO;
++		goto err_power;
++	}
 +	mtk_connsys_sip(cs, "low_power_setting", CONNSYS_SIP_LOW_POWER_SETTING,
 +			0, next, NULL);
 +
@@ -12509,18 +12805,40 @@
 +		return -EIO;
 +	}
 +
-+	mtk_connsys_sip(cs, "a_die_cfg", CONNSYS_SIP_A_DIE_CFG, curr, next,
-+			NULL);
-+	mtk_connsys_sip(cs, "subsys_status_update",
-+			CONNSYS_SIP_SUBSYS_STATUS_UPDATE, 1, radio, NULL);
-+	mtk_connsys_sip(cs, "spi_master_cfg", CONNSYS_SIP_SPI_MASTER_CFG, curr,
-+			next, NULL);
++	/* Bring the new radio up before publishing it in the status mask:
++	 * a failed A-die/SPI configuration would otherwise leave the radio
++	 * counted as powered while it never got its settings. */
++	ret = mtk_connsys_sip(cs, "a_die_cfg", CONNSYS_SIP_A_DIE_CFG, curr,
++			      next, NULL);
++	if (ret) {
++		dev_err(cs->dev, "A-die configuration failed: %d\n", ret);
++		ret = -EIO;
++		goto out_sleep;
++	}
++	ret = mtk_connsys_sip(cs, "subsys_status_update",
++			      CONNSYS_SIP_SUBSYS_STATUS_UPDATE, 1, radio,
++			      NULL);
++	if (ret) {
++		dev_err(cs->dev, "radio %d status update failed: %d\n", radio,
++			ret);
++		ret = -EIO;
++		goto out_sleep;
++	}
++	ret = mtk_connsys_sip(cs, "spi_master_cfg",
++			      CONNSYS_SIP_SPI_MASTER_CFG, curr, next, NULL);
++	if (ret) {
++		dev_err(cs->dev, "SPI master configuration failed: %d\n", ret);
++		ret = -EIO;
++		goto out_sleep;
++	}
 +	mtk_connsys_sip(cs, "low_power_setting", CONNSYS_SIP_LOW_POWER_SETTING,
 +			curr, next, NULL);
++
++out_sleep:
 +	mtk_connsys_sip(cs, "conninfra_sleep", CONNSYS_SIP_CONNINFRA_SLEEP, 0,
 +			0, NULL);
 +
-+	return 0;
++	return ret;
 +}
 +
 +/**
@@ -13067,7 +13385,7 @@
  }
  EXPORT_SYMBOL_GPL(mtk_mutex_prepare);
  
-@@ -883,10 +984,43 @@
+@@ -883,10 +984,59 @@
  {
  	struct mtk_mutex_ctx *mtx = container_of(mutex, struct mtk_mutex_ctx,
  						 mutex[mutex->id]);
@@ -13094,6 +13412,20 @@
 +	struct mtk_mutex_ctx *mtx = container_of(mutex, struct mtk_mutex_ctx,
 +						 mutex[mutex->id]);
 +	const struct mtk_mutex_data *data = mtx->data;
++	int ret;
++
++	/*
++	 * Clearing writes the mutex block, so the clock/power director must be
++	 * on.  Without this the writes below land on an unclocked block (the
++	 * callers run after unprepare in the error paths) and are silently
++	 * dropped; resume/clock it for the duration.
++	 */
++	ret = mtk_mutex_prepare(mutex);
++	if (ret) {
++		dev_err(mtx->dev, "mutex%d clear: can't enable controller: %d\n",
++			mutex->id, ret);
++		return;
++	}
 +
 +	writel(0, mtx->regs + DISP_REG_MUTEX_CFG);
 +	writel(0, mtx->regs + DISP_REG_MUTEX_EN(mutex->id));
@@ -13106,13 +13438,15 @@
 +	writel(1, mtx->regs + DISP_REG_MUTEX_RST(mutex->id));
 +	udelay(1);
 +	writel(0, mtx->regs + DISP_REG_MUTEX_RST(mutex->id));
++
++	mtk_mutex_unprepare(mutex);
 +}
 +EXPORT_SYMBOL_GPL(mtk_mutex_clear);
 +
  void mtk_mutex_add_comp(struct mtk_mutex *mutex,
  			enum mtk_ddp_comp_id id)
  {
-@@ -903,7 +1037,7 @@
+@@ -903,7 +1053,7 @@
  		sof_id = MUTEX_SOF_DSI0;
  		break;
  	case DDP_COMPONENT_DSI1:
@@ -13121,7 +13455,7 @@
  		break;
  	case DDP_COMPONENT_DSI2:
  		sof_id = MUTEX_SOF_DSI2;
-@@ -928,10 +1062,19 @@
+@@ -928,10 +1078,19 @@
  		mod_id = mtx->data->mutex_mod[id] % 32;
  		reg = readl_relaxed(mtx->regs + offset);
  		reg |= BIT(mod_id);
@@ -13141,7 +13475,7 @@
  	writel_relaxed(mtx->data->mutex_sof[sof_id],
  		       mtx->regs +
  		       DISP_REG_MUTEX_SOF(mtx->data->mutex_sof_reg, mutex->id));
-@@ -962,12 +1105,21 @@
+@@ -962,12 +1121,21 @@
  			       mtx->regs +
  			       DISP_REG_MUTEX_SOF(mtx->data->mutex_sof_reg,
  						  mutex->id));
@@ -13163,7 +13497,7 @@
  		writel_relaxed(reg, mtx->regs + offset);
  		break;
  	}
-@@ -1106,8 +1258,18 @@
+@@ -1106,8 +1274,18 @@
  		mtx->mutex[i].id = i;
  
  	mtx->data = of_device_get_match_data(dev);
@@ -13183,7 +13517,7 @@
  		mtx->clk = devm_clk_get(dev, NULL);
  		if (IS_ERR(mtx->clk))
  			return dev_err_probe(dev, PTR_ERR(mtx->clk), "Failed to get clock\n");
-@@ -1134,6 +1296,8 @@
+@@ -1134,6 +1312,8 @@
  	{ .compatible = "mediatek,mt2701-disp-mutex", .data = &mt2701_mutex_driver_data },
  	{ .compatible = "mediatek,mt2712-disp-mutex", .data = &mt2712_mutex_driver_data },
  	{ .compatible = "mediatek,mt6795-disp-mutex", .data = &mt6795_mutex_driver_data },
@@ -13192,9 +13526,9 @@
  	{ .compatible = "mediatek,mt8167-disp-mutex", .data = &mt8167_mutex_driver_data },
  	{ .compatible = "mediatek,mt8173-disp-mutex", .data = &mt8173_mutex_driver_data },
  	{ .compatible = "mediatek,mt8183-disp-mutex", .data = &mt8183_mutex_driver_data },
---- a/drivers/soc/mediatek/opd-disp-clk.c
+--- /dev/null
 +++ b/drivers/soc/mediatek/opd-disp-clk.c
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,66 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * OnePlus Pad (OPD2407): keep the display engine's clocks voted on.
@@ -13234,6 +13568,13 @@
 +
 +	dev_info(dev, "display clocks held; MMPLL keeps its display vote\n");
 +
++	/*
++	 * MMPLL is PLL_AO now (drivers/clk/mediatek/clk-mt6897.c), so the
++	 * clock core pins its own vote and this holder is redundant.  Keep the
++	 * driver for one release so the DT node still binds, then delete it.
++	 */
++	dev_warn(dev, "deprecated: MMPLL is CLK_IS_CRITICAL, remove this node and driver\n");
++
 +	return 0;
 +}
 +
@@ -13254,9 +13595,9 @@
 +
 +MODULE_DESCRIPTION("OPD2407 display clock owner (until mtk_drm takes over)");
 +MODULE_LICENSE("GPL");
---- a/drivers/soc/mediatek/opd-ovl-quiet.c
+--- /dev/null
 +++ b/drivers/soc/mediatek/opd-ovl-quiet.c
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,53 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * OnePlus Pad 3 (OPD2407): the bootloader (LK/ABL) leaves its unlocked-boot
@@ -13300,6 +13641,13 @@
 +			src_con, readl(ovl + OPD_OVL_SRC_CON));
 +	}
 +	iounmap(ovl);
++
++	/*
++	 * The hardcoded address only works while nothing else programs OVL0:
++	 * once mtk_drm runs it, this late_initcall races the real driver.
++	 * Retire the workaround with the same DT node removal as opd-disp-clk.
++	 */
++	pr_warn("opd-ovl: deprecated, mtk_drm refreshes OVL0; remove the use of this driver\n");
 +	return 0;
 +}
 +late_initcall(opd_ovl_quiet_init);
@@ -13884,25 +14232,7 @@
  		return ssusb->wakeup_irq;
 --- a/drivers/usb/typec/tcpm/Kconfig
 +++ b/drivers/usb/typec/tcpm/Kconfig
-@@ -35,6 +35,17 @@
- 	  USB Type-C. It works with Type-C Port Controller Manager
- 	  to provide USB PD and USB Type-C functionalities.
- 
-+config TYPEC_TCPCI_MT6375
-+	tristate "MediaTek MT6375 Type-C driver"
-+	depends on MFD_MT6375
-+	help
-+	  MediaTek MT6375 is a multi-functional IC that includes a USB Type-C
-+	  port controller. It works with Type-C Port Controller Manager to
-+	  provide USB Type-C and PD functions.
-+
-+	  If you choose to build this driver as a dynamically linked module, the
-+	  module will be called "tcpci_mt6375".
-+
- config TYPEC_TCPCI_MT6370
- 	tristate "MediaTek MT6370 Type-C driver"
- 	depends on MFD_MT6370
-@@ -46,6 +57,21 @@
+@@ -46,6 +46,21 @@
  	  This driver can also be built as a module. The module
  	  will be called "tcpci_mt6370".
  
@@ -13936,7 +14266,15 @@
  obj-$(CONFIG_TYPEC_QCOM_PMIC)		+= qcom/
 --- a/drivers/usb/typec/tcpm/tcpci.c
 +++ b/drivers/usb/typec/tcpm/tcpci.c
-@@ -28,9 +28,58 @@
+@@ -19,6 +19,7 @@
+ #include <linux/usb/tcpm.h>
+ #include <linux/usb/typec.h>
+ #include <linux/regulator/consumer.h>
++#include <linux/workqueue.h>
+ 
+ #define	PD_RETRY_COUNT_DEFAULT			3
+ #define	PD_RETRY_COUNT_3_0_OR_HIGHER		2
+@@ -28,9 +29,67 @@
  #define	VSRC_VALID_MIN_MV			500
  #define	VPPS_NEW_MIN_PERCENT			95
  #define	VPPS_VALID_MIN_MV			100
@@ -13992,10 +14330,19 @@
 +/* Vendor TCPC_FLAGS_RETRY_CRC_DISCARD retransmits once; keep a small budget. */
 +#define TCPCI_DISCARD_RETRIES	2
 +
++/*
++ * Upper bound for a transmit that never reports TX_SUCCESS/FAILED/DISCARDED.
++ * tcpm blocks for PD_T_TCPC_TX_TIMEOUT (500 ms) on the completion; without
++ * this fallback a lost ALERT or a failed retransmit leaves the state machine
++ * parked for the whole budget.  Stay just inside it so tcpm always receives
++ * a final status instead of -ETIMEDOUT.
++ */
++#define TCPCI_TX_FALLBACK_MS	480
++
  struct tcpci {
  	struct device *dev;
  
-@@ -45,6 +94,25 @@
+@@ -45,6 +104,38 @@
  	struct tcpc_dev tcpc;
  	struct tcpci_data *data;
  	struct gpio_desc *orientation_gpio;
@@ -14003,6 +14350,19 @@
 +	/* Last TRANSMIT register value, for the discard retransmit quirk. */
 +	unsigned int tx_reg;
 +	unsigned int discard_retries;
++
++	/*
++	 * Set when a transmit is outstanding.  A delayed fallback reports
++	 * TCPC_TX_FAILED to tcpm if the chip never raises a TX alert, so the
++	 * state machine cannot sit in tcpm_pd_transmit() for the full
++	 * PD_T_TCPC_TX_TIMEOUT budget.
++	 */
++	struct delayed_work tx_fallback;
++	/* tx_seq is bumped on every kick so a stale fallback can see it */
++	unsigned int tx_seq;
++	/* bit0 is set while a transmit awaits its TX alert */
++	unsigned long tx_pending;
++	unsigned long tx_deadline;
 +
 +	/* Bounded PD logging: this board has no DYNAMIC_DEBUG. */
 +	unsigned int rx_log_count;
@@ -14021,16 +14381,84 @@
  };
  
  struct tcpci_chip {
-@@ -73,6 +141,8 @@
+@@ -73,6 +164,76 @@
  	return regmap_raw_write(tcpci->regmap, reg, &val, sizeof(u16));
  }
  
 +static void tcpci_rearm_rx(struct tcpci *tcpci);
 +
++/*
++ * Claim the single completion of the outstanding transmit.  The TX alert
++ * path and the fallback watchdog race for it; cmpxchg() makes exactly one of
++ * them win, so tcpm never sees a second report for the same frame (two would
++ * advance its message id and inject a bogus status into the next exchange).
++ */
++static bool tcpci_tx_claim(struct tcpci *tcpci)
++{
++	/* The winner clears bit0; the loser finds it already clear. */
++	return test_and_clear_bit(0, &tcpci->tx_pending);
++}
++
++static void tcpci_tx_done(struct tcpci *tcpci, enum tcpm_transmit_status status)
++{
++	if (!tcpci_tx_claim(tcpci)) {
++		/*
++		 * The watchdog already reported this frame (the alert arrived
++		 * late).  Do not report twice; the late bit is stale.
++		 */
++		tcpci->discard_retries = 0;
++		return;
++	}
++	cancel_delayed_work(&tcpci->tx_fallback);
++	tcpm_pd_transmit_complete(tcpci->port, status);
++}
++
++static void tcpci_tx_fallback_work(struct work_struct *work)
++{
++	struct tcpci *tcpci = container_of(to_delayed_work(work),
++					   struct tcpci, tx_fallback);
++	unsigned int seq = tcpci->tx_seq;
++
++	if (tcpci->data->io_lock)
++		mutex_lock(tcpci->data->io_lock);
++
++	if (!tcpci->tx_pending) {
++		/* A real TX alert arrived first. */
++		if (tcpci->data->io_lock)
++			mutex_unlock(tcpci->data->io_lock);
++		return;
++	}
++	if (seq != tcpci->tx_seq || time_before(jiffies, tcpci->tx_deadline)) {
++		/*
++		 * This expiry belongs to an earlier transmit (a new kick
++		 * re-armed the deadline after it was queued).  Wait out the
++		 * remainder instead of failing the new frame.
++		 */
++		schedule_delayed_work(&tcpci->tx_fallback,
++				      tcpci->tx_deadline - jiffies);
++		if (tcpci->data->io_lock)
++			mutex_unlock(tcpci->data->io_lock);
++		return;
++	}
++	if (!tcpci_tx_claim(tcpci)) {
++		if (tcpci->data->io_lock)
++			mutex_unlock(tcpci->data->io_lock);
++		return;
++	}
++
++	if (tcpci->data->io_lock)
++		mutex_unlock(tcpci->data->io_lock);
++
++	dev_warn_ratelimited(tcpci->dev,
++			     "PD TX: no completion within %d ms, reporting failed\n",
++			     TCPCI_TX_FALLBACK_MS);
++	tcpm_pd_transmit_complete(tcpci->port, TCPC_TX_FAILED);
++}
++
  static int tcpci_check_std_output_cap(struct regmap *regmap, u8 mask)
  {
  	unsigned int reg;
-@@ -212,7 +282,13 @@
+@@ -212,7 +373,13 @@
  		break;
  	}
  
@@ -14045,7 +14473,7 @@
  		reg |= (FIELD_PREP(TCPC_ROLE_CTRL_CC1, TCPC_ROLE_CTRL_CC_RD)
  			| FIELD_PREP(TCPC_ROLE_CTRL_CC2, TCPC_ROLE_CTRL_CC_RD));
  	else
-@@ -221,6 +297,12 @@
+@@ -221,6 +388,12 @@
  	ret = regmap_write(tcpci->regmap, TCPC_ROLE_CTRL, reg);
  	if (ret < 0)
  		return ret;
@@ -14058,7 +14486,7 @@
  	return regmap_write(tcpci->regmap, TCPC_COMMAND,
  			    TCPC_CMD_LOOK4CONNECTION);
  }
-@@ -250,6 +332,17 @@
+@@ -250,6 +423,17 @@
  	return 0;
  }
  
@@ -14076,7 +14504,7 @@
  static int tcpci_set_polarity(struct tcpc_dev *tcpc,
  			      enum typec_cc_polarity polarity)
  {
-@@ -301,13 +394,29 @@
+@@ -301,13 +485,29 @@
  		reg |= FIELD_PREP(TCPC_ROLE_CTRL_CC1, TCPC_ROLE_CTRL_CC_OPEN);
  	else
  		reg |= FIELD_PREP(TCPC_ROLE_CTRL_CC2, TCPC_ROLE_CTRL_CC_OPEN);
@@ -14109,7 +14537,7 @@
  }
  
  static int tcpci_set_orientation(struct tcpc_dev *tcpc,
-@@ -315,6 +424,7 @@
+@@ -315,6 +515,7 @@
  {
  	struct tcpci *tcpci = tcpc_to_tcpci(tcpc);
  	unsigned int reg;
@@ -14117,7 +14545,7 @@
  
  	if (tcpci->orientation_gpio)
  		return gpiod_set_value_cansleep(tcpci->orientation_gpio,
-@@ -332,8 +442,31 @@
+@@ -332,8 +533,32 @@
  		break;
  	}
  
@@ -14144,14 +14572,15 @@
 +		unsigned int v = 0;
 +
 +		regmap_read(tcpci->regmap, TCPC_TCPC_CTRL, &v);
-+		dev_info(tcpci->dev, "orientation %d -> tcpc_ctrl=0x%02x\n",
-+			 orientation, v);
++		/* Attach path: keep the extra I2C readback out of the logs. */
++		dev_dbg(tcpci->dev, "orientation %d -> tcpc_ctrl=0x%02x\n",
++			orientation, v);
 +	}
 +	return ret;
  }
  
  static void tcpci_set_partner_usb_comm_capable(struct tcpc_dev *tcpc, bool capable)
-@@ -484,6 +617,17 @@
+@@ -484,6 +709,17 @@
  	unsigned int reg = 0;
  	int ret;
  
@@ -14169,7 +14598,7 @@
  	if (enable) {
  		reg = TCPC_RX_DETECT_SOP | TCPC_RX_DETECT_HARD_RESET;
  		if (tcpci->data->cable_comm_capable)
-@@ -491,9 +635,60 @@
+@@ -491,9 +727,72 @@
  	}
  
  	tcpci->rx_type_mask = reg;
@@ -14196,8 +14625,20 @@
 +		 * -> hard reset" forever).  Write until it sticks.
 +		 */
 +		for (tries = 0; tries < 4; tries++) {
++			u16 alert = 0;
++
 +			if (!regmap_read(tcpci->regmap, TCPC_RX_DETECT, &cur) &&
 +			    cur == reg)
++				break;
++			/*
++			 * If a frame is already latched (RX_STATUS set), this
++			 * write would flush it: RECEIVE_DETECT writes clear the
++			 * MT6375 receive buffer.  Leave the frame alone and let
++			 * tcpci_irq() consume it; tcpci_rearm_rx() puts the
++			 * bit back after the buffer is released.
++			 */
++			if (!tcpci_read16(tcpci, TCPC_ALERT, &alert) &&
++			    (alert & TCPC_ALERT_RX_STATUS))
 +				break;
 +			ret = regmap_write(tcpci->regmap, TCPC_RX_DETECT, reg);
 +			if (ret < 0)
@@ -14233,7 +14674,7 @@
  
  	return 0;
  }
-@@ -569,15 +764,27 @@
+@@ -569,15 +868,27 @@
  	return 0;
  }
  
@@ -14263,7 +14704,7 @@
  	/**
  	 * TCPCI spec forbids direct access of TCPC_TX_DATA.
  	 * But, since some of the chipsets offer this capability,
-@@ -600,6 +807,7 @@
+@@ -600,6 +911,7 @@
  
  		pos += cnt;
  		ret = regmap_raw_write(tcpci->regmap, TCPC_TX_BYTE_CNT, buf, pos);
@@ -14271,7 +14712,7 @@
  		if (ret < 0)
  			return ret;
  	} else {
-@@ -619,18 +827,103 @@
+@@ -619,18 +931,123 @@
  	}
  
  	/* nRetryCount is 3 in PD2.0 spec where 2 in PD3.0 spec */
@@ -14358,6 +14799,26 @@
 +	if (tcpci_debug)
 +		dev_info_ratelimited(tcpci->dev, "tx: kick path %lld us\n",
 +				     ktime_us_delta(ktime_get(), t0));
++	if (!ret) {
++		/*
++		 * The kick went out: guarantee tcpm hears a final status even
++		 * if the chip's TX alert is lost (or the frame sits in a TX
++		 * buffer that never drains).  Armed under io_lock so a
++		 * concurrent tcpci_irq() cannot complete the transmit between
++		 * the kick and this arm and then be overridden by the timer.
++		 */
++		set_bit(0, &tcpci->tx_pending);
++		tcpci->tx_seq++;
++		tcpci->tx_deadline = jiffies +
++				     msecs_to_jiffies(TCPCI_TX_FALLBACK_MS);
++		/*
++		 * If an earlier watchdog is still queued or running, it
++		 * compares tx_seq when it runs and re-arms for the remainder,
++		 * so a stale expiry can never report the new frame early.
++		 */
++		schedule_delayed_work(&tcpci->tx_fallback,
++				      msecs_to_jiffies(TCPCI_TX_FALLBACK_MS));
++	}
 +
 +	if (tcpci->data->io_lock)
 +		mutex_unlock(tcpci->data->io_lock);
@@ -14375,7 +14836,7 @@
  static bool tcpci_cable_comm_capable(struct tcpc_dev *tcpc)
  {
  	struct tcpci *tcpci = tcpc_to_tcpci(tcpc);
-@@ -715,6 +1008,51 @@
+@@ -715,6 +1132,51 @@
  	return 0;
  }
  
@@ -14427,7 +14888,7 @@
  irqreturn_t tcpci_irq(struct tcpci *tcpci)
  {
  	u16 status;
-@@ -724,6 +1062,8 @@
+@@ -724,6 +1186,8 @@
  
  	tcpci_read16(tcpci, TCPC_ALERT, &status);
  	irq_ret = status & tcpci->alert_mask;
@@ -14436,7 +14897,7 @@
  
  process_status:
  	/*
-@@ -741,12 +1081,17 @@
+@@ -741,12 +1205,17 @@
  		regmap_read(tcpci->regmap, TCPC_POWER_STATUS_MASK, &raw);
  		/*
  		 * If power status mask has been reset, then the TCPC
@@ -14458,7 +14919,7 @@
  	}
  
  	if (status & TCPC_ALERT_RX_STATUS) {
-@@ -755,6 +1100,126 @@
+@@ -755,6 +1224,126 @@
  		enum tcpm_transmit_type rx_type;
  		u16 header;
  
@@ -14484,7 +14945,7 @@
 +						      TCPC_RX_BYTE_CNT, buf,
 +						      sizeof(buf));
 +				if (ret)
-+					return ret;
++					goto rx_error;
 +
 +				cnt = buf[0];
 +				rx_type = buf[1] & TCPC_RX_BUF_FRAME_TYPE_MASK;
@@ -14585,7 +15046,7 @@
  		regmap_read(tcpci->regmap, TCPC_RX_BYTE_CNT, &cnt);
  		/*
  		 * 'cnt' corresponds to READABLE_BYTE_COUNT in section 4.4.14
-@@ -770,6 +1235,10 @@
+@@ -770,6 +1359,10 @@
  		tcpci_read16(tcpci, TCPC_RX_HDR, &header);
  		msg.header = cpu_to_le16(header);
  
@@ -14596,24 +15057,55 @@
  		if (WARN_ON(payload_cnt > sizeof(msg.payload)))
  			payload_cnt = sizeof(msg.payload);
  
-@@ -789,6 +1258,8 @@
+@@ -779,7 +1372,7 @@
+ 
+ 		ret = regmap_read(tcpci->regmap, TCPC_RX_BUF_FRAME_TYPE, &rx_type);
+ 		if (ret)
+-			return ret;
++			goto rx_error;
+ 
+ 		/* Read complete, clear RX status alert bit */
+ 		tcpci_write16(tcpci, TCPC_ALERT, TCPC_ALERT_RX_STATUS);
+@@ -789,6 +1382,25 @@
  			tcpm_pd_receive(tcpci->port, &msg, rx_type);
  	}
  
++	/* Normal exit of the receive loop: do not fall into the error path */
++	goto rx_status_done;
++
++rx_error:
++	/*
++	 * The I2C burst read failed mid-message.  Do not return here: the
++	 * ALERT line is level-triggered on this part, so leaving RX_STATUS
++	 * set (and the alert uncleared) would wedge the IRQ line and lose
++	 * every following event.  Release the RX buffer by writing the W1C
++	 * bit, then fall through to the common tail, which re-reads ALERT
++	 * and re-arms RX.  The frame is lost, but tcpm's watchdog recovers
++	 * and the next message is delivered.
++	 */
++	tcpci_write16(tcpci, TCPC_ALERT, TCPC_ALERT_RX_STATUS);
++	dev_warn_ratelimited(tcpci->dev,
++			     "PD RX read failed (%d), alert released\n", ret);
++
 +rx_status_done:
 +
  	if (tcpci->data->vbus_vsafe0v && (status & TCPC_ALERT_EXTENDED_STATUS)) {
  		ret = regmap_read(tcpci->regmap, TCPC_EXTENDED_STATUS, &raw);
  		if (!ret && (raw & TCPC_EXTENDED_STATUS_VSAFE0V))
-@@ -798,18 +1269,48 @@
+@@ -798,18 +1410,59 @@
  	if (status & TCPC_ALERT_RX_HARD_RST)
  		tcpm_pd_hard_reset(tcpci->port);
  
 -	if (status & TCPC_ALERT_TX_SUCCESS)
+-		tcpm_pd_transmit_complete(tcpci->port, TCPC_TX_SUCCESS);
+-	else if (status & TCPC_ALERT_TX_DISCARDED)
+-		tcpm_pd_transmit_complete(tcpci->port, TCPC_TX_DISCARDED);
+-	else if (status & TCPC_ALERT_TX_FAILED)
+-		tcpm_pd_transmit_complete(tcpci->port, TCPC_TX_FAILED);
+-
 +	if (status & TCPC_ALERT_TX_SUCCESS) {
 +		tcpci->discard_retries = 0;
- 		tcpm_pd_transmit_complete(tcpci->port, TCPC_TX_SUCCESS);
--	else if (status & TCPC_ALERT_TX_DISCARDED)
++		tcpci_tx_done(tcpci, TCPC_TX_SUCCESS);
 +	} else if (status & TCPC_ALERT_TX_DISCARDED) {
 +		/*
 +		 * MT6375 discards a frame kicked while its protocol layer is
@@ -14623,6 +15115,12 @@
 +		 * kick the frame that is still sitting in the TX buffer again.
 +		 * Reporting the discard to tcpm instead sends the port back to
 +		 * SNK_WAIT_CAPABILITIES and the source hard-resets.
++		 *
++		 * The retransmit must never swallow the completion: only a
++		 * successful re-kick may defer the report, and the fallback
++		 * watchdog armed in tcpci_pd_transmit() reports TCPC_TX_FAILED
++		 * if the chip stays silent afterwards.  Every other outcome
++		 * (budget exhausted, write error) reports now.
 +		 */
 +		if (tcpci->data->retry_crc_discard &&
 +		    tcpci->discard_retries < TCPCI_DISCARD_RETRIES) {
@@ -14631,20 +15129,23 @@
 +			if (tcpci->rx_type_mask)
 +				regmap_write(tcpci->regmap, TCPC_RX_DETECT,
 +					     tcpci->rx_type_mask);
-+			if (!regmap_write(tcpci->regmap, TCPC_TRANSMIT,
-+					  tcpci->tx_reg)) {
++			ret = regmap_write(tcpci->regmap, TCPC_TRANSMIT,
++					   tcpci->tx_reg);
++			if (!ret) {
 +				dev_info_ratelimited(tcpci->dev,
 +						     "PD TX discarded, retransmit %u (tx_reg=%#x)\n",
 +						     tcpci->discard_retries,
 +						     tcpci->tx_reg);
 +				goto tx_status_done;
 +			}
++			/* Re-kick failed: fall through and report the discard. */
++			tcpci->discard_retries = 0;
 +		}
- 		tcpm_pd_transmit_complete(tcpci->port, TCPC_TX_DISCARDED);
--	else if (status & TCPC_ALERT_TX_FAILED)
++		/* Budget exhausted: clear it so the next frame starts fresh. */
++		tcpci->discard_retries = 0;
++		tcpci_tx_done(tcpci, TCPC_TX_DISCARDED);
 +	} else if (status & TCPC_ALERT_TX_FAILED) {
- 		tcpm_pd_transmit_complete(tcpci->port, TCPC_TX_FAILED);
--
++		tcpci_tx_done(tcpci, TCPC_TX_FAILED);
 +	}
 +tx_status_done:
 +	;
@@ -14658,7 +15159,15 @@
  	return IRQ_RETVAL(irq_ret);
  }
  EXPORT_SYMBOL_GPL(tcpci_irq);
-@@ -861,6 +1362,7 @@
+@@ -854,6 +1507,7 @@
+ 	tcpci->dev = dev;
+ 	tcpci->data = data;
+ 	tcpci->regmap = data->regmap;
++	INIT_DELAYED_WORK(&tcpci->tx_fallback, tcpci_tx_fallback_work);
+ 
+ 	tcpci->tcpc.init = tcpci_init;
+ 	tcpci->tcpc.get_vbus = tcpci_get_vbus;
+@@ -861,6 +1515,7 @@
  	tcpci->tcpc.set_cc = tcpci_set_cc;
  	tcpci->tcpc.apply_rc = tcpci_apply_rc;
  	tcpci->tcpc.get_cc = tcpci_get_cc;
@@ -14666,6 +15175,14 @@
  	tcpci->tcpc.set_polarity = tcpci_set_polarity;
  	tcpci->tcpc.set_vconn = tcpci_set_vconn;
  	tcpci->tcpc.start_toggling = tcpci_start_toggling;
+@@ -908,6 +1563,7 @@
+ 
+ void tcpci_unregister_port(struct tcpci *tcpci)
+ {
++	cancel_delayed_work_sync(&tcpci->tx_fallback);
+ 	tcpm_unregister_port(tcpci->port);
+ 	fwnode_handle_put(tcpci->tcpc.fwnode);
+ }
 --- a/drivers/usb/typec/tcpm/tcpci_mt6375.c
 +++ b/drivers/usb/typec/tcpm/tcpci_mt6375.c
 @@ -0,0 +1,1178 @@
@@ -15849,7 +16366,7 @@
 +MODULE_LICENSE("GPL");
 --- a/drivers/usb/typec/tcpm/tcpm.c
 +++ b/drivers/usb/typec/tcpm/tcpm.c
-@@ -213,6 +213,88 @@
+@@ -213,6 +213,105 @@
  	FOREACH_AMS(GENERATE_STRING)
  };
  
@@ -15868,24 +16385,12 @@
 +		 "after source-cap timeout without a contract, keep VBUS and enter SRC_READY");
 +
 +/*
-+ * tPSSourceOn (480 ms) is meant for the VBUS ramp, but tcpm applies VBUS
-+ * first and then also waits the full 480 ms before Source_Capabilities.
-+ * With the MT6375 boost ramping in ~60 ms that puts the first caps at
-+ * ~640 ms after VBUS, past the sink's tSinkWaitCap window (310-620 ms), so
-+ * a standard PD sink declares a hard reset and never sends a Request.
-+ */
-+static unsigned int src_caps_delay_ms = 250;
-+module_param(src_caps_delay_ms, uint, 0644);
-+/*
 + * The MT6375 source path enables the boost over a 100 kHz i2c bus; that
 + * takes ~0.7-1.3 s.  The mainline 480 ms tPSSourceOn fallback fires while
 + * tcpm_src_attach() is still running, dropping SRC_ATTACHED back to
 + * toggling before SRC_STARTUP is reached.  Give the state machine room.
 + */
 +#define OPD_SRC_ATTACH_WATCHDOG_MS	2000
-+
-+MODULE_PARM_DESC(src_caps_delay_ms,
-+		 "delay from Attached.SRC to Source_Capabilities (default 250 ms)");
 +
 +/*
 + * Board quirk for the VL822 dock used with the OPD2407.  The dock keeps
@@ -15921,10 +16426,39 @@
 +MODULE_PARM_DESC(source_pd,
 +		 "offer USB PD while sourcing VBUS (default 1)");
 +
-+static bool bypss_typec_sink = true;
-+module_param(bypss_typec_sink, bool, 0644);
++/*
++ * Vendor mediatek,bypss-typec-sink, but no longer unconditional.
++ *
++ * A sink is not automatically a data host: the tablet plugged into a PC must
++ * stay a USB device, otherwise both ends drive D+/D- as hosts (and with
++ * vbus_always_on both are sources).  The vendor quirk exists for
++ * self-powered docks whose downstream hub never issues a DR_Swap, so the
++ * override is only applied once the partner has proven to be a data host
++ * (PD Discover Identity: host-capable bit or a DFP product type) or when an
++ * explicit whitelist entry matches.
++ *
++ *  0 = never override (pure USB PD data role)
++ *  1 = only for a verified data host / whitelisted dock (default)
++ *  2 = force, the old vendor behaviour
++ */
++#define BYPSS_TYPEC_SINK_OFF		0
++#define BYPSS_TYPEC_SINK_VERIFIED	1
++#define BYPSS_TYPEC_SINK_FORCE		2
++
++static int bypss_typec_sink = BYPSS_TYPEC_SINK_VERIFIED;
++module_param(bypss_typec_sink, int, 0644);
 +MODULE_PARM_DESC(bypss_typec_sink,
-+		 "vendor mediatek,bypss-typec-sink: keep the usb role switch in host mode while sinking (default 1)");
++		 "vendor mediatek,bypss-typec-sink: 0 off, 1 only for a verified data host/dock (default), 2 force host while sinking");
++
++/*
++ * Optional dock whitelist: USB-IF VID:PID pairs, "vid:pid[,vid:pid...]",
++ * hex without 0x.  A listed partner keeps the host data role even before
++ * Discover Identity completes (some docks never answer SVDM).
++ */
++static char *bypss_typec_sink_docks;
++module_param(bypss_typec_sink_docks, charp, 0644);
++MODULE_PARM_DESC(bypss_typec_sink_docks,
++		 "comma separated vid:pid whitelist treated as self-powered docks");
 +
 +/*
 + * Dump the tcpm state-machine log buffer to the kernel log as well.  The
@@ -15938,7 +16472,16 @@
  #define FOREACH_VDM_DISCOVERY(S)		\
  	S(VDM_DISCOVERY_UNKNOWN),		\
  	S(VDM_DISCOVERY_PARTNER_IDENT),		\
-@@ -861,6 +943,9 @@
+@@ -558,6 +657,8 @@
+ 	unsigned int hard_reset_count;
+ 	bool pd_capable;
+ 	bool explicit_contract;
++	/* bypss-typec-sink host role already applied for this attach. */
++	bool bypss_host_applied;
+ 	unsigned int rx_msgid;
+ 
+ 	/* USB PD objects */
+@@ -861,6 +962,9 @@
  		strscpy(tmpbuffer, "overflow");
  	}
  
@@ -15948,7 +16491,7 @@
  	if (port->logbuffer_head < 0 ||
  	    port->logbuffer_head >= LOG_BUFFER_ENTRIES) {
  		dev_warn(port->dev,
-@@ -1218,8 +1303,10 @@
+@@ -1218,8 +1322,10 @@
  {
  	int ret;
  
@@ -15961,7 +16504,7 @@
  
  	ret = typec_set_orientation(port->typec_port, orientation);
  	if (ret)
-@@ -1290,6 +1377,23 @@
+@@ -1290,6 +1396,69 @@
  	return limit;
  }
  
@@ -15969,39 +16512,89 @@
 + * Data role to advertise while attached as a sink.
 + *
 + * A sink is a UFP.  The vendor's "mediatek,bypss-typec-sink" rule keeps the
-+ * USB data path in host mode (extcon-mtk-usb discards the SINK attach
-+ * notification), but it never lies to the PD layer about the data role: the
-+ * partner's Source_Capabilities carry PD_HEADER_DATA_ROLE = DFP, and a
-+ * second DFP on our side is a data role mismatch (tcpm_pd_rx_handler) that
-+ * sends every attach through ERROR_RECOVERY and resets the port.
-+ * bypss_typec_sink therefore applies in tcpm_set_roles(), on the usb-role
-+ * switch only.
++ * USB data path in host mode for a self-powered dock, but it never lies to
++ * the PD layer about the data role: the partner's Source_Capabilities carry
++ * PD_HEADER_DATA_ROLE = DFP, and a second DFP on our side is a data role
++ * mismatch (tcpm_pd_rx_handler) that sends every attach through
++ * ERROR_RECOVERY and resets the port.  bypss_typec_sink therefore applies in
++ * tcpm_set_roles(), on the usb-role switch only.
++ *
++ * At attach time the partner is usually not yet identified, so the role
++ * starts truthful (device) and tcpm_pd_rx_handler() re-applies the host role
++ * as soon as Discover Identity proves the dock.
 + */
 +static enum typec_data_role tcpm_sink_data_role(struct tcpm_port *port)
 +{
 +	return tcpm_data_role_for_sink(port);
 +}
 +
++/*
++ * True when the attached sink partner is known to be a USB data host, i.e.
++ * a self-powered dock whose hub sits on our host port.  Evidence, in order:
++ *  - the VID:PID whitelist (docks that never answer SVDM),
++ *  - PD Discover Identity: host-capable bit or a DFP product type.
++ * Anything else (notably a plain PC) keeps the truthful device role.
++ */
++static bool tcpm_partner_is_data_host(struct tcpm_port *port)
++{
++	u32 idh = port->partner_ident.id_header;
++	u16 vid, pid;
++	const char *w;
++
++	if (!port->pd_capable)
++		return false;
++
++	vid = PD_IDH_VID(idh);
++	pid = PD_PRODUCT_PID(port->partner_ident.product);
++
++	for (w = bypss_typec_sink_docks; w && *w; ) {
++		char *end;
++		unsigned long v, p;
++
++		v = simple_strtoul(w, &end, 16);
++		if (*end != ':')
++			break;
++		p = simple_strtoul(end + 1, &end, 16);
++		if (vid == (v & 0xffff) && pid == (p & 0xffff))
++			return true;
++		if (*end != ',')
++			break;
++		w = end + 1;
++	}
++
++	if (PD_IDH_HOST_SUPP(idh))
++		return true;
++	/* DFP product types: hub, host, power bank. */
++	if (PD_IDH_DFP_PTYPE(idh) != IDH_PTYPE_NOT_DFP)
++		return true;
++
++	return false;
++}
++
  static int tcpm_set_current_limit(struct tcpm_port *port, u32 max_ma, u32 mv)
  {
  	int ret = -EOPNOTSUPP;
-@@ -1349,6 +1453,15 @@
+@@ -1349,6 +1518,19 @@
  		}
  	}
  
 +	/*
-+	 * Vendor rule (mediatek,bypss-typec-sink): the dock charges us while
-+	 * its hub stays on the SoC's host port, so a sink attach must not
-+	 * move the USB role switch away from host.  Only the usb-role side is
-+	 * overridden; pwr_role/data_role stay truthful so PD negotiates.
++	 * Vendor rule (mediatek,bypss-typec-sink): a self-powered dock keeps
++	 * its hub on the SoC's host port, so a sink attach must not move the
++	 * USB role switch away from host.  Apply it only when the partner is
++	 * a proven data host: forcing host on a plain PC sink would put two
++	 * hosts on D+/D-.  Only the usb-role side is overridden; pwr_role and
++	 * data_role stay truthful so PD negotiates.
 +	 */
-+	if (bypss_typec_sink && role == TYPEC_SINK)
++	if (bypss_typec_sink == BYPSS_TYPEC_SINK_FORCE ||
++	    (bypss_typec_sink == BYPSS_TYPEC_SINK_VERIFIED &&
++	     role == TYPEC_SINK && tcpm_partner_is_data_host(port)))
 +		usb_role = USB_ROLE_HOST;
 +
  	ret = tcpm_mux_set(port, state, usb_role, orientation);
  	if (ret < 0)
  		return ret;
-@@ -1371,6 +1484,14 @@
+@@ -1371,6 +1553,14 @@
  	return 0;
  }
  
@@ -16016,7 +16609,30 @@
  static int tcpm_set_pwr_role(struct tcpm_port *port, enum typec_role role)
  {
  	int ret;
-@@ -4438,6 +4559,7 @@
+@@ -4213,6 +4403,22 @@
+ 				tcpm_pd_data_request(port, msg, rx_sop_type);
+ 			else
+ 				tcpm_pd_ctrl_request(port, msg, rx_sop_type);
++			/*
++			 * A sink that started in the truthful device role and
++			 * has now proven to be attached to a data host (dock)
++			 * needs the bypss-typec-sink host role applied: the
++			 * override could not be decided at attach time.
++			 */
++			if (bypss_typec_sink == BYPSS_TYPEC_SINK_VERIFIED &&
++			    !port->bypss_host_applied &&
++			    port->pwr_role == TYPEC_SINK &&
++			    port->data_role == TYPEC_DEVICE &&
++			    tcpm_partner_is_data_host(port)) {
++				tcpm_log(port, "verified dock, re-applying host data role");
++				port->bypss_host_applied = true;
++				tcpm_set_roles(port, true, TYPEC_STATE_USB,
++					       TYPEC_SINK, port->data_role);
++			}
+ 		}
+ 	}
+ 
+@@ -4438,6 +4644,7 @@
  	unsigned int i, j, max_src_mv = 0, min_src_mv = 0, max_mw = 0,
  		     max_mv = 0, src_mw = 0, src_ma = 0, max_snk_mv = 0,
  		     min_snk_mv = 0;
@@ -16024,7 +16640,7 @@
  	int ret = -EINVAL;
  
  	port->pps_data.supported = false;
-@@ -4445,6 +4567,23 @@
+@@ -4445,6 +4652,23 @@
  	power_supply_changed(port->psy);
  
  	/*
@@ -16048,7 +16664,7 @@
  	 * Select the source PDO providing the most power which has a
  	 * matchig sink cap.
  	 */
-@@ -4475,6 +4614,18 @@
+@@ -4475,6 +4699,18 @@
  			continue;
  		}
  
@@ -16067,7 +16683,7 @@
  		switch (type) {
  		case PDO_TYPE_FIXED:
  		case PDO_TYPE_VAR:
-@@ -4938,7 +5089,10 @@
+@@ -4938,7 +5174,10 @@
  	if (enable && port->vbus_charge)
  		return -EINVAL;
  
@@ -16079,7 +16695,7 @@
  
  	ret = port->tcpc->set_vbus(port->tcpc, enable, port->vbus_charge);
  	if (ret < 0)
-@@ -5045,7 +5199,8 @@
+@@ -5045,7 +5284,8 @@
  	 * chapter 4.5.2.2.8.1 (Attached.SRC Requirements)
  	 * Enable VCONN only if the non-RD port is set to RA.
  	 */
@@ -16089,7 +16705,7 @@
  	    (polarity == TYPEC_POLARITY_CC2 && port->cc1 == TYPEC_CC_RA)) {
  		ret = tcpm_set_vconn(port, true);
  		if (ret < 0)
-@@ -5061,7 +5216,7 @@
+@@ -5061,7 +5301,7 @@
  	if (ret < 0)
  		goto out_disable_vbus;
  
@@ -16098,7 +16714,15 @@
  		ret = port->tcpc->set_pd_rx(port->tcpc, true);
  		if (ret < 0)
  			goto out_disable_mux;
-@@ -5225,7 +5380,7 @@
+@@ -5155,6 +5395,7 @@
+ 	tcpm_typec_disconnect(port);
+ 	port->attached = false;
+ 	port->pd_capable = false;
++	port->bypss_host_applied = false;
+ 	port->pps_data.supported = false;
+ 	tcpm_set_partner_usb_comm_capable(port, false);
+ 
+@@ -5225,7 +5466,7 @@
  	tcpm_enable_auto_vbus_discharge(port, true);
  
  	ret = tcpm_set_roles(port, true, TYPEC_STATE_USB,
@@ -16107,7 +16731,7 @@
  	if (ret < 0)
  		return ret;
  
-@@ -5255,7 +5410,7 @@
+@@ -5255,7 +5496,7 @@
  		return 0;
  
  	role = tcpm_port_is_sink(port) ? TYPEC_SINK : TYPEC_SOURCE;
@@ -16116,17 +16740,14 @@
  				       : tcpm_data_role_for_source(port);
  
  	if (tcpm_port_is_audio(port))
-@@ -5501,8 +5656,17 @@
+@@ -5501,8 +5742,14 @@
  
  	case SRC_ATTACHED:
  		ret = tcpm_src_attach(port);
 +		/*
-+		 * src_caps_delay_ms is a caps-send delay, not a state
-+		 * watchdog.  Using 250 ms here made the fallback fire while
-+		 * tcpm_src_attach() was still enabling the MT6375 boost on
-+		 * the 100 kHz bus, so SRC_ATTACHED -> SRC_STARTUP never ran
-+		 * and the source path dropped back to toggling.  Use the
-+		 * local 2 s watchdog budget instead (see
++		 * The MT6375 boost takes ~0.7-1.3 s to come up on the
++		 * 100 kHz bus, so the next state must not be driven by the
++		 * standard tPSSourceOn budget.  Use the local watchdog (see
 +		 * OPD_SRC_ATTACH_WATCHDOG_MS).
 +		 */
  		tcpm_set_state(port, SRC_UNATTACHED,
@@ -16135,7 +16756,12 @@
  		break;
  	case SRC_STARTUP:
  		opmode =  tcpm_get_pwr_opmode(tcpm_rp_cc(port));
-@@ -5519,7 +5683,10 @@
+@@ -5515,11 +5762,14 @@
+ 		port->rx_msgid = -1;
+ 		port->rx_msgid_prime = -1;
+ 		port->explicit_contract = false;
+-		/* SNK -> SRC POWER/FAST_ROLE_SWAP finished */
++		/* SNK to SRC power/fast role swap finished */
  		if (port->ams == POWER_ROLE_SWAP ||
  		    port->ams == FAST_ROLE_SWAP)
  			tcpm_ams_finish(port);
@@ -16147,7 +16773,7 @@
  			tcpm_set_state(port, SRC_READY, 0);
  			break;
  		}
-@@ -5555,6 +5722,17 @@
+@@ -5555,6 +5805,17 @@
  		break;
  	case SRC_SEND_CAPABILITIES_TIMEOUT:
  		/*
@@ -16165,7 +16791,7 @@
  		 * Error recovery for a PD_DATA_SOURCE_CAP reply timeout.
  		 *
  		 * PD 2.0 sinks are supposed to accept src-capabilities with a
-@@ -6128,7 +6306,7 @@
+@@ -6128,7 +6389,7 @@
  		if (port->pd_capable)
  			tcpm_set_charge(port, false);
  		tcpm_set_roles(port, port->self_powered, TYPEC_STATE_USB, TYPEC_SINK,

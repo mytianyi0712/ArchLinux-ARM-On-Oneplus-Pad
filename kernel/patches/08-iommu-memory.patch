@@ -2,7 +2,7 @@
 # Generated from the r206 kernel tree (2026-11-28).
 --- a/drivers/iommu/Kconfig
 +++ b/drivers/iommu/Kconfig
-@@ -337,6 +337,21 @@
+@@ -337,6 +337,27 @@
  
  	  If unsure, say N here.
  
@@ -18,6 +18,12 @@
 +	  Downstream-compatible MediaTek M4U driver with per-domain page
 +	  tables (MTK_M4U_PORT_ID encoding).  Required by the VCP and the
 +	  MT6897 display/MDP IOMMUs.
++
++	  NOTE: mtk_iommu.c (CONFIG_MTK_IOMMU) also matches the MT6897 DT
++	  compatibles. Both are built in this image and both bind by OF match,
++	  so the one whose driver registers first takes the device. Keep the
++	  two in step until they are merged: a fix made in one that changes
++	  behaviour on MT6897 must be made in the other as well.
 +
 +	  If unsure, say N here.
 +
@@ -78,8 +84,8 @@
  	data->share_dom = dom;
  
  update_iova_region:
-+	dev_info(data->dev, "dbg: finalise dom=%pK region=%u ttbr=%#x shared=%d\n",
-+		 dom, region_id, dom->cfg.arm_v7s_cfg.ttbr, !!share_dom);
++	dev_dbg(data->dev, "finalise dom=%pK region=%u ttbr=%#x shared=%d\n",
++		dom, region_id, dom->cfg.arm_v7s_cfg.ttbr, !!share_dom);
  	/* Update the iova region for this domain */
  	region = data->plat_data->iova_region + region_id;
  	dom->domain.geometry.aperture_start = region->iova_base;
@@ -87,9 +93,9 @@
  		}
  		bank->m4u_dom = dom;
  		writel(dom->cfg.arm_v7s_cfg.ttbr, bank->base + REG_MMU_PT_BASE_ADDR);
-+		dev_info(m4udev, "dbg: ttbr[%d] write=%#x readback=%#x\n",
-+			 bankid, dom->cfg.arm_v7s_cfg.ttbr,
-+			 readl_relaxed(bank->base + REG_MMU_PT_BASE_ADDR));
++		dev_dbg(m4udev, "ttbr[%d] write=%#x readback=%#x\n",
++			bankid, dom->cfg.arm_v7s_cfg.ttbr,
++			readl_relaxed(bank->base + REG_MMU_PT_BASE_ADDR));
  
  		pm_runtime_put(m4udev);
  	}
@@ -174,18 +180,21 @@
  static const struct mtk_iommu_plat_data mt8195_data_vdo = {
  	.m4u_plat	= M4U_MT8195,
  	.flags          = HAS_BCLK | HAS_SUB_COMM_2BITS | OUT_ORDER_WR_EN |
-@@ -1919,6 +1992,8 @@
+@@ -1919,6 +1992,11 @@
  	{ .compatible = "mediatek,mt8195-iommu-vdo",   .data = &mt8195_data_vdo},
  	{ .compatible = "mediatek,mt8195-iommu-vpp",   .data = &mt8195_data_vpp},
  	{ .compatible = "mediatek,mt8365-m4u", .data = &mt8365_data},
++	/* MT6897 also matches in mtk_iommu_mt6895.c; see the note at the top of
++	 * mtk_iommu_mt6895.h before changing either driver's MT6897 behaviour.
++	 */
 +	{ .compatible = "mediatek,mt6897-disp-iommu", .data = &mt6897_data_disp},
 +	{ .compatible = "mediatek,mt6897-mdp-iommu", .data = &mt6897_data_mdp},
  	{}
  };
  MODULE_DEVICE_TABLE(of, mtk_iommu_of_ids);
---- a/drivers/iommu/mtk_iommu_mt6895.c
+--- /dev/null
 +++ b/drivers/iommu/mtk_iommu_mt6895.c
-@@ -0,0 +1,3964 @@
+@@ -0,0 +1,3994 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2015-2016 MediaTek Inc.
@@ -2095,7 +2104,6 @@
 +	if (domid < 0)
 +		return domid;
 +
-+
 +	xbc("A01 attach\n");
 +	pr_debug("XAGA-DOWN IOMMU attach dev=%s iommu_id=%d type=%d tab=%d domid=%d ids[0]=0x%x larb=%d port=%d dma_range=%pK\n",
 +		dev_name(dev), data->plat_data->iommu_id, data->plat_data->iommu_type,
@@ -2183,7 +2191,7 @@
 +{
 +struct mtk_iommu_domain *dom = to_mtk_domain(domain);
 +
-+pr_debug("XAGA-DOWN-IOMMU map iova=0x%lx pa=0x%llx size=0x%zx count=0x%zx dom=%p iommu_id=%d\n",
++pr_debug("XAGA-DOWN-IOMMU map iova=0x%lx pa=0x%llx size=0x%zx count=0x%zx dom=%pK iommu_id=%d\n",
 +iova, (unsigned long long)paddr, pgsize, pgcount, domain,
 +dom->data ? dom->data->plat_data->iommu_id : -1);
 +
@@ -2950,6 +2958,8 @@
 +	u32			val;
 +	char                    *p;
 +	bool disp_power_on = 0;
++	bool pm_pinned = false;
++	struct device *link_supplier = NULL;
 +
 +	pr_info("%s start dev:%s\n", __func__, dev_name(dev));
 +	xbc("P01 probe-start\n");
@@ -3032,10 +3042,10 @@
 +					     "mediatek,iommu_banks", NULL);
 +
 +		if (bk_nr >= IOMMU_BK_NUM || bk_nr < 0) {
-+			pr_info("%s, get bank nr fail, %d\n", __func__, bk_nr);
++			dev_dbg(dev, "get bank nr fail: %d\n", bk_nr);
 +			goto out;
 +		}
-+		pr_info("%s, get bank nr:%d\n", __func__, bk_nr);
++		dev_dbg(dev, "get bank nr: %d\n", bk_nr);
 +
 +		for (i = 0; i < bk_nr; i++) {
 +			u32 bk_id;
@@ -3052,13 +3062,18 @@
 +
 +			ret = of_property_read_u32(bk_node, "mediatek,bank-id", &bk_id);
 +			if (ret) {
++				/* of_parse_phandle() above took a reference: drop it
++				 * on every path or the node is leaked on retry.
++				 */
++				of_node_put(bk_node);
 +				dev_warn(dev, "Get mediatek,bank-id fail\n");
 +				continue;
 +			}
 +
 +			bk_dev = of_find_device_by_node(bk_node);
++			/* of_find_device_by_node() takes its own reference. */
++			of_node_put(bk_node);
 +			if (!bk_dev) {
-+				of_node_put(bk_node);
 +				dev_warn(dev, "Find iommu_bank:%d dev fail\n", bk_id);
 +				continue;
 +			}
@@ -3099,14 +3114,20 @@
 +			return -EINVAL;
 +		}
 +		apudev = of_find_device_by_node(apunode);
++		of_node_put(apunode);
 +		if (!apudev) {
-+			of_node_put(apunode);
 +			dev_warn(dev, "Find apudev fail!\n");
 +			return -EPROBE_DEFER;
 +		}
 +		link = device_link_add(&apudev->dev, dev, DL_FLAG_STATELESS | DL_FLAG_PM_RUNTIME);
-+		if (!link)
++		if (!link) {
 +			dev_err(dev, "Unable link %s.\n", apudev->name);
++			put_device(&apudev->dev);
++			return -EINVAL;
++		}
++		/* device_link_add() holds the supplier device itself now. */
++		put_device(&apudev->dev);
++		link_supplier = &apudev->dev;
 +
 +		goto skip_smi;
 +	}
@@ -3163,7 +3184,13 @@
 +	 */
 +	xbc("P07 smi-chase\n");
 +	larbnode = of_parse_phandle(dev->of_node, "mediatek,larbs", 0);
++	if (!larbnode) {
++		dev_err(dev, "%s, can't find larb0 node\n", __func__);
++		return -EINVAL;
++	}
 +	smicomm_node = of_parse_phandle(larbnode, "mediatek,smi", 0);
++	/* The reference is only needed to find the common node below. */
++	of_node_put(larbnode);
 +	if (!smicomm_node) {
 +		dev_err(dev, "%s, can't find smicomm_node phase1\n", __func__);
 +		return -EINVAL;
@@ -3174,7 +3201,7 @@
 +		const char *compat_name = NULL;
 +
 +repeat:
-+		pr_info("%s, check smi commom node start, dev:%s\n", __func__, dev_name(dev));
++		dev_dbg(dev, "check smi-common node\n");
 +		if (!smicomm_node) {
 +			dev_err(dev, "%s, can't find smicomm_node phase2\n", __func__);
 +			return -EINVAL;
@@ -3182,6 +3209,7 @@
 +		string_nr = of_property_count_strings(smicomm_node, "compatible");
 +		if (string_nr < 0) {
 +			dev_err(dev, "%s err, find compatible fail, nr:%d\n", __func__, string_nr);
++			of_node_put(smicomm_node);
 +			return -EINVAL;
 +		}
 +		for (i = 0; i < string_nr; i++) {
@@ -3190,15 +3218,20 @@
 +			if (ret) {
 +				dev_err(dev, "%s err, find compatible name fail, ret:%d\n",
 +				       __func__, ret);
++				of_node_put(smicomm_node);
 +				return -EINVAL;
 +			}
-+			pr_info("%s, compatible_name:%s, i:%d\n", __func__, compat_name, i);
++			dev_dbg(dev, "compatible name %s, i:%d\n", compat_name, i);
 +			if (strstr(compat_name, "sub-common"))
 +				break; /* it is sub-common and goto find next node */
 +		}
 +		if (i < string_nr) {
-+			pr_info("%s, find next level node, dev:%s\n", __func__, dev_name(dev));
-+			smicomm_node = of_parse_phandle(smicomm_node, "mediatek,smi", 0);
++			struct device_node *next;
++
++			dev_dbg(dev, "find next level node\n");
++			next = of_parse_phandle(smicomm_node, "mediatek,smi", 0);
++			of_node_put(smicomm_node);
++			smicomm_node = next;
 +			goto repeat;
 +		}
 +	}
@@ -3210,8 +3243,7 @@
 +		return -EPROBE_DEFER;
 +	}
 +	data->smicomm_dev = &plarbdev->dev;
-+	pr_info("%s, smi_common:%s, iommu_dev:%s\n", __func__,
-+		dev_name(&plarbdev->dev), dev_name(dev));
++	dev_dbg(dev, "smi-common %s\n", dev_name(&plarbdev->dev));
 +
 +skip_smi:
 +	xbc("P09 pm-enable\n");
@@ -3226,6 +3258,7 @@
 +			ret = -EINVAL;
 +			goto out_runtime_disable;
 +		}
++		link_supplier = data->smicomm_dev;
 +	}
 +
 +	platform_set_drvdata(pdev, data);
@@ -3244,7 +3277,10 @@
 +		dev_warn(dev,
 +			 "runtime PM get failed (%d), IOMMU stays marked off\n",
 +			 ret);
-+	} else if (data->plat_data->iommu_type == MM_IOMMU) {
++	} else {
++		pm_pinned = true;
++	}
++	if (pm_pinned && data->plat_data->iommu_type == MM_IOMMU) {
 +		/*
 +		 * The reference taken above is deliberately never dropped, so
 +		 * this MM IOMMU is powered now.  The genpd notifier registered
@@ -3269,8 +3305,8 @@
 +			 data->plat_data->iommu_type,
 +			 data->plat_data->iommu_id);
 +	}
-+	xbc("P10 pm-on\n");
 +
++	xbc("P10 pm-on\n");
 +	if (MTK_IOMMU_HAS_FLAG(data->plat_data, SHARE_PGTABLE)) {
 +		list_add_tail(&data->list, &m4ulist);
 +		data->hw_list = &m4ulist;
@@ -3328,7 +3364,7 @@
 +		pr_info("%s add_notifier dev:%s, disp_power_on:%d, iommu:%d\n",
 +			__func__, dev_name(dev), disp_power_on, iommu_id);
 +		if (r)
-+			pr_info("%s notifier err, dev:%s\n", __func__, dev_name(dev));
++			dev_warn(dev, "power domain notifier failed: %d\n", r);
 +	}
 +
 +	mtk_iommu_isr_pause_timer_init(data);
@@ -3338,16 +3374,16 @@
 +		(unsigned long)data->hw_list);
 +	return ret;
 +
-+
 +	/*
-+	 * Unwind in reverse order of acquisition.  The labels are entered at
-+	 * the step that failed, never above it: an earlier version sent the
-+	 * sysfs_add failure to a label that first called
++	 * Unwind in reverse order of acquisition, and each label only undoes
++	 * the step that failed, never an earlier one.  An earlier version sent
++	 * the sysfs_add failure to a label that first called
 +	 * iommu_device_unregister() on a device that had never been registered,
 +	 * which does device_del()/list_del() on uninitialised lists and oopses.
-+	 * component_master_add_with_match() failure needs no explicit match
-+	 * free: the match and the of_node references it holds are devres
-+	 * managed and released when the failed probe drops its resources.
++	 * The component match and the of_node references it holds are devres
++	 * managed and released when the failed probe drops its resources, so
++	 * component_master_add_with_match() failing needs no undo beyond the
++	 * iommu_device_registration below it.
 +	 */
 +out_device_unregister:
 +	iommu_device_unregister(&data->iommu);
@@ -3356,10 +3392,13 @@
 +out_list_del:
 +	list_del(&data->list);
 +out_link_remove:
-+	/* smicomm_dev is unset on the PERI/APU skip_smi path */
-+	if (data->smicomm_dev)
-+		device_link_remove(data->smicomm_dev, dev);
++	/* NULL on the PERI path, which adds no link of its own. */
++	if (link_supplier)
++		device_link_remove(link_supplier, dev);
 +out_runtime_disable:
++	/* Undo the pin taken for CAM_MAIN: a failed probe owns no device. */
++	if (pm_pinned)
++		pm_runtime_put_noidle(dev);
 +	pm_runtime_disable(dev);
 +	return ret;
 +}
@@ -4150,9 +4189,9 @@
 +
 +MODULE_DESCRIPTION("IOMMU API for MediaTek M4U implementations");
 +MODULE_LICENSE("GPL v2");
---- a/drivers/iommu/mtk_iommu_mt6895.h
+--- /dev/null
 +++ b/drivers/iommu/mtk_iommu_mt6895.h
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,236 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Copyright (c) 2015-2016 MediaTek Inc.
@@ -4161,6 +4200,18 @@
 +
 +#ifndef _MTK_IOMMU_MT6895_H_
 +#define _MTK_IOMMU_MT6895_H_
++
++/*
++ * Two IOMMU drivers are built for this SoC: mtk_iommu.c (the upstream-style
++ * one, CONFIG_MTK_IOMMU) and mtk_iommu_mt6895.c (this file's, the
++ * multi-domain vendor port).  Both match the "mediatek,mt6897-*-iommu"
++ * compatibles, so only one of them ever binds a given node, and which one
++ * that is depends on probe order.  Neither file may change a register
++ * sequence, a platform-data flag or a DT interpretation on MT6897 on its own:
++ * a change made here has to be mirrored in mtk_iommu.c for the image to behave
++ * the same whichever driver wins.  Merging the two is tracked as deferred work
++ * (it needs the VCP IOMMU users and the DT carveouts rewritten at once).
++ */
 +
 +#include <linux/clk.h>
 +#include <linux/component.h>
@@ -4402,7 +4453,66 @@
  			return 0;
  		}
  	}
-@@ -545,6 +554,18 @@
+@@ -196,6 +205,12 @@
+ 	int i, m4u_port_id, larb_port_num;
+ 	u32 sec_con_val, reg_val;
+ 
++	if (!larb->mmu) {
++		dev_err(dev, "larb-%d has no iommu: port config skipped\n",
++			larb->larbid);
++		return -ENODEV;
++	}
++
+ 	m4u_port_id = larb_gen->port_in_larb[larb->larbid];
+ 	larb_port_num = larb_gen->port_in_larb[larb->larbid + 1]
+ 			- larb_gen->port_in_larb[larb->larbid];
+@@ -224,6 +239,9 @@
+ {
+ 	struct mtk_smi_larb *larb = dev_get_drvdata(dev);
+ 
++	if (!larb->mmu)
++		return -ENODEV;
++
+ 	writel(*larb->mmu, larb->base + MT8167_SMI_LARB_MMU_EN);
+ 	return 0;
+ }
+@@ -232,6 +250,9 @@
+ {
+ 	struct mtk_smi_larb *larb = dev_get_drvdata(dev);
+ 
++	if (!larb->mmu)
++		return -ENODEV;
++
+ 	writel(*larb->mmu, larb->base + MT8173_SMI_LARB_MMU_EN);
+ 	return 0;
+ }
+@@ -244,9 +265,25 @@
+ 	struct arm_smccc_res res;
+ 	int i;
+ 
++	/*
++	 * A pseudo larb that routes straight to the common port needs no MMU
++	 * bits, so it is not an error for it to have no mmu.  Check that first.
++	 */
+ 	if (BIT(larb->larbid) & larb->larb_gen->larb_direct_to_common_mask)
+ 		return 0;
+ 
++	/*
++	 * mmu is handed over by mtk_smi_larb_bind().  A larb that was resumed
++	 * before the IOMMU bound it (or one the IOMMU never claims, such as the
++	 * pseudo larbs of MT6897) gets here with no mmu: dereferencing it takes
++	 * the kernel down.  Say so and leave the port configuration unset.
++	 */
++	if (!larb->mmu) {
++		dev_err(dev, "larb-%d has no iommu: port config skipped\n",
++			larb->larbid);
++		return -ENODEV;
++	}
++
+ 	if (MTK_SMI_CAPS(flags_general, MTK_SMI_FLAG_THRT_UPDATE)) {
+ 		reg = readl_relaxed(larb->base + SMI_LARB_CMD_THRT_CON);
+ 		reg &= ~SMI_LARB_THRT_RD_NU_LMT_MSK;
+@@ -545,6 +582,18 @@
  	.ostd		            = mtk_smi_larb_mt8195_ostd,
  };
  
@@ -4421,7 +4531,7 @@
  static const struct of_device_id mtk_smi_larb_of_ids[] = {
  	{.compatible = "mediatek,mt2701-smi-larb", .data = &mtk_smi_larb_mt2701},
  	{.compatible = "mediatek,mt2712-smi-larb", .data = &mtk_smi_larb_mt2712},
-@@ -558,6 +579,7 @@
+@@ -558,6 +607,7 @@
  	{.compatible = "mediatek,mt8188-smi-larb", .data = &mtk_smi_larb_mt8188},
  	{.compatible = "mediatek,mt8192-smi-larb", .data = &mtk_smi_larb_mt8192},
  	{.compatible = "mediatek,mt8195-smi-larb", .data = &mtk_smi_larb_mt8195},
@@ -4429,7 +4539,7 @@
  	{}
  };
  MODULE_DEVICE_TABLE(of, mtk_smi_larb_of_ids);
-@@ -840,6 +862,52 @@
+@@ -840,6 +890,52 @@
  	.bus_sel  = F_MMU1_LARB(2) | F_MMU1_LARB(4),
  };
  
@@ -4482,7 +4592,7 @@
  static const struct of_device_id mtk_smi_common_of_ids[] = {
  	{.compatible = "mediatek,mt2701-smi-common", .data = &mtk_smi_common_gen1},
  	{.compatible = "mediatek,mt2712-smi-common", .data = &mtk_smi_common_gen2},
-@@ -857,6 +925,10 @@
+@@ -857,6 +953,10 @@
  	{.compatible = "mediatek,mt8195-smi-common-vpp", .data = &mtk_smi_common_mt8195_vpp},
  	{.compatible = "mediatek,mt8195-smi-sub-common", .data = &mtk_smi_sub_common_mt8195},
  	{.compatible = "mediatek,mt8365-smi-common", .data = &mtk_smi_common_mt8365},
@@ -4493,7 +4603,7 @@
  	{}
  };
  MODULE_DEVICE_TABLE(of, mtk_smi_common_of_ids);
-@@ -936,14 +1008,13 @@
+@@ -936,13 +1036,12 @@
  	if (ret)
  		return ret;
  

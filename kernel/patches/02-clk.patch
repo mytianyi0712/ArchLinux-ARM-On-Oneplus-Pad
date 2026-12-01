@@ -75,7 +75,16 @@
  obj-$(CONFIG_COMMON_CLK_MT2701_BDPSYS) += clk-mt2701-bdp.o
 --- a/drivers/clk/mediatek/clk-gate.c
 +++ b/drivers/clk/mediatek/clk-gate.c
-@@ -128,6 +183,50 @@
+@@ -115,7 +115,7 @@
+ 	return regmap_read_poll_timeout_atomic(cg->regmap_hwv,
+ 					       cg->gate->hwv_regs->sta_ofs, val,
+ 					       val & BIT(cg->gate->shift), 0,
+-					       MTK_WAIT_HWV_DONE_US);
++					       MTK_WAIT_HWV_VOTE_US);
+ }
+ 
+ static int mtk_cg_hwv_enable(struct clk_hw *hw)
+@@ -128,6 +128,50 @@
  	mtk_cg_hwv_set_en(hw, false);
  }
  
@@ -126,7 +135,7 @@
  static int mtk_cg_enable_no_setclr(struct clk_hw *hw)
  {
  	mtk_cg_clr_bit_no_setclr(hw);
-@@ -155,7 +254,8 @@
+@@ -155,7 +199,8 @@
  static bool mtk_cg_uses_hwv(const struct clk_ops *ops)
  {
  	if (ops == &mtk_clk_gate_hwv_ops_setclr ||
@@ -136,7 +145,7 @@
  		return true;
  
  	return false;
-@@ -189,6 +289,31 @@
+@@ -189,6 +234,31 @@
  };
  EXPORT_SYMBOL_GPL(mtk_clk_gate_hwv_ops_setclr_inv);
  
@@ -2675,15 +2684,24 @@
 +
 +MODULE_DESCRIPTION("MediaTek MT6897 video codec clocks driver");
 +MODULE_LICENSE("GPL");
---- a/drivers/clk/mediatek/clk-mt6897-vlpckgen.c
+--- /dev/null
 +++ b/drivers/clk/mediatek/clk-mt6897-vlpckgen.c
-@@ -0,0 +2649,304 @@
+@@ -0,0 +1,313 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2023 MediaTek Inc.
 + * Author: Benjamin Chao <benjamin.chao@mediatek.com>
 + *
 + * Copyright (c) 2026 buntOS contributors
++ *
++ * NOTE: this is a dead driver on the OPD2407 board today.  Its only DT
++ * compatible is "mediatek,mt6897-vlpckgen", and the shipped tree
++ * (kernel/dts/opd2407-frontrear.dts) has no clock-controller@1c013000 node,
++ * so it never probes.  It is kept, not deleted, because
++ * Documentation/devicetree/bindings/clock/mediatek,mt6897-clock.yaml already
++ * documents it: dropping the driver would drop the implementation of a
++ * published binding.  Do not treat any clock here as available until the DT
++ * node exists.
 + */
 +#include <dt-bindings/clock/mediatek,mt6897-clock.h>
 +
@@ -3000,18 +3018,25 @@
  		mtk_clk_unregister_gates(mcd->clks, mcd->num_clks, clk_data);
 --- a/drivers/clk/mediatek/clk-mtk.h
 +++ b/drivers/clk/mediatek/clk-mtk.h
-@@ -20,7 +3154,7 @@
+@@ -20,7 +20,14 @@
  
  #define MHZ (1000 * 1000)
  
 -#define MTK_WAIT_HWV_DONE_US	30
++/*
++ * The voter finishes a vote in microseconds; the 5 s budget that used to be
++ * one constant for muxes and gates was the generic value and is far too long
++ * for something that is polled while holding a clock lock.  Split by what is
++ * being waited for: a vote to appear, and the block to acknowledge it.
++ */
++#define MTK_WAIT_HWV_VOTE_US	1000
 +#define MTK_WAIT_HWV_DONE_US	5000
  
  struct platform_device;
  
 --- a/drivers/clk/mediatek/clk-mux.c
 +++ b/drivers/clk/mediatek/clk-mux.c
-@@ -122,18 +3256,26 @@
+@@ -122,18 +122,26 @@
  	return (val & BIT(mux->data->gate_shift)) == 0;
  }
  
@@ -3030,7 +3055,7 @@
 -					      MTK_WAIT_HWV_DONE_US);
 +	return regmap_read_poll_timeout_atomic(mux->regmap_hwv, mux->data->hwv_sta_ofs,
 +					       val, val & BIT(mux->data->gate_shift), 0,
-+					       MTK_WAIT_HWV_DONE_US);
++					       MTK_WAIT_HWV_VOTE_US);
 +}
 +
 +static int mtk_clk_mux_hwv_fenc_enable(struct clk_hw *hw)
@@ -3043,7 +3068,7 @@
  	if (ret)
  		return ret;
  
-@@ -144,6 +3286,25 @@
+@@ -144,17 +152,44 @@
  	return ret;
  }
  
@@ -3063,13 +3088,35 @@
 +
 +	return regmap_read_poll_timeout_atomic(mux->regmap, mux->data->mux_ofs,
 +					       val, !(val & BIT(mux->data->gate_shift)), 1,
-+					       MTK_WAIT_HWV_DONE_US);
++					       MTK_WAIT_HWV_VOTE_US);
 +}
 +
++/*
++ * Disable cannot report a failure upwards, so log it: a gate whose vote off
++ * never landed used to disappear silently and leave the block running.
++ */
  static void mtk_clk_mux_hwv_disable(struct clk_hw *hw)
  {
  	struct mtk_clk_mux *mux = to_mtk_clk_mux(hw);
-@@ -228,7 +3389,8 @@
+ 	u32 val;
++	int ret;
+ 
+ 	regmap_write(mux->regmap_hwv, mux->data->hwv_clr_ofs,
+ 		     BIT(mux->data->gate_shift));
+ 
+-	regmap_read_poll_timeout_atomic(mux->regmap_hwv, mux->data->hwv_sta_ofs,
+-					val, (val & BIT(mux->data->gate_shift)),
+-					0, MTK_WAIT_HWV_DONE_US);
++	ret = regmap_read_poll_timeout_atomic(mux->regmap_hwv, mux->data->hwv_sta_ofs,
++					      val, (val & BIT(mux->data->gate_shift)),
++					      0, MTK_WAIT_HWV_VOTE_US);
++	if (ret)
++		pr_warn_ratelimited("%s: hardware voter did not drop the vote: %d\n",
++				    clk_hw_get_name(hw), ret);
+ }
+ 
+ static u8 mtk_clk_mux_get_parent(struct clk_hw *hw)
+@@ -228,7 +263,8 @@
  
  static bool mtk_clk_mux_uses_hwv(const struct clk_ops *ops)
  {
@@ -3079,7 +3126,7 @@
  		return true;
  
  	return false;
-@@ -271,6 +3433,16 @@
+@@ -271,6 +307,16 @@
  };
  EXPORT_SYMBOL_GPL(mtk_mux_gate_hwv_fenc_clr_set_upd_ops);
  
@@ -3430,7 +3477,7 @@
  	const struct mtk_pll_data *data;
  };
  
-@@ -86,7 +3465,8 @@
+@@ -86,6 +3465,7 @@
  
  extern const struct clk_ops mtk_pll_ops;
  extern const struct clk_ops mtk_pll_fenc_clr_set_ops;

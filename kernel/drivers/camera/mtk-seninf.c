@@ -91,29 +91,32 @@
 
 /*
  * Legacy module parameter, kept so the r215 boot script (which passes
- * cammux_id=8) still loads.  The cam-mux is now selected per route.
+ * cammux_id=8) still loads.  The cam-mux is now selected per route, so this
+ * value is only logged; runtime writes could not change anything.
  */
 static int cammux_id;
-module_param(cammux_id, int, 0644);
+module_param(cammux_id, int, 0444);
 /* SENINF mux pixel mode: 0 = 1 px/cycle ... 3 = 8 px/cycle.
- * Vendor defaults to 2; this driver historically used 3. */
+ * Vendor defaults to 2; this driver historically used 3.
+ * Set at insmod time only: changing it after probe leaves the already
+ * programmed mux banks inconsistent. */
 static int pix_mode = 3;
-module_param(pix_mode, int, 0644);
+module_param(pix_mode, int, 0444);
 MODULE_PARM_DESC(pix_mode, "SENINF mux/cammux pixel mode (0..3)");
 /* CSI-2 data type the cam_mux/CSI2 receiver filters for.
- * RAW10 = 0x2b, RAW8 = 0x2a. */
+ * RAW10 = 0x2b, RAW8 = 0x2a.  Insmod-time only, see pix_mode. */
 static int dt = 0x2b;
-module_param(dt, int, 0644);
+module_param(dt, int, 0444);
 MODULE_PARM_DESC(dt, "CSI-2 data type filter (0x2b = RAW10, 0x2a = RAW8)");
 /* Bus-width select for the CSI2 RX / top mux.
- * The vendor driver sets both to 1 for split ports only; test them here
- * because a non-split port still has to carry 10-bit RAW data. */
+ * The vendor driver sets both to 1 for split ports only; these were
+ * bisection knobs and are not used by the validated configuration. */
 static int csi2_pix16;
-module_param(csi2_pix16, int, 0644);
-MODULE_PARM_DESC(csi2_pix16, "set RG_CSI2_8_16_PIXEL_SEL");
+module_param(csi2_pix16, int, 0444);
+MODULE_PARM_DESC(csi2_pix16, "debug: set RG_CSI2_8_16_PIXEL_SEL");
 static int top_share16;
-module_param(top_share16, int, 0644);
-MODULE_PARM_DESC(top_share16, "set RG_8PIX_SHARE_16PIX_DATA");
+module_param(top_share16, int, 0444);
+MODULE_PARM_DESC(top_share16, "debug: set RG_8PIX_SHARE_16PIX_DATA");
 MODULE_PARM_DESC(cammux_id, "SENINF cam-mux feeding the bound CAMSV (0 = camsv1, 8 = camsv2)");
 
 #define SENINF_BITS(base, reg, field, val) do { \

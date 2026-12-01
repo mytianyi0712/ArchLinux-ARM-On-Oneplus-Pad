@@ -11,6 +11,7 @@
 #include <linux/clk.h>
 #include <linux/debugfs.h>
 #include <linux/delay.h>
+#include <linux/dma-mapping.h>
 #include <linux/fs.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
@@ -25,6 +26,7 @@
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/property.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/sprintf.h>
@@ -144,25 +146,28 @@ module_param(hw_steps, int, 0644);
 MODULE_PARM_DESC(hw_steps, "program CAMSV up to this step (0 = skip programming)");
 /* 0 = BIT(tag); vary when the image DMA never starts. */
 static int dma_en_val;
-module_param(dma_en_val, int, 0644);
+module_param(dma_en_val, int, 0444);
 MODULE_PARM_DESC(dma_en_val, "override DMA_EN_IMG value (0 = BIT(tag))");
 /* 0 = 0x11 (10-bit sensor data reduced to 8-bit) */
 static int fmt_val;
-module_param(fmt_val, int, 0644);
+module_param(fmt_val, int, 0444);
 MODULE_PARM_DESC(fmt_val, "override FORMAT_TAG1 value (0 = 0x11 for 8-bit, or 0x01 when packed=1)");
 /*
- * packed=1: MediaTek packed RAW10 (fourcc MBgA), stride width*10/8,
- * FORMAT=0x01.  This is the true 10-bit output.  The packing is MediaTek's
- * little-endian continuous bit stream, not MIPI CSI-2.
- *
  * packed=0: FORMAT=0x11, which the hardware emits as one 8-bit byte per
  * pixel (the 10-bit sample divided by 4).  Advertise it as standard
  * V4L2_PIX_FMT_SGRBG8 with stride = width so libcamera's software ISP can
  * consume it.  It is lower quality than packed=1 but works with unmodified
  * libcamera/PipeWire.
+ *
+ * packed=1: MediaTek packed RAW10 (fourcc MBgA), stride width*10/8,
+ * FORMAT=0x01.  This is the true 10-bit output.  The packing is MediaTek's
+ * little-endian continuous bit stream, not MIPI CSI-2.
+ *
+ * The boot script (cam-libcamera.sh) and the validated configuration run
+ * packed=0, so that is the default; 1 is only for raw 10-bit capture.
  */
-static int packed = 1;
-module_param(packed, int, 0644);
+static int packed;
+module_param(packed, int, 0444);
 MODULE_PARM_DESC(packed, "1 = packed RAW10 (MBgA, true 10-bit); 0 = 8-bit SGRBG8 (libcamera-compatible)");
 
 /*
@@ -226,11 +231,16 @@ static int require_iommu = 1;
 module_param(require_iommu, int, 0644);
 MODULE_PARM_DESC(require_iommu, "refuse open unless the mdp IOMMU driver is bound");
 static int start_fail;
-module_param(start_fail, int, 0644);
+module_param(start_fail, int, 0444);
 MODULE_PARM_DESC(start_fail, "1 = start_streaming returns -EIO before doing anything (vb2/v4l2 core isolation)");
-static int slow = 1;
+/*
+ * slow=1 adds a 150 ms sleep and a print per queued buffer.  That was a
+ * bisection aid, not a runtime mode: the validated configuration runs with
+ * the streaming path free of sleeps, so that is the default.
+ */
+static int slow;
 module_param(slow, int, 0644);
-MODULE_PARM_DESC(slow, "0 = drop prints and msleeps in the streaming path (pure software bisection)");
+MODULE_PARM_DESC(slow, "1 = add prints and msleeps in the streaming path (debug bisection)");
 static int stop_hw = 1;
 module_param(stop_hw, int, 0644);
 MODULE_PARM_DESC(stop_hw, "0 = stop_streaming skips all hardware writes");
@@ -244,11 +254,11 @@ MODULE_PARM_DESC(stop_hw, "0 = stop_streaming skips all hardware writes");
  */
 /* Extra allocation slack per buffer, in KiB (WDMA overrun bisection). */
 static int pad_kb;
-module_param(pad_kb, int, 0644);
+module_param(pad_kb, int, 0444);
 MODULE_PARM_DESC(pad_kb, "extra KiB added to sizeimage (WDMA overrun bisection)");
 /* The vendor only ever reads the inner DMA window; it never programs it. */
 static int inner_addr = 1;
-module_param(inner_addr, int, 0644);
+module_param(inner_addr, int, 0444);
 MODULE_PARM_DESC(inner_addr, "1 = also program the inner WDMA address/stride");
 /*
  * On stop the WDMA is parked on a small driver-owned page before the vb2
@@ -256,22 +266,26 @@ MODULE_PARM_DESC(inner_addr, "1 = also program the inner WDMA address/stride");
  * flight, so stop safety does not depend on it.
  */
 static int park;
-module_param(park, int, 0644);
+module_param(park, int, 0444);
 MODULE_PARM_DESC(park, "debug: park the WDMA on a driver buffer before stopping");
 static int buf_skip;
-module_param(buf_skip, int, 0644);
+module_param(buf_skip, int, 0444);
 MODULE_PARM_DESC(buf_skip, "1 = buf_queue returns immediately (feeding-path bisection)");
 /* 1 = step test buffer in physical memory + larb14 port1 IOMMU bypass */
 static int phys_test;
-module_param(phys_test, int, 0644);
+module_param(phys_test, int, 0444);
 MODULE_PARM_DESC(phys_test, "use a physical step buffer and bypass larb14 port1 IOMMU");
-/* Debug: override the DMA address handed to the step test (SMMU probe) */
+/*
+ * Debug: override the DMA address handed to the step test.  This makes the
+ * WDMA write to an arbitrary physical address; it is not writable at runtime
+ * and never used outside a deliberate SMMU probe.
+ */
 static unsigned long long force_addr;
-module_param(force_addr, ullong, 0644);
+module_param(force_addr, ullong, 0444);
 MODULE_PARM_DESC(force_addr, "override the step-test WDMA address (0 = use test_dma)");
 /* Debug: 1 = program FBC0 as 0 instead of enabling the FBC ring */
 static int fbc_off;
-module_param(fbc_off, int, 0644);
+module_param(fbc_off, int, 0444);
 MODULE_PARM_DESC(fbc_off, "program FBC0 as 0 (disable FBC ring) in the step test");
 /*
  * Debug: FBC_VALID_NUM_TAG1 value.  0 matches the vendor direct-write path,
@@ -279,7 +293,7 @@ MODULE_PARM_DESC(fbc_off, "program FBC0 as 0 (disable FBC ring) in the step test
  * a debug override only.
  */
 static int fbc_vnum;
-module_param(fbc_vnum, int, 0644);
+module_param(fbc_vnum, int, 0444);
 MODULE_PARM_DESC(fbc_vnum, "FBC_VALID_NUM debug override (0 = vendor: FBC_EN only)");
 /*
  * Debug: program the first WDMA address straight after sv_reset(), before the
@@ -289,20 +303,24 @@ MODULE_PARM_DESC(fbc_vnum, "FBC_VALID_NUM debug override (0 = vendor: FBC_EN onl
  * active bank when DMA_EN is set, our old order armed it with address 0.
  */
 static int addr_early;
-module_param(addr_early, int, 0644);
+module_param(addr_early, int, 0444);
 MODULE_PARM_DESC(addr_early, "write the first WDMA address right after reset, before DMA_EN");
-/* Debug: physical bases of the debug-only mappings, per CAMSV instance. */
-static unsigned long long larb_phys = 0x1a002000;
-module_param(larb_phys, ullong, 0644);
-MODULE_PARM_DESC(larb_phys, "SMI larb of this CAMSV (larb14=0x1a002000, larb13=0x1a001000)");
-static unsigned long long subcomm_phys = 0x1a005000;
-module_param(subcomm_phys, ullong, 0644);
-MODULE_PARM_DESC(subcomm_phys, "SMI sub-common of this CAMSV (sub-comm0=0x1a005000, sub-comm2=0x1a006000)");
+/*
+ * SMI bases are per instance (CAMSV_A uses larb14/sub-comm0, CAMSV_C uses
+ * larb29/sub-comm2), so they come from DT (mediatek,larb-phys /
+ * mediatek,subcomm-phys).  The old globals made every instance program the
+ * first one's sub-common; keep them only as a warning fallback for a DT that
+ * predates those properties.
+ */
+#define CAMSV_LARB_PHYS_FALLBACK		0x1a002000
+#define CAMSV_SUBCOMM_PHYS_FALLBACK		0x1a005000
 #define CAMSV_FRAME_SIZE		(ALIGN(CAMSV_MAX_W * 2, 16) * CAMSV_MAX_H)
 
 /* CAMSYS top (0x1a000000) - reset of the whole CAMSV sub block */
 #define CAMSYS_TOP_PHYS			0x1a000000
 #define CAMSV_MDP_IOMMU_PHYS		0x1e810000
+#define CAMSV_DISP_IOMMU_PHYS		0x1e802000
+#define CAMSV_DISP_SMI_PHYS		0x1e800000
 #define CAMSYS_TOP_CAM_MAIN_SW_RST_1	0x0058
 
 struct mtk_camsv_buf {
@@ -328,6 +346,9 @@ struct mtk_camsv {
 	int irqs[CAMSV_NUM_IRQS];
 	bool irqs_enabled;	/* IRQs unmasked for the current stream */
 	u32 camsv_id;		/* mediatek,camsv-id (0 = CAMSV_A, 1 = CAMSV_B) */
+	/* SMI bases of this instance, read from DT (see mtk_camsv_parse_smi()). */
+	u32 larb_phys;
+	u32 subcomm_phys;
 	bool smi_done;		/* CAM SMI sub-common programmed */
 
 	struct v4l2_subdev subdev;
@@ -925,14 +946,31 @@ static u32 camsv_af_metric(struct mtk_camsv *priv, struct mtk_camsv_buf *buf)
 	const u8 *base, *row, *row2;
 	unsigned int step, x, y, x0, x1, y0, y1;
 	u64 grad = 0, sum = 0;
-	u32 count = 0;
+	u32 count = 0, metric = 0;
+	size_t bytes = priv->bytesperline * priv->height;
+	struct vb2_queue *q = buf->vb.vb2_buf.vb2_queue;
+	bool sync = q && !q->non_coherent_mem;
 
 	if (packed)
 		return 0;
 
+	/*
+	 * The DMA wrote this buffer; the CPU mapping may still hold stale
+	 * cache lines.  vb2 only syncs on prepare()/finish(), which happen
+	 * around the queue, not while the driver peeks at a completed frame
+	 * from the interrupt.  Sync explicitly (a no-op for the coherent
+	 * dma-contig buffers this queue allocates) and hand the buffer back
+	 * to the device afterwards so the next prepare()/finish() pair sees a
+	 * consistent state.  A non-coherent queue needs an sgtable sync,
+	 * which only vb2 itself can do, so leave that case to prepare/finish.
+	 */
+	if (sync)
+		dma_sync_single_for_cpu(priv->dev, buf->dma, bytes,
+					DMA_FROM_DEVICE);
+
 	base = vb2_plane_vaddr(&buf->vb.vb2_buf, 0);
 	if (!base)
-		return 0;
+		goto out;
 
 	step = max_t(unsigned int, 4, priv->width / 320);
 	step = (step + 1) & ~1u;
@@ -955,10 +993,14 @@ static u32 camsv_af_metric(struct mtk_camsv *priv, struct mtk_camsv_buf *buf)
 		}
 	}
 
-	if (!count)
-		return 0;
+	if (count)
+		metric = (u32)((grad * 1000) / (sum + (u64)count * 8 + 1));
 
-	return (u32)((grad * 1000) / (sum + (u64)count * 8 + 1));
+out:
+	if (sync)
+		dma_sync_single_for_device(priv->dev, buf->dma, bytes,
+					   DMA_FROM_DEVICE);
+	return metric;
 }
 
 static void camsv_af_apply(struct mtk_camsv *priv, int pos)
@@ -1426,6 +1468,46 @@ static struct platform_device *camsv_pdev_by_addr(u32 addr)
 	return pdev;
 }
 
+/*
+ * Map a physical window that belongs to another device (the SMI larb, the
+ * sub-common, the CAMSYS syscon).  Those drivers own their region, so an
+ * exclusive request_mem_region()/devm_ioremap_resource() would fail with
+ * -EBUSY.  Instead check that a single DT node really covers the whole
+ * window, then map it with devm_ioremap().  A window that spans several
+ * nodes (the old hardcoded 64 KiB disp-SMI range did) is refused: mapping it
+ * would cross into unrelated registers.  Returns NULL when the DT does not
+ * describe the window, so the caller degrades to "no debug peek".
+ */
+static void __iomem *mtk_camsv_map_phys(struct device *dev, u32 addr,
+					resource_size_t size, const char *what)
+{
+	struct device_node *soc = of_find_node_by_path("/soc@0");
+	struct device_node *np;
+	bool covered = false;
+
+	if (!soc)
+		return NULL;
+
+	for_each_child_of_node(soc, np) {
+		struct resource r;
+
+		if (of_address_to_resource(np, 0, &r) || addr < r.start ||
+		    addr + size > r.end + 1)
+			continue;
+		covered = true;
+		of_node_put(np);
+		break;
+	}
+	of_node_put(soc);
+
+	if (!covered) {
+		dev_warn(dev, "no single DT node covers %s 0x%x+0x%zx, not mapping\n",
+			 what, addr, (size_t)size);
+		return NULL;
+	}
+	return devm_ioremap(dev, addr, size);
+}
+
 static bool mtk_camsv_iommu_ready(void)
 {
 	struct platform_device *pdev = camsv_pdev_by_addr(CAMSV_MDP_IOMMU_PHYS);
@@ -1463,7 +1545,7 @@ static void mtk_camsv_smi_init(struct mtk_camsv *priv)
 
 	mtk_camsv_smi_bc("enter");
 
-	sub = camsv_pdev_by_addr((u32)subcomm_phys);
+	sub = camsv_pdev_by_addr(priv->subcomm_phys);
 	if (sub)
 		pm_runtime_get_sync(&sub->dev);
 	mtk_camsv_smi_bc("sub resumed");
@@ -1475,7 +1557,7 @@ static void mtk_camsv_smi_init(struct mtk_camsv *priv)
 	 * is NULL and the resume oopses, so open() refuses to start unless
 	 * the IOMMU driver is bound (see mtk_camsv_iommu_ready()).
 	 */
-	larb = camsv_pdev_by_addr((u32)larb_phys);
+	larb = camsv_pdev_by_addr(priv->larb_phys);
 	if (larb) {
 		pm_runtime_get_sync(&larb->dev);
 		ck = clk_get(&larb->dev, NULL);
@@ -2773,6 +2855,31 @@ static const struct file_operations mtk_camsv_dump_fops = {
 
 /* --------------------------------------------------------------- probe */
 
+/*
+ * Per-instance SMI bases.  CAMSV_A is fed through larb14/sub-comm0, CAMSV_C
+ * through larb29/sub-comm2; sharing one global made the second instance
+ * program the first one's sub-common (silently wedging that path).  The DT
+ * carries the right values; fall back to the CAMSV_A pair with a warning so
+ * an older DTB still boots.
+ */
+static void mtk_camsv_parse_smi(struct mtk_camsv *priv)
+{
+	struct device *dev = priv->dev;
+
+	if (device_property_read_u32(dev, "mediatek,larb-phys",
+				     &priv->larb_phys)) {
+		priv->larb_phys = CAMSV_LARB_PHYS_FALLBACK;
+		dev_warn(dev, "no mediatek,larb-phys in DT, assuming larb14 (0x%x)\n",
+			 priv->larb_phys);
+	}
+	if (device_property_read_u32(dev, "mediatek,subcomm-phys",
+				     &priv->subcomm_phys)) {
+		priv->subcomm_phys = CAMSV_SUBCOMM_PHYS_FALLBACK;
+		dev_warn(dev, "no mediatek,subcomm-phys in DT, assuming sub-comm0 (0x%x)\n",
+			 priv->subcomm_phys);
+	}
+}
+
 static int mtk_camsv_probe(struct platform_device *pdev)
 {
 	struct mtk_camsv *priv;
@@ -2789,6 +2896,8 @@ static int mtk_camsv_probe(struct platform_device *pdev)
 	priv->width = CAMSV_DEF_W;
 	priv->height = CAMSV_DEF_H;
 	priv->bytesperline = camsv_bytesperline(CAMSV_DEF_W);
+
+	mtk_camsv_parse_smi(priv);
 
 	priv->base = devm_platform_ioremap_resource_byname(pdev, "base");
 	if (IS_ERR(priv->base))
@@ -2812,19 +2921,34 @@ static int mtk_camsv_probe(struct platform_device *pdev)
 	if (IS_ERR(priv->inner_scq))
 		return PTR_ERR(priv->inner_scq);
 
-	/* Bring-up only: peek at the larb and the SMI sub-common. */
-	priv->larb = devm_ioremap(&pdev->dev, larb_phys, 0x1000);
-	priv->subcomm = devm_ioremap(&pdev->dev, subcomm_phys, 0x1000);
-	priv->iommu = devm_ioremap(&pdev->dev, 0x1e802000, 0x1000);
-	priv->dispsmi = devm_ioremap(&pdev->dev, 0x1e800000, 0x10000);
+	/*
+	 * Bring-up only: peek at the larb and the SMI sub-common.  These
+	 * windows belong to the SMI/syscon devices, so resolve them through
+	 * DT instead of blindly ioremapping a hardcoded address (the old
+	 * disp IOMMU / disp SMI / CAMSYS literals were global and wrong for
+	 * the second CAMSV).
+	 */
+	priv->larb = mtk_camsv_map_phys(&pdev->dev, priv->larb_phys, 0x1000,
+					"larb");
+	priv->subcomm = mtk_camsv_map_phys(&pdev->dev, priv->subcomm_phys,
+					   0x1000, "SMI sub-common");
+	priv->iommu = mtk_camsv_map_phys(&pdev->dev, CAMSV_DISP_IOMMU_PHYS,
+					 0x1000, "disp IOMMU");
+	/*
+	 * The old 64 KiB disp-SMI window spans many DT nodes, so it is not
+	 * mapped any more; the per-block windows above are enough for the
+	 * debug register dump.
+	 */
+	priv->dispsmi = NULL;
 
 	if (device_property_read_u32(&pdev->dev, "mediatek,camsv-id",
 				     &priv->camsv_id))
 		priv->camsv_id = 0;
-	dev_info(&pdev->dev, "camsv-id %u, larb 0x%llx, sub-comm 0x%llx\n",
-		 priv->camsv_id, larb_phys, subcomm_phys);
+	dev_info(&pdev->dev, "camsv-id %u, larb 0x%x, sub-comm 0x%x\n",
+		 priv->camsv_id, priv->larb_phys, priv->subcomm_phys);
 
-	priv->camsys = devm_ioremap(&pdev->dev, CAMSYS_TOP_PHYS, 0x1000);
+	priv->camsys = mtk_camsv_map_phys(&pdev->dev, CAMSYS_TOP_PHYS, 0x1000,
+					  "CAMSYS top");
 	if (!priv->camsys)
 		dev_warn(&pdev->dev,
 			 "cannot map CAMSYS top, skipping top reset\n");

@@ -1,18 +1,5 @@
 # OPD2407 Linux 7.3.4 patch series: 05-net-wireless
 # Generated from the r206 kernel tree (2026-11-28).
---- a/drivers/net/wireless/mediatek/mt76/dma.c
-+++ b/drivers/net/wireless/mediatek/mt76/dma.c
-@@ -1112,6 +1112,9 @@
- 		cur = mt76_dma_rx_process(dev, &dev->q_rx[qid], budget - done);
- 		mt76_rx_poll_complete(dev, qid, napi);
- 		done += cur;
-+		if (qid <= MT_RXQ_MCU)
-+			if (0) dev_err(dev->dev, "RXPROC qid=%d cur=%d done=%d\n",
-+				qid, cur, done);
- 	} while (cur && done < budget);
- 
- 	rcu_read_unlock();
-
 --- a/drivers/net/wireless/mediatek/mt76/mac80211.c
 +++ b/drivers/net/wireless/mediatek/mt76/mac80211.c
 @@ -1552,8 +1552,11 @@
@@ -42,7 +29,6 @@
  			mt76_rx_convert(dev, skb, &hw, &sta);
  			ieee80211_rx_list(hw, sta, skb, &list);
  		}
-
 --- a/drivers/net/wireless/mediatek/mt76/mt7921/Kconfig
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/Kconfig
 @@ -14,6 +14,20 @@
@@ -66,7 +52,6 @@
  config MT7921S
  	tristate "MediaTek MT7921S (SDIO) support"
  	select MT76_SDIO
-
 --- a/drivers/net/wireless/mediatek/mt76/mt7921/Makefile
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/Makefile
 @@ -2,11 +2,13 @@
@@ -83,7 +68,6 @@
 +mt7921soc-y := soc.o soc_dma.o soc_mcu.o soc_main.o
  mt7921s-y := sdio.o sdio_mac.o sdio_mcu.o
  mt7921u-y := usb.o
-
 --- a/drivers/net/wireless/mediatek/mt76/mt7921/init.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/init.c
 @@ -4,6 +4,7 @@
@@ -170,10 +154,20 @@
  static void mt7921_init_work(struct work_struct *work)
  {
  	struct mt792x_dev *dev = container_of(work, struct mt792x_dev,
-@@ -138,6 +175,22 @@
- 	if (ret)
- 		return;
+@@ -135,8 +172,30 @@
+ 	int ret;
  
+ 	ret = mt7921_init_hardware(dev);
+-	if (ret)
++	if (ret) {
++		/*
++		 * Nothing is registered yet, so no reset can bring it back and a
++		 * retry has to come from the bus layer. The probe's error path
++		 * tears the device down with the firmware still running.
++		 */
+ 		return;
++	}
++
 +	mt7921_init_chainmask(dev);
 +
 +	/*
@@ -189,11 +183,36 @@
 +			IEEE80211_VHT_CAP_SUPP_CHAN_WIDTH_160MHZ |
 +			IEEE80211_VHT_CAP_SHORT_GI_160;
 +	}
-+
+ 
  	mt76_set_stream_caps(&dev->mphy, true);
  	mt7921_set_stream_he_caps(&dev->phy);
- 	mt792x_config_mac_addr_list(dev);
-@@ -208,7 +261,8 @@
+@@ -149,6 +208,15 @@
+ 		return;
+ 	}
+ 
++	/*
++	 * mt792x_reset() gives up while hw_init_done is false, and from here the
++	 * device is registered and its queues run: a failure of one of the steps
++	 * below would otherwise leave it without any way to reset, with the
++	 * watchdog work already able to fire. Before this point no reset can do
++	 * anything useful either, since there is nothing registered to save.
++	 */
++	dev->hw_init_done = true;
++
+ 	ret = mt7921_init_debugfs(dev);
+ 	if (ret) {
+ 		dev_err(dev->mt76.dev, "register debugfs failed\n");
+@@ -161,9 +229,6 @@
+ 		return;
+ 	}
+ 
+-	/* we support chip reset now */
+-	dev->hw_init_done = true;
+-
+ 	mt76_connac_mcu_set_deep_sleep(&dev->mt76, dev->pm.ds_enable);
+ }
+ 
+@@ -208,7 +273,8 @@
  	dev->pm.stats.last_doze_event = jiffies;
  
  	if (!mt76_is_usb(&dev->mt76) &&
@@ -203,7 +222,7 @@
  		dev->pm.enable_user = true;
  		dev->pm.enable = true;
  		dev->pm.ds_enable_user = true;
-@@ -228,6 +282,13 @@
+@@ -228,6 +294,13 @@
  	if (ret)
  		return ret;
  
@@ -217,7 +236,6 @@
  	hw->wiphy->reg_notifier = mt7921_regd_notifier;
  	dev->mphy.sband_2g.sband.ht_cap.cap |=
  			IEEE80211_HT_CAP_LDPC_CODING |
-
 --- a/drivers/net/wireless/mediatek/mt76/mt7921/mac.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/mac.c
 @@ -329,6 +329,8 @@
@@ -378,7 +396,6 @@
 +	return 0;
 +}
 +EXPORT_SYMBOL_GPL(mt7921e_tx_prepare_skb);
-
 --- a/drivers/net/wireless/mediatek/mt76/mt7921/main.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/main.c
 @@ -320,9 +320,12 @@
@@ -482,21 +499,34 @@
  
  static int mt7921_set_sar_specs(struct ieee80211_hw *hw,
  				const struct cfg80211_sar_specs *sar)
-
 --- a/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c
-@@ -164,6 +164,10 @@
+@@ -164,6 +164,11 @@
  {
  	struct mt76_phy *mphy = &dev->mt76.phy;
  	struct mt792x_phy *phy = mphy->priv;
 +	struct mt76_connac2_mcu_rxd *rxd = (void *)skb->data;
 +
-+	dev_info(dev->mt76.dev, "scan event: eid %#x seq %u len %u\n",
-+		 rxd->eid, rxd->seq, skb->len);
++	/* Every event comes through the length check of mt7921_mcu_rx_event() */
++	dev_dbg(dev->mt76.dev, "scan event: eid %#x seq %u len %u\n",
++		rxd->eid, rxd->seq, skb->len);
  
  	spin_lock_bh(&dev->mt76.lock);
  	__skb_queue_tail(&phy->scan_event_list, skb);
-@@ -423,7 +427,8 @@
+@@ -356,6 +361,12 @@
+ 		return;
+ 	}
+ 
++	/* The header is read before anything says how long the frame is */
++	if (skb->len < sizeof(*rxd)) {
++		dev_kfree_skb(skb);
++		return;
++	}
++
+ 	rxd = (struct mt76_connac2_mcu_rxd *)skb->data;
+ 
+ 	if (rxd->option & MCU_UNI_CMD_UNSOLICITED_EVENT) {
+@@ -423,7 +434,8 @@
  
  	dev->phy.clc_chan_conf = 0xff;
  	dev->regd_user = false;
@@ -506,7 +536,7 @@
  		return 0;
  
  	if (mt76_is_mmio(&dev->mt76)) {
-@@ -633,7 +638,10 @@
+@@ -633,7 +645,10 @@
  							     skb);
  			break;
  		case MT_NIC_CAP_CHIP_CAP:
@@ -518,7 +548,7 @@
  			break;
  		default:
  			break;
-@@ -663,7 +671,10 @@
+@@ -663,7 +678,10 @@
  {
  	int err;
  
@@ -530,7 +560,7 @@
  	if (err)
  		return err;
  
-@@ -787,6 +798,7 @@
+@@ -787,6 +805,7 @@
  	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_MU_EDCA_PARMS),
  				 &req_mu, sizeof(req_mu), false);
  }
@@ -538,7 +568,7 @@
  
  int mt7921_mcu_set_roc(struct mt792x_phy *phy, struct mt792x_vif *vif,
  		       struct ieee80211_channel *chan, int duration,
-@@ -834,6 +846,10 @@
+@@ -834,6 +853,10 @@
  		},
  	};
  
@@ -549,7 +579,7 @@
  	if (chan->hw_value < center_ch)
  		req.roc.sco = 1; /* SCA */
  	else if (chan->hw_value > center_ch)
-@@ -881,6 +897,9 @@
+@@ -881,6 +904,9 @@
  		},
  	};
  
@@ -559,7 +589,7 @@
  	return mt76_mcu_send_msg(&dev->mt76, MCU_UNI_CMD(ROC),
  				 &req, sizeof(req), false);
  }
-@@ -955,6 +974,9 @@
+@@ -955,6 +981,9 @@
  		.format = EE_FORMAT_WHOLE,
  	};
  
@@ -569,7 +599,7 @@
  	return mt76_mcu_send_msg(&dev->mt76, MCU_EXT_CMD(EFUSE_BUFFER_MODE),
  				 &req, sizeof(req), true);
  }
-@@ -1070,6 +1092,7 @@
+@@ -1070,6 +1099,7 @@
  	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_BSS_CONNECTED),
  				 &req, sizeof(req), false);
  }
@@ -577,7 +607,7 @@
  
  int mt7921_mcu_sta_update(struct mt792x_dev *dev, struct ieee80211_sta *sta,
  			  struct ieee80211_vif *vif, bool enable,
-@@ -1088,6 +1111,9 @@
+@@ -1088,6 +1118,9 @@
  	};
  	struct mt792x_sta *msta;
  
@@ -587,7 +617,6 @@
  	msta = sta ? (struct mt792x_sta *)sta->drv_priv : NULL;
  	info.wcid = msta ? &msta->deflink.wcid : &mvif->sta.deflink.wcid;
  	info.newly = msta ? state != MT76_STA_INFO_STATE_ASSOC : true;
-
 --- a/drivers/net/wireless/mediatek/mt76/mt7921/pci_mac.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/pci_mac.c
 @@ -5,54 +5,6 @@
@@ -645,7 +674,6 @@
  int mt7921e_mac_reset(struct mt792x_dev *dev)
  {
  	int i, err;
-
 --- /dev/null
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
 @@ -0,0 +1,1950 @@
@@ -2599,7 +2627,6 @@
 +
 +MODULE_DESCRIPTION("MediaTek MT7921 on the MT6897 SoC bus wireless driver");
 +MODULE_LICENSE("Dual BSD/GPL");
-
 --- /dev/null
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
 @@ -0,0 +1,134 @@
@@ -2737,10 +2764,9 @@
 +void mt7921_soc_ba_work(struct work_struct *work);
 +
 +#endif /* __MT7921_SOC_H */
-
 --- /dev/null
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc_dma.c
-@@ -0,0 +1,439 @@
+@@ -0,0 +1,443 @@
 +// SPDX-License-Identifier: BSD-3-Clause-Clear
 +/*
 + * The DMA window of the MT7921 on the MT6897 SoC bus.
@@ -2919,8 +2945,12 @@
 +
 +	memcpy(dst, src, size);
 +
-+	/* Push the write-combining buffer out before the doorbell */
-+	wmb();
++	/* Push the write-combining buffer out before the doorbell. This is a
++	 * CPU-to-device transfer through a mapping the device reads, so the
++	 * barrier is the DMA one: wmb() would be the wrong level and only works
++	 * today because the doorbell is a writel().
++	 */
++	dma_wmb();
 +}
 +
 +static void mt7921_soc_dma_to_cpu(struct mt7921_soc_dma *dma, dma_addr_t addr,
@@ -3180,10 +3210,9 @@
 +
 +	return devm_add_action_or_reset(dev, mt7921_soc_dma_remove, dev);
 +}
-
 --- /dev/null
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc_main.c
-@@ -0,0 +1,384 @@
+@@ -0,0 +1,441 @@
 +// SPDX-License-Identifier: BSD-3-Clause-Clear
 +/*
 + * The mac80211 side of the MT7921 on the MT6897 SoC bus.
@@ -3224,6 +3253,40 @@
 +
 +static_assert(sizeof(struct mt7921_soc_ch_privilege_evt) == 24);
 +
++/*
++ * The station index of an event is one the firmware fills; it may be anything
++ * up to 255 while bss_wcid has 16 entries, and the translation itself is
++ * written under the device mutex as the station comes and goes. So the index
++ * is checked first, and everything that dereferences the wcid stays inside the
++ * critical section: mt76_sta_pre_rcu_remove() takes the same mutex before it
++ * clears dev->wcid[], which is what keeps the pointer alive here without an
++ * RCU read section around the (sleeping) reordering setup.
++ */
++static struct mt76_wcid *mt7921_soc_event_wcid(struct mt792x_dev *dev,
++					       u8 sta_idx)
++{
++	struct mt7921_soc *soc = mt7921_soc_of(dev);
++	struct mt76_dev *mdev = &dev->mt76;
++	u16 idx;
++
++	lockdep_assert_held(&mdev->mutex);
++
++	if (sta_idx >= ARRAY_SIZE(soc->bss_wcid)) {
++		dev_warn_ratelimited(mdev->dev,
++				     "RX BA event with station %u, %zu records\n",
++				     sta_idx, ARRAY_SIZE(soc->bss_wcid));
++		return NULL;
++	}
++
++	/* The record holds the wcid index + 1, so that an unused one is 0 */
++	idx = soc->bss_wcid[sta_idx];
++	idx = idx ? idx - 1 : sta_idx;
++	if (idx >= ARRAY_SIZE(mdev->wcid))
++		return NULL;
++
++	return mt76_dereference(mdev->wcid[idx], mdev);
++}
++
 +/**
 + * mt7921_soc_ba_work() - Follow what the firmware decided on block ack
 + * @work: the work
@@ -3252,6 +3315,13 @@
 +			u8 rsv[2];
 +		} __packed *del = (void *)rxd->tlv;
 +		struct mt76_wcid *wcid;
++		u16 idx;
++
++		/* The header is read for its event id below, so it has to be
++		 * there before anything else of the frame is looked at.
++		 */
++		if (skb->len < sizeof(*rxd))
++			goto free;
 +
 +		if (rxd->eid == MT7921_SOC_EVENT_RX_ADDBA &&
 +		    skb->len >= sizeof(*rxd) + sizeof(*add)) {
@@ -3260,34 +3330,33 @@
 +						IEEE80211_ADDBA_PARAM_BUF_SIZE_MASK);
 +			u16 tid = u16_get_bits(params,
 +					       IEEE80211_ADDBA_PARAM_TID_MASK);
-+			u8 wcid_idx = soc->bss_wcid[add->sta_idx];
 +
 +			mt792x_mutex_acquire(dev);
-+			wcid = mt76_wcid_ptr(dev, wcid_idx ?
-+					     wcid_idx - 1 : add->sta_idx);
++			wcid = mt7921_soc_event_wcid(dev, add->sta_idx);
 +			if (wcid && tid < IEEE80211_NUM_TIDS)
 +				mt76_rx_aggr_start(&dev->mt76, wcid, tid,
 +						   le16_to_cpu(add->ssn) >> 4,
 +						   size ?: IEEE80211_MAX_AMPDU_BUF_HT);
++			/* The log line is not worth a pointer after the lock */
++			idx = wcid ? wcid->idx : 0xffff;
 +			mt792x_mutex_release(dev);
-+			dev_info(dev->mt76.dev,
-+				 "RX ADDBA: sta %u tid %u ssn %u size %u wcid %px idx %u\n",
-+				 add->sta_idx, tid, le16_to_cpu(add->ssn),
-+				 size ?: IEEE80211_MAX_AMPDU_BUF_HT, wcid,
-+				 wcid ? wcid->idx : 0xffff);
++
++			dev_dbg(dev->mt76.dev,
++				"RX ADDBA: sta %u tid %u ssn %u size %u wcid idx %u\n",
++				add->sta_idx, tid, le16_to_cpu(add->ssn),
++				size ?: IEEE80211_MAX_AMPDU_BUF_HT, idx);
 +		} else if (rxd->eid == MT7921_SOC_EVENT_RX_DELBA &&
 +			   skb->len >= sizeof(*rxd) + sizeof(*del)) {
-+			u8 wcid_idx = soc->bss_wcid[del->sta_idx];
-+
 +			mt792x_mutex_acquire(dev);
-+			wcid = mt76_wcid_ptr(dev, wcid_idx ?
-+					     wcid_idx - 1 : del->sta_idx);
++			wcid = mt7921_soc_event_wcid(dev, del->sta_idx);
 +			if (wcid && del->tid < IEEE80211_NUM_TIDS)
 +				mt76_rx_aggr_stop(&dev->mt76, wcid, del->tid);
 +			mt792x_mutex_release(dev);
-+			dev_info(dev->mt76.dev, "RX DELBA: sta %u tid %u wcid %px\n",
-+				 del->sta_idx, del->tid, wcid);
++
++			dev_dbg(dev->mt76.dev, "RX DELBA: sta %u tid %u\n",
++				del->sta_idx, del->tid);
 +		}
++free:
 +		dev_kfree_skb(skb);
 +	}
 +}
@@ -3304,11 +3373,18 @@
 +	struct mt7921_soc *soc = mt7921_soc_of(dev);
 +	struct mt76_connac2_mcu_rxd *rxd = (void *)skb->data;
 +
++	/* Nothing of the header is read without it being there: the caller
++	 * hands over whatever the ring produced, and this runs in NAPI.
++	 */
++	if (skb->len < sizeof(*rxd))
++		return false;
++
 +	soc->last_event = jiffies;
-+	if (!test_and_set_bit(rxd->eid, soc->seen_eid))
-+		dev_info(dev->mt76.dev,
-+			 "event: eid %#x first seen, seq %u len %u option %#x\n",
-+			 rxd->eid, rxd->seq, skb->len, rxd->option);
++	if (rxd->eid < ARRAY_SIZE(soc->seen_eid) * BITS_PER_LONG &&
++	    !test_and_set_bit(rxd->eid, soc->seen_eid))
++		dev_dbg(dev->mt76.dev,
++			"event: eid %#x first seen, seq %u len %u option %#x\n",
++			rxd->eid, rxd->seq, skb->len, rxd->option);
 +
 +	switch (rxd->eid) {
 +	case MT7921_SOC_EVENT_RX_ADDBA:
@@ -3321,10 +3397,14 @@
 +		struct mt792x_phy *phy = &dev->phy;
 +
 +		if (skb->len >= sizeof(*rxd) + sizeof(*evt)) {
-+			dev_info(dev->mt76.dev,
-+				 "channel privilege: bss %u token %u status %u ch %u band %u width %u s1 %u\n",
-+				 evt->bss_idx, evt->token, evt->status,
-+				 evt->chan, evt->band, evt->width, evt->s1);
++			/* These two arrive per grant of the ROC of a scan or
++			 * a management exchange, in NAPI context: a line each
++			 * at KERN_INFO floods the log of a normal roam.
++			 */
++			dev_dbg(dev->mt76.dev,
++				"channel privilege: bss %u token %u status %u ch %u band %u width %u s1 %u\n",
++				evt->bss_idx, evt->token, evt->status,
++				evt->chan, evt->band, evt->width, evt->s1);
 +			if (!evt->status) {
 +				soc->ch_granted = true;
 +				soc->ch_token = evt->token;
@@ -3359,11 +3439,11 @@
 +		} __packed *ev = (void *)rxd->tlv;
 +
 +		if (skb->len >= sizeof(*rxd) + sizeof(*ev))
-+			dev_info(dev->mt76.dev,
-+				 "coex status: ver %u mode %u bt %u rssi %d profile %#x 2g4 %u\n",
-+				 ev->version, ev->mode, ev->bt_on,
-+				 (s8)ev->bt_rssi, le16_to_cpu(ev->bt_profile),
-+				 ev->band2g4);
++			dev_dbg(dev->mt76.dev,
++				"coex status: ver %u mode %u bt %u rssi %d profile %#x 2g4 %u\n",
++				ev->version, ev->mode, ev->bt_on,
++				(s8)ev->bt_rssi, le16_to_cpu(ev->bt_profile),
++				ev->band2g4);
 +
 +		/* The common code has no handler and would only queue it */
 +		dev_kfree_skb(skb);
@@ -3383,8 +3463,8 @@
 +		} __packed *tx = (void *)rxd->tlv;
 +
 +		if (skb->len >= sizeof(*rxd) + sizeof(*tx))
-+			dev_info(dev->mt76.dev,
-+				 "TX ADDBA: sta %u tid %u win %u amsdu 0x%02x ssn %u count %u len %u..%u\n",
++			dev_dbg(dev->mt76.dev,
++				"TX ADDBA: sta %u tid %u win %u amsdu 0x%02x ssn %u count %u len %u..%u\n",
 +				 tx->sta_idx, tx->tid, tx->win_size,
 +				 tx->amsdu_bitmap, le16_to_cpu(tx->ssn),
 +				 tx->max_mpdu_count,
@@ -3498,6 +3578,12 @@
 +	if (changed & BSS_CHANGED_QOS)
 +		mt7921_mcu_set_tx(dev, vif);
 +
++	/* The association state is what the scan request is built from: a scan
++	 * of a connected station takes the radio from the connection.
++	 */
++	if ((changed & BSS_CHANGED_ASSOC) && vif->type == NL80211_IFTYPE_STATION)
++		mt7921_soc_of(dev)->scan_connected = vif->cfg.assoc;
++
 +	/* The connection is gone, and with it the reason the firmware was
 +	 * asked to hold that channel: give it back before the next scan.
 +	 */
@@ -3568,7 +3654,6 @@
 +	ops->set_rekey_data = NULL;
 +#endif
 +}
-
 --- /dev/null
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c
 @@ -0,0 +1,1812 @@
@@ -5384,7 +5469,6 @@
 +
 +	return mt76_mcu_msg_alloc(&dev->mt76, &req, sizeof(req));
 +}
-
 --- a/drivers/net/wireless/mediatek/mt76/mt792x.h
 +++ b/drivers/net/wireless/mediatek/mt76/mt792x.h
 @@ -266,6 +266,8 @@
@@ -5435,7 +5519,6 @@
  	struct mt76_connac_pm pm;
  	struct mt76_connac_coredump coredump;
  	const struct mt792x_hif_ops *hif_ops;
-
 --- a/drivers/net/wireless/mediatek/mt76/mt792x_core.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt792x_core.c
 @@ -263,8 +263,11 @@
@@ -5452,7 +5535,6 @@
  
  	rcu_assign_pointer(dev->mt76.wcid[idx], NULL);
  
-
 --- a/drivers/net/wireless/mediatek/mt76/mt792x_dma.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt792x_dma.c
 @@ -148,6 +148,14 @@
@@ -5501,7 +5583,6 @@
  
  	if (!mt76_connac_pm_ref(&dev->mphy, &dev->pm)) {
  		napi_complete(napi);
-
 --- a/drivers/net/wireless/mediatek/mt76/mt792x_mac.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt792x_mac.c
 @@ -27,6 +27,8 @@
@@ -5513,4 +5594,3 @@
  	ieee80211_queue_delayed_work(phy->mt76->hw, &mphy->mac_work,
  				     MT792x_WATCHDOG_TIME);
  }
-

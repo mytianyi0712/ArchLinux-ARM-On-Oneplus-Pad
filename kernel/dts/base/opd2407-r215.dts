@@ -55,6 +55,58 @@
 		phandle = <0x73>;
 	};
 
+	/*
+	 * VENC encoder supply and OPP table.  They were only in the boot image
+	 * the VENC session built, not in this base DTS, so a DTB generated from
+	 * here used to drop venc@17020000 and the encoder node with it.  Kept
+	 * verbatim (phandles 0x12a/0x12b are referenced by that node) so the
+	 * audit kernel does not remove the encoder that is still being brought
+	 * up; the encoder's own bring-up work stays in the VENC session.
+	 */
+	dvfsrc-vcore {
+		compatible = "regulator-fixed";
+		regulator-name = "dvfsrc_vcore";
+		regulator-min-microvolt = <0xc3500>;
+		regulator-max-microvolt = <0xc3500>;
+		regulator-always-on;
+		phandle = <0x12b>;
+	};
+
+	opp-table-venc {
+		compatible = "operating-points-v2";
+		phandle = <0x12a>;
+
+		opp-0 {
+			opp-hz = <0x00 0xee6b280>;
+			opp-microvolt = <0x8c618>;
+		};
+
+		opp-1 {
+			opp-hz = <0x00 0x1298be00>;
+			opp-microvolt = <0x927c0>;
+		};
+
+		opp-2 {
+			opp-hz = <0x00 0x1b4c8680>;
+			opp-microvolt = <0x9eb10>;
+		};
+
+		opp-3 {
+			opp-hz = <0x00 0x25317c00>;
+			opp-microvolt = <0xb1008>;
+		};
+
+		opp-4 {
+			opp-hz = <0x00 0x25317c01>;
+			opp-microvolt = <0xb71b0>;
+		};
+
+		opp-5 {
+			opp-hz = <0x00 0x29020c00>;
+			opp-microvolt = <0xc3500>;
+		};
+	};
+
 	osc-ulposc {
 		compatible = "fixed-clock";
 		#clock-cells = <0x00>;
@@ -321,7 +373,7 @@
 				phandle = <0x30>;
 
 				pins-bus {
-					drive-strength = <0x04>;
+					drive-strength = <0x0a>;
 					pinmux = <0xc001 0xc101 0xc301 0xc401 0xc501 0xc601 0xc701 0xc801 0xc901 0xca01>;
 				};
 
@@ -343,7 +395,7 @@
 
 				pins {
 					pinmux = <0x9501 0x9601>;
-					drive-strength = <0x04>;
+					drive-strength = <0x0a>;
 					bias-pull-up;
 				};
 			};
@@ -353,7 +405,7 @@
 
 				pins {
 					pinmux = <0x8f01 0x9001>;
-					drive-strength = <0x04>;
+					drive-strength = <0x0a>;
 					bias-pull-up;
 				};
 			};
@@ -373,7 +425,7 @@
 
 				pins {
 					pinmux = <0x9f01 0xa001>;
-					drive-strength = <0x04>;
+					drive-strength = <0x0a>;
 					bias-pull-up;
 				};
 			};
@@ -383,7 +435,7 @@
 
 				pins {
 					pinmux = <0x9101 0x9201>;
-					drive-strength = <0x04>;
+					drive-strength = <0x0a>;
 					bias-pull-up;
 				};
 			};
@@ -393,7 +445,7 @@
 
 				pins {
 					pinmux = <0x9b01 0x9c01>;
-					drive-strength = <0x04>;
+					drive-strength = <0x0a>;
 					bias-pull-up;
 				};
 			};
@@ -403,7 +455,7 @@
 
 				pins {
 					pinmux = <0x7c01>;
-					drive-strength = <0x01>;
+					drive-strength = <0x04>;
 					bias-disable;
 				};
 			};
@@ -413,16 +465,23 @@
 
 				pins {
 					pinmux = <0x7e01>;
-					drive-strength = <0x01>;
+					drive-strength = <0x04>;
 					bias-disable;
 				};
 			};
 
+			/*
+			 * GPIO125 is the enable of regulator-cam-dovdd, shared by
+			 * both sensors and claimed by that regulator.  Keeping it
+			 * in both camera groups makes the second camera's pinctrl
+			 * state fail with "already requested"; the regulator
+			 * sets the pin's GPIO function itself, so leave it out.
+			 */
 			cam0-gpio-pins {
 				phandle = <0x68>;
 
 				pins {
-					pinmux = <0x7400 0x7d00>;
+					pinmux = <0x7400>;
 				};
 			};
 
@@ -430,7 +489,7 @@
 				phandle = <0x69>;
 
 				pins {
-					pinmux = <0x7600 0x7d00 0x8000>;
+					pinmux = <0x7600 0x8000>;
 				};
 			};
 
@@ -1820,6 +1879,25 @@
 			phandle = <0x55>;
 		};
 
+		/* VENC encoder node, kept from the VENC session's boot DTB so the
+		 * audit DTB does not drop it; see the supply/OPP nodes at the top
+		 * of the tree. */
+		venc@17020000 {
+			compatible = "mediatek,mt6897-vcp-venc";
+			reg = <0x00 0x17020000 0x00 0x6000 0x00 0x17820000 0x00 0x6000>;
+			reg-names = "VENC_SYS", "VENC_C1_SYS";
+			interrupts = <0x00 0x1d8 0x04 0x00 0x00 0x1dd 0x04 0x00>;
+			power-domains = <0x2d 0x0e 0x2d 0x0f>;
+			clocks = <0x50 0x01 0x51 0x01>;
+			clock-names = "venc_sel", "venc_c1_sel";
+			mediatek,larbs = <0x53 0x55>;
+			iommus = <0x56 0x100 0x56 0x101 0x56 0x102 0x56 0x103 0x56 0x104 0x56 0x105 0x56 0x106 0x56 0x10a 0x56 0x10b 0x56 0x10c 0x56 0x10d 0x56 0x10e 0x56 0x10f 0x56 0x113 0x56 0x114 0x56 0x115 0x56 0x116 0x56 0x117 0x56 0x118 0x56 0x119 0x56 0x11a 0x56 0x11f>;
+			operating-points-v2 = <0x12a>;
+			dvfsrc-vcore-supply = <0x12b>;
+			mediatek,vcp = <0x5a>;
+			status = "okay";
+		};
+
 		smi-cam-sub-comm0@1a005000 {
 			compatible = "mediatek,mt6897-smi-sub-common";
 			reg = <0x00 0x1a005000 0x00 0x1000>;
@@ -1972,7 +2050,7 @@
 
 		vcp@1ec00000 {
 			compatible = "mediatek,mt6897-vcp";
-			reg = <0x00 0x1ea00000 0x00 0x40000 0x00 0x1ec24000 0x00 0x1000 0x00 0x1ec30000 0x00 0x1000 0x00 0x1ecfb000 0x00 0x100 0x00 0x1ecfc000 0x00 0x100 0x00 0x1ecfd000 0x00 0x100 0x00 0x1ecfe000 0x00 0x100 0x00 0x1ecff000 0x00 0x100>;
+			reg = <0x00 0x1ea00000 0x00 0x40000 0x00 0x1ec24000 0x00 0x1000 0x00 0x1ec30000 0x00 0x1000 0x00 0x1ecfb000 0x00 0x110 0x00 0x1ecfc000 0x00 0x110 0x00 0x1ecfd000 0x00 0x110 0x00 0x1ecfe000 0x00 0x110 0x00 0x1ecff000 0x00 0x110>;
 			reg-names = "sram", "cfg", "core0", "mbox0", "mbox1", "mbox2", "mbox3", "mbox4";
 			interrupts = <0x00 0x359 0x04 0x00 0x00 0x35b 0x04 0x00 0x00 0x35c 0x04 0x00 0x00 0x35d 0x04 0x00 0x00 0x35e 0x04 0x00 0x00 0x35f 0x04 0x00>;
 			interrupt-names = "wdt", "mbox0", "mbox1", "mbox2", "mbox3", "mbox4";

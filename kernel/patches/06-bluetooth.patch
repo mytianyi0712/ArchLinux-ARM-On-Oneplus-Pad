@@ -33,9 +33,9 @@
  obj-$(CONFIG_BT_QCOMSMD)	+= btqcomsmd.o
  obj-$(CONFIG_BT_BCM)		+= btbcm.o
  obj-$(CONFIG_BT_RTL)		+= btrtl.o
---- a/drivers/bluetooth/btmtkbeif.c
+--- /dev/null
 +++ b/drivers/bluetooth/btmtkbeif.c
-@@ -0,0 +1,1505 @@
+@@ -0,0 +1,1642 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Bluetooth support for the MediaTek SoCs with a shared memory HCI transport
@@ -659,21 +659,35 @@
 +	bdev->rx_pop = 0;
 +}
 +
++/*
++ * A diagnostic that runs on the failure paths, several of which come back
++ * from btmtkbeif_conn_sleep(): the MCU pc lives in the sleeping part of the
++ * common registers, and reading it there is what the driver's own wake
++ * protocol forbids.  Wake for the read, then put it back to sleep so the
++ * caller's state is unchanged.  If it will not wake, dump only the ring.
++ */
 +static void btmtkbeif_dump(struct btmtkbeif_dev *bdev)
 +{
 +	void __iomem *ring = bdev->ring;
++	bool awake = !btmtkbeif_conn_wake(bdev);
 +	u32 key = readl(ring + BEIF_HDR_KEY);
 +	u32 guard[2];
++	u32 pc = 0;
 +
 +	guard[0] = readl(ring + BEIF_H2C_GUARD);
 +	guard[1] = readl(ring + BEIF_C2H_GUARD);
++	if (awake)
++		pc = readl(bdev->conn + CONN_CSR_MCU_PC);
 +
 +	bt_dev_info(bdev->hdev,
 +		    "BEIF: key %08x guards %08x %08x, to chip %u/%u, from chip %u/%u, MCU pc %08x",
 +		    key, guard[0], guard[1], bdev->tx_push,
 +		    readl(ring + BEIF_FW_CTRL + BEIF_CTRL_RX_POP),
 +		    readl(ring + BEIF_FW_CTRL + BEIF_CTRL_TX_PUSH), bdev->rx_pop,
-+		    readl(bdev->conn + CONN_CSR_MCU_PC));
++		    pc);
++
++	if (awake)
++		btmtkbeif_conn_sleep(bdev);
 +}
 +
 +static void btmtkbeif_irqs_off_nosync(struct btmtkbeif_dev *bdev)
@@ -716,7 +730,11 @@
 +/*
 + * The firmware or the bus has gone wrong. Nothing more is sent or received until
 + * the stack, on the hardware error, has closed the device and opened it again.
-+ * That is not done forever for firmware that fails right after it has started.
++ *
++ * The retries are not capped: the only way back for the radio is that close and
++ * open, and giving up left Bluetooth dead until the next reboot (worse than a
++ * controller that keeps resetting). The close path tries to recover in place
++ * first; see btmtkbeif_soft_recover().
 + */
 +static void btmtkbeif_fatal(struct btmtkbeif_dev *bdev, const char *why)
 +{
@@ -736,10 +754,10 @@
 +	if (time_after(jiffies, bdev->opened + BTMTKBEIF_STABLE_AFTER))
 +		bdev->resets = 0;
 +
-+	if (++bdev->resets > BTMTKBEIF_MAX_RESETS) {
-+		bt_dev_err(bdev->hdev, "BGF: it keeps failing, not starting it again");
-+		return;
-+	}
++	if (++bdev->resets > BTMTKBEIF_MAX_RESETS)
++		bt_dev_warn(bdev->hdev,
++			    "BGF: it has failed %u times, still trying",
++			    bdev->resets);
 +
 +	hci_reset_dev(bdev->hdev);
 +}
@@ -1022,40 +1040,6 @@
 +	return ret;
 +}
 +
-+static int btmtkbeif_close(struct hci_dev *hdev)
-+{
-+	struct btmtkbeif_dev *bdev = hci_get_drvdata(hdev);
-+
-+	mutex_lock(&bdev->tx_lock);
-+	clear_bit(BTMTKBEIF_RUNNING, &bdev->flags);
-+	mutex_unlock(&bdev->tx_lock);
-+
-+	btmtkbeif_irqs_off(bdev);
-+
-+	kfree_skb(bdev->rx_skb);
-+	bdev->rx_skb = NULL;
-+	bdev->rx_more = false;
-+	kfree_skb(xchg(&bdev->evt_skb, NULL));
-+
-+	/*
-+	 * Powered off while Wi-Fi holds connsys up, BGF does not come back. The
-+	 * next power on times out on its power ack until every radio is off,
-+	 * and nobody knows why. Leaving out any one step of the power off
-+	 * changes nothing, and a parked MCU given to its firmware does not wake
-+	 * up either. So it stays up with the function off unless it has failed.
-+	 */
-+	if (bdev->parked && !test_bit(BTMTKBEIF_DEAD, &bdev->flags)) {
-+		bt_dev_info(hdev, "BGF: the MCU stays up");
-+		return 0;
-+	}
-+	bdev->parked = false;
-+
-+	btmtkbeif_mcu_power_off(bdev);
-+	mtk_connsys_power_off(bdev->connsys, MTK_CONNSYS_RADIO_BT);
-+
-+	return 0;
-+}
-+
 +/*
 + * Send a WMT command and wait for its event. The status is the first byte after
 + * the header, which is called flag there; what follows it goes into rsp.
@@ -1173,6 +1157,159 @@
 +	bt_dev_info(hdev, "WMT function %s: status %u", on ? "on" : "off", status);
 +
 +	return status ? -EIO : 0;
++}
++
++/*
++ * In-place recovery for a fatal stop, used by close() before it cuts power.
++ *
++ * WMT cannot be used here: hci_dev_close_sync() clears HCI_RUNNING before it
++ * calls hdev->close(), so no HCI command leaves the driver any more. What can
++ * be done on the block itself is to restart only the MCU and leave the connsys
++ * and the BGF power block up: assert the CPU reset, clear the software
++ * interrupts the firmware left behind, reset the rings, release the reset and
++ * wait for the ROM to finish, then take the MCU back. The next open() then
++ * finds a parked (function off, MCU up) device and setup() turns the function
++ * back on.
++ *
++ * This is what keeps Bluetooth alive: cutting BGF power while Wi-Fi holds
++ * connsys up is what makes the following power-on time out on its power ack
++ * until every radio is off.
++ */
++static int btmtkbeif_mcu_restart(struct btmtkbeif_dev *bdev)
++{
++	struct hci_dev *hdev = bdev->hdev;
++	u32 val;
++	int i, ret;
++
++	bt_dev_info(hdev, "BGF: restarting the MCU in place");
++
++	ret = btmtkbeif_conn_wake(bdev);
++	if (ret)
++		return ret;
++
++	btmtkbeif_conn_clear(bdev, CONN_RGU_BGF_CPU_SW_RST,
++			     CONN_RGU_BGF_CPU_SW_RST_B);
++
++	val = readl(bdev->conn + CONN_BGF_SW_IRQ_STATUS);
++	if (val & CONN_BGF_SW_IRQ_ALL)
++		btmtkbeif_conn_set(bdev, CONN_BGF_SW_IRQ_RESET,
++				   val & CONN_BGF_SW_IRQ_ALL);
++
++	writel(CONN_CSR_BGF_IRQ_FW_OWN, bdev->conn + CONN_CSR_BGF_IRQ_STAT);
++	writel(CONN_CSR_BGF_IRQ_FW_OWN, bdev->conn + CONN_CSR_BGF_IRQ_STAT2);
++	writel(0xff, bdev->conn + CONN_CCIF4_BGF2AP_ACK);
++
++	/* The host side of the rings is ours, so start from known positions. */
++	bdev->tx_push = 0;
++	bdev->rx_pop = 0;
++	bdev->rx_more = false;
++	btmtkbeif_ring_reset(bdev);
++
++	btmtkbeif_conn_set(bdev, CONN_RGU_BGF_CPU_SW_RST,
++			   CONN_RGU_BGF_CPU_SW_RST_B);
++	writel(CONN_BGF_DBG_SEL_MCU_PC, bdev->conn + CONN_BGF_DBG_SEL);
++
++	for (i = 0; i < BTMTKBEIF_ROM_RETRIES; i++) {
++		if (readl(bdev->conn + CONN_CFG_VERSION) != CONN_CFG_ID) {
++			bt_dev_err(hdev, "BGF: conninfra stopped answering");
++			ret = -EIO;
++			goto err_sleep;
++		}
++
++		val = readl(bdev->bgf + BGF_MCU_SW_DBG_CTL);
++		if (val == BGF_MCU_ROM_DONE)
++			break;
++
++		usleep_range(5000, 5500);
++	}
++	if (i == BTMTKBEIF_ROM_RETRIES) {
++		bt_dev_err(hdev, "BGF: MCU ROM did not finish: %08x, pc %08x",
++			   val, readl(bdev->conn + CONN_BGF_DBG_DATA));
++		ret = -ETIMEDOUT;
++		goto err_sleep;
++	}
++
++	/*
++	 * Same tail as btmtkbeif_mcu_power_on(): drop the log and subsystem
++	 * reset requests the old firmware left, so the restarted one starts
++	 * from a known interrupt state instead of inheriting a stale one.
++	 */
++	btmtkbeif_conn_set(bdev, CONN_BGF_SW_IRQ_RESET, CONN_BGF_SW_IRQ_FW_LOG);
++	btmtkbeif_conn_set(bdev, CONN_BGF_SW_IRQ_RESET,
++			   CONN_BGF_SW_IRQ_SUBSYS_RESET);
++
++	ret = btmtkbeif_driver_own(bdev);
++	if (ret) {
++		bt_dev_warn(hdev, "BGF: can't take the restarted MCU: %d", ret);
++		goto err_sleep;
++	}
++
++	btmtkbeif_conn_sleep(bdev);
++	return 0;
++
++err_sleep:
++	btmtkbeif_conn_sleep(bdev);
++	return ret;
++}
++
++static int btmtkbeif_close(struct hci_dev *hdev)
++{
++	struct btmtkbeif_dev *bdev = hci_get_drvdata(hdev);
++	bool dead = test_bit(BTMTKBEIF_DEAD, &bdev->flags);
++	bool recovered = false;
++
++	/*
++	 * A fatal stop left the MCU powered. Try to keep it that way by
++	 * restarting only the MCU; a full power off would make Bluetooth
++	 * unrecoverable while Wi-Fi keeps connsys up, so that is the fallback.
++	 */
++	if (dead) {
++		/*
++		 * The restart only walks registers, so it does not need the
++		 * transmit path: clear DEAD so nothing re-fatalises on the way,
++		 * and put it back when the restart fails.
++		 */
++		clear_bit(BTMTKBEIF_DEAD, &bdev->flags);
++		recovered = !btmtkbeif_mcu_restart(bdev);
++		if (!recovered)
++			set_bit(BTMTKBEIF_DEAD, &bdev->flags);
++	}
++
++	mutex_lock(&bdev->tx_lock);
++	clear_bit(BTMTKBEIF_RUNNING, &bdev->flags);
++	mutex_unlock(&bdev->tx_lock);
++
++	btmtkbeif_irqs_off(bdev);
++
++	kfree_skb(bdev->rx_skb);
++	bdev->rx_skb = NULL;
++	bdev->rx_more = false;
++	kfree_skb(xchg(&bdev->evt_skb, NULL));
++
++	if (recovered) {
++		/* MCU up and ours: the parked state open() already knows. */
++		bdev->parked = true;
++		bt_dev_info(hdev, "BGF: MCU restarted in place, connsys untouched");
++		return 0;
++	}
++
++	/*
++	 * Powered off while Wi-Fi holds connsys up, BGF does not come back. The
++	 * next power on times out on its power ack until every radio is off,
++	 * and nobody knows why. Leaving out any one step of the power off
++	 * changes nothing, and a parked MCU given to its firmware does not wake
++	 * up either. So it stays up with the function off unless it has failed.
++	 */
++	if (bdev->parked && !dead) {
++		bt_dev_info(hdev, "BGF: the MCU stays up");
++		return 0;
++	}
++	bdev->parked = false;
++
++	btmtkbeif_mcu_power_off(bdev);
++	mtk_connsys_power_off(bdev->connsys, MTK_CONNSYS_RADIO_BT);
++
++	return 0;
 +}
 +
 +/*
