@@ -133,6 +133,17 @@ gpio_mux() {
 	grep -E '^pin (17[3-9]|18[0-6]) ' /sys/kernel/debug/pinctrl/*/pinmux-pins 2>/dev/null
 }
 
+full_pmic() {
+	# Both regulator regmaps in full: the RF rails are only part of what the
+	# preloader leaves behind, and the PMRC/SRCLKEN side is not in the rail
+	# blocks.  ~8k registers per map, written once per boot.
+	local f
+	for f in 0-04-regulator 0-05-regulator; do
+		[ -r "$REGDBG/$f/registers" ] || continue
+		cp "$REGDBG/$f/registers" "$DIR/pmic-$f.txt" 2>/dev/null
+	done
+}
+
 cal_blob() {
 	# The calibration blob this boot runs with, whether it came from the
 	# saved cache or a fresh PHY action: the only per-boot RF input that
@@ -299,6 +310,7 @@ journalctl -k -b --no-pager 2>/dev/null | gzip -9 >"$DIR/kernel-boot.log.gz"
 # In parallel: the blob needs the firmware, which starts around the same time
 : >"$DIR/cal-info"
 cal_blob &
+full_pmic
 
 snapshot boot
 watch_kernel &
