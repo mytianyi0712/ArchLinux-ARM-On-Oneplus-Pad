@@ -133,6 +133,32 @@ gpio_mux() {
 	grep -E '^pin (17[3-9]|18[0-6]) ' /sys/kernel/debug/pinctrl/*/pinmux-pins 2>/dev/null
 }
 
+cal_blob() {
+	# The calibration blob this boot runs with, whether it came from the
+	# saved cache or a fresh PHY action: the only per-boot RF input that
+	# differs between a boot that authenticates and one that does not.
+	# It only exists once the firmware has started, so wait for it.
+	local src out=$DIR/cal-boot.bin i
+	for i in $(seq 1 60); do
+		for src in /sys/kernel/debug/mt7921soc/cal_cache \
+			   /sys/kernel/debug/ieee80211/phy0/mt76/cal_cache; do
+			[ -r "$src" ] || continue
+			cp "$src" "$out.tmp" 2>/dev/null
+			if [ -s "$out.tmp" ]; then
+				mv "$out.tmp" "$out"
+				{
+					echo "boot blob: $(stat -c %s "$out") bytes"
+					sha256sum "$out"
+				} >>"$DIR/cal-info"
+				return 0
+			fi
+			rm -f "$out.tmp"
+		done
+		sleep 1
+	done
+	echo "boot blob: unavailable" >>"$DIR/cal-info"
+}
+
 pcb_id() {
 	local p=/dev/disk/by-partlabel/proinfo
 	if [ ! -e "$p" ]; then
@@ -269,6 +295,10 @@ log "start"
 
 # Journal already holds the boot from time 0 even if this starts late.
 journalctl -k -b --no-pager 2>/dev/null | gzip -9 >"$DIR/kernel-boot.log.gz"
+
+# In parallel: the blob needs the firmware, which starts around the same time
+: >"$DIR/cal-info"
+cal_blob &
 
 snapshot boot
 watch_kernel &
