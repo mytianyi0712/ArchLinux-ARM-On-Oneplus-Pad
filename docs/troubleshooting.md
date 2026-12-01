@@ -161,7 +161,7 @@ dmesg | grep -E 'mt6897-afe|mt6368|aw88261'
 - **主机端 SSH 提示 `/etc/ssh/ssh_config.d` 权限或属主错误**：可临时指定 `-F /dev/null` 跳过系统全局配置段。
 - **`make olddefconfig` 意外把内核配置改成了 x86**：编译命令漏掉了 `ARCH=arm64 LLVM=1`。
 - **设备上 `sudo` 提示 `must be owned by uid 0`**：在 root 下执行 `chmod 4755 /usr/bin/sudo` 修复 SUID 权限。
-- **设备端 `pacman` 报错无法启用沙箱**：因为内核未启用 Landlock，在 `/etc/pacman.conf` 中取消注释或添加 `DisableSandbox` 即可。
+- **设备端 `pacman` 报错无法启用沙箱**：R2 起内核已启用 Landlock（`cat /sys/kernel/security/lsm` 应包含 `landlock`），正常不需要 `DisableSandbox`。若仍报错，先确认运行的是 R2 或更新的镜像；旧镜像可临时在 `/etc/pacman.conf` 中添加 `DisableSandbox`。
 
 ---
 
