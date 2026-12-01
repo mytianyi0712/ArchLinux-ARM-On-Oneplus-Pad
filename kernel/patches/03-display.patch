@@ -2217,10 +2217,21 @@
  
  #define DSI_INTEN		0x08
  
-@@ -42,12 +46,15 @@
+@@ -41,13 +45,25 @@
+ #define CMD_DONE_INT_FLAG		BIT(1)
  #define TE_RDY_INT_FLAG			BIT(2)
  #define VM_DONE_INT_FLAG		BIT(3)
- #define EXT_TE_RDY_INT_FLAG		BIT(4)
+-#define EXT_TE_RDY_INT_FLAG		BIT(4)
++/*
++ * BIT(4) is FRAME_DONE in video mode.  The two vendor trees name this bit
++ * differently: mediatek_v2 (kernel_device_modules-6.1) calls it
++ * FRAME_DONE_INT_FLAG and uses it for the frame-done waits, while the older
++ * mtk_drm driver (kernel_oneplus_mt6897) calls it EXT_TE_RDY_INT_FLAG and
++ * never uses it (that define is dead in the vendor source too).  It is one
++ * register bit, not two independent flags, so there is no separate
++ * "external TE ready" flag to define here: an EXT_TE_RDY alias of BIT(4)
++ * would only invite a second user to clear/wait on FRAME_DONE.
++ */
 +#define FRAME_DONE_INT_FLAG		BIT(4)
 +#define VM_CMD_DONE_INT_FLAG		BIT(5)
  #define DSI_BUSY			BIT(31)
@@ -2233,7 +2244,7 @@
  
  #define DSI_MODE_CTRL		0x14
  #define MODE				(3)
-@@ -71,11 +78,12 @@
+@@ -71,11 +87,12 @@
  
  #define DSI_PSCTRL		0x1c
  #define DSI_PS_WC			GENMASK(13, 0)
@@ -2247,7 +2258,7 @@
  
  #define DSI_VSA_NL		0x20
  #define DSI_VBP_NL		0x24
-@@ -106,6 +114,9 @@
+@@ -106,6 +123,9 @@
  #define DSI_RACK		0x84
  #define RACK				BIT(0)
  
@@ -2257,7 +2268,7 @@
  #define DSI_PHY_LCCON		0x104
  #define LC_HS_TX_EN			BIT(0)
  #define LC_ULPM_EN			BIT(1)
-@@ -139,9 +150,38 @@
+@@ -139,9 +159,38 @@
  #define CLK_HS_POST			GENMASK(15, 8)
  #define CLK_HS_EXIT			GENMASK(23, 16)
  
@@ -2296,7 +2307,7 @@
  
  /* DSI_SHADOW_DEBUG */
  #define FORCE_COMMIT			BIT(0)
-@@ -186,6 +226,24 @@
+@@ -186,6 +235,24 @@
  
  struct phy;
  
@@ -2321,7 +2332,7 @@
  struct mtk_dsi_driver_data {
  	const u32 reg_cmdq_off;
  	const u32 reg_vm_cmd_off;
-@@ -194,6 +252,22 @@
+@@ -194,6 +261,22 @@
  	bool has_size_ctl;
  	bool cmdq_long_packet_ctl;
  	bool support_per_frame_lp;
@@ -2344,7 +2355,7 @@
  };
  
  struct mtk_dsi {
-@@ -203,8 +277,14 @@
+@@ -203,8 +286,14 @@
  	struct drm_bridge bridge;
  	struct drm_bridge *next_bridge;
  	struct drm_connector *connector;
@@ -2359,7 +2370,7 @@
  	void __iomem *regs;
  
  	struct clk *engine_clk;
-@@ -212,6 +292,8 @@
+@@ -212,6 +301,8 @@
  	struct clk *hs_clk;
  
  	u32 data_rate;
@@ -2368,7 +2379,7 @@
  
  	unsigned long mode_flags;
  	enum mipi_dsi_pixel_format format;
-@@ -221,6 +303,9 @@
+@@ -221,6 +312,9 @@
  	int refcount;
  	bool enabled;
  	bool lanes_ready;
@@ -2378,7 +2389,7 @@
  	u32 irq_data;
  	wait_queue_head_t irq_wait_queue;
  	const struct mtk_dsi_driver_data *driver_data;
-@@ -243,11 +328,59 @@
+@@ -243,11 +337,59 @@
  	writel((temp & ~mask) | (data & mask), dsi->regs + offset);
  }
  
@@ -2438,7 +2449,7 @@
  
  	timing->lpx = (60 * data_rate_mhz / (8 * 1000)) + 1;
  	timing->da_hs_prepare = (80 * data_rate_mhz + 4 * 1000) / 8000;
-@@ -266,6 +399,7 @@
+@@ -266,6 +408,7 @@
  	timing->clk_hs_zero = timing->clk_hs_trail * 4;
  	timing->clk_hs_exit = 2 * timing->clk_hs_trail;
  
@@ -2446,7 +2457,7 @@
  	timcon0 = FIELD_PREP(LPX, timing->lpx) |
  		  FIELD_PREP(HS_PREP, timing->da_hs_prepare) |
  		  FIELD_PREP(HS_ZERO, timing->da_hs_zero) |
-@@ -276,7 +410,8 @@
+@@ -276,7 +419,8 @@
  		  FIELD_PREP(TA_GET, timing->ta_get) |
  		  FIELD_PREP(DA_HS_EXIT, timing->da_hs_exit);
  
@@ -2456,7 +2467,7 @@
  		  FIELD_PREP(CLK_ZERO, timing->clk_hs_zero) |
  		  FIELD_PREP(CLK_TRAIL, timing->clk_hs_trail);
  
-@@ -312,6 +447,12 @@
+@@ -312,6 +456,12 @@
  	mtk_dsi_mask(dsi, DSI_CON_CTRL, DPHY_RESET, 0);
  }
  
@@ -2469,7 +2480,7 @@
  static void mtk_dsi_clk_ulp_mode_enter(struct mtk_dsi *dsi)
  {
  	mtk_dsi_mask(dsi, DSI_PHY_LCCON, LC_HS_TX_EN, 0);
-@@ -393,9 +534,34 @@
+@@ -393,9 +543,34 @@
  	writel(regval, dsi->regs + DSI_TXRX_CTRL);
  }
  
@@ -2506,7 +2517,7 @@
  
  	if (dsi->format == MIPI_DSI_FMT_RGB565)
  		dsi_buf_bpp = 2;
-@@ -430,6 +596,40 @@
+@@ -430,6 +605,40 @@
  		writel(ps_wc, dsi->regs + DSI_HSTX_CKL_WC);
  	}
  	writel(ps_val, dsi->regs + DSI_PSCTRL);
@@ -2547,7 +2558,7 @@
  }
  
  static void mtk_dsi_config_vdo_timing_per_frame_lp(struct mtk_dsi *dsi)
-@@ -452,21 +652,30 @@
+@@ -452,21 +661,30 @@
  		dsi_tmp_buf_bpp = 3;
  
  	da_hs_trail = dsi->phy_timing.da_hs_trail;
@@ -2584,7 +2595,7 @@
  		cklp_wc_min_adjust = 4;
  		cklp_wc_max_adjust = 12 + 4 + 4;
  		if (dsi->mode_flags & MIPI_DSI_MODE_VIDEO_BURST) {
-@@ -477,7 +686,10 @@
+@@ -477,7 +695,10 @@
  			v_active_adjust = 22;
  		}
  	}
@@ -2596,7 +2607,7 @@
  	v_active_roundup = (v_active_adjust + horizontal_backporch_byte + ps_wc +
  			   horizontal_frontporch_byte) % dsi->lanes;
  	if (v_active_roundup)
-@@ -490,8 +702,13 @@
+@@ -490,8 +711,13 @@
  	hstx_cklp_wc = FIELD_PREP(HSTX_CKL_WC, (hstx_cklp_wc_min + hstx_cklp_wc_max) / 2);
  	writel(hstx_cklp_wc, dsi->regs + DSI_HSTX_CKL_WC);
  
@@ -2612,7 +2623,7 @@
  	horizontal_frontporch_byte |= FIELD_PREP(HFP_HS_EN, 1) |
  				      FIELD_PREP(HFP_HS_VB_PS_WC, hs_vb_ps_wc);
  
-@@ -500,6 +717,52 @@
+@@ -500,6 +726,52 @@
  	writel(horizontal_frontporch_byte, dsi->regs + DSI_HFP_WC);
  }
  
@@ -2665,7 +2676,7 @@
  static void mtk_dsi_config_vdo_timing_per_line_lp(struct mtk_dsi *dsi)
  {
  	u32 horizontal_sync_active_byte;
-@@ -518,13 +781,19 @@
+@@ -518,13 +790,19 @@
  	else
  		dsi_tmp_buf_bpp = 3;
  
@@ -2689,7 +2700,7 @@
  
  	data_phy_cycles = timing->lpx + timing->da_hs_prepare +
  			  timing->da_hs_zero + timing->da_hs_exit + 3;
-@@ -565,26 +834,128 @@
+@@ -565,26 +843,128 @@
  	writel(horizontal_frontporch_byte, dsi->regs + DSI_HFP_WC);
  }
  
@@ -2826,7 +2837,7 @@
  }
  
  static void mtk_dsi_start(struct mtk_dsi *dsi)
-@@ -607,6 +978,11 @@
+@@ -607,6 +987,11 @@
  {
  	u32 inten = LPRX_RD_RDY_INT_FLAG | CMD_DONE_INT_FLAG | VM_DONE_INT_FLAG;
  
@@ -2838,7 +2849,7 @@
  	writel(inten, dsi->regs + DSI_INTEN);
  }
  
-@@ -691,6 +1067,138 @@
+@@ -691,6 +1076,145 @@
  	}
  }
  
@@ -2886,7 +2897,7 @@
 + */
 +static int mtk_dsi_stop_links(struct mtk_dsi *dsi, struct mtk_dsi *second)
 +{
-+	int ret, ret2 = 0;
++	int ret, ret2 = 0, frame_ret;
 +	u32 val;
 +
 +	mtk_dsi_mask(dsi, DSI_INTSTA, FRAME_DONE_INT_FLAG, 0);
@@ -2896,6 +2907,13 @@
 +	if (ret)
 +		dev_warn_once(dsi->host.dev,
 +			      "no frame end before stopping the video\n");
++	/*
++	 * Keep the timeout in the return value even though stopping has to go
++	 * on: the video must not be left running because no frame end arrived.
++	 * Callers that ignore the error (the atomic disable path) still get the
++	 * warning above; a new caller that checks it sees the failure.
++	 */
++	frame_ret = ret;
 +
 +	mtk_dsi_set_cmd_mode(dsi);
 +	if (second)
@@ -2911,7 +2929,7 @@
 +		mtk_dsi_dual_enable(second, false);
 +	}
 +
-+	return ret ?: ret2;
++	return ret ?: (ret2 ?: frame_ret);
 +}
 +
 +/* Stop the video on all links of the panel, and leave them in command mode */
@@ -2977,7 +2995,7 @@
  static int mtk_dsi_poweron(struct mtk_dsi *dsi)
  {
  	struct device *dev = dsi->host.dev;
-@@ -700,20 +1208,38 @@
+@@ -700,20 +1224,38 @@
  	if (++dsi->refcount != 1)
  		return 0;
  
@@ -3020,7 +3038,7 @@
  	}
  
  	phy_power_on(dsi->phy);
-@@ -735,20 +1261,45 @@
+@@ -735,20 +1277,45 @@
  	if (dsi->driver_data->has_shadow_ctl)
  		writel(FORCE_COMMIT | BYPASS_SHADOW,
  		       dsi->regs + dsi->driver_data->reg_shadow_dbg_off);
@@ -3067,7 +3085,7 @@
  err_refcount:
  	dsi->refcount--;
  	return ret;
-@@ -756,6 +1307,18 @@
+@@ -756,6 +1323,18 @@
  
  static void mtk_dsi_poweroff(struct mtk_dsi *dsi)
  {
@@ -3086,7 +3104,7 @@
  	if (WARN_ON(dsi->refcount == 0))
  		return;
  
-@@ -769,9 +1332,12 @@
+@@ -769,9 +1348,12 @@
  	 * mtk_dsi_start() needs to be called in mtk_output_dsi_enable(),
  	 * after dsi is fully set.
  	 */
@@ -3101,7 +3119,7 @@
  	mtk_dsi_reset_engine(dsi);
  	mtk_dsi_lane0_ulp_mode_enter(dsi);
  	mtk_dsi_clk_ulp_mode_enter(dsi);
-@@ -785,6 +1351,9 @@
+@@ -785,6 +1367,9 @@
  
  	phy_power_off(dsi->phy);
  
@@ -3111,7 +3129,7 @@
  	dsi->lanes_ready = false;
  }
  
-@@ -793,8 +1362,7 @@
+@@ -793,8 +1378,7 @@
  	if (dsi->enabled)
  		return;
  
@@ -3121,7 +3139,7 @@
  
  	dsi->enabled = true;
  }
-@@ -804,6 +1372,14 @@
+@@ -804,6 +1388,14 @@
  	if (!dsi->enabled)
  		return;
  
@@ -3136,7 +3154,7 @@
  	dsi->enabled = false;
  }
  
-@@ -825,6 +1401,17 @@
+@@ -825,6 +1417,17 @@
  	struct mtk_dsi *dsi = bridge_to_dsi(bridge);
  
  	drm_display_mode_to_videomode(adjusted, &dsi->vm);
@@ -3154,7 +3172,7 @@
  }
  
  static void mtk_dsi_bridge_atomic_disable(struct drm_bridge *bridge,
-@@ -832,7 +1419,9 @@
+@@ -832,7 +1435,9 @@
  {
  	struct mtk_dsi *dsi = bridge_to_dsi(bridge);
  
@@ -3164,7 +3182,7 @@
  }
  
  static void mtk_dsi_bridge_atomic_enable(struct drm_bridge *bridge,
-@@ -840,10 +1429,10 @@
+@@ -840,10 +1445,10 @@
  {
  	struct mtk_dsi *dsi = bridge_to_dsi(bridge);
  
@@ -3179,7 +3197,7 @@
  }
  
  static void mtk_dsi_bridge_atomic_pre_enable(struct drm_bridge *bridge,
-@@ -853,12 +1442,35 @@
+@@ -853,12 +1458,35 @@
  	struct drm_device *drm = bridge->dev;
  	int ret;
  
@@ -3218,7 +3236,7 @@
  }
  
  static void mtk_dsi_bridge_atomic_post_disable(struct drm_bridge *bridge,
-@@ -866,7 +1478,17 @@
+@@ -866,7 +1494,17 @@
  {
  	struct mtk_dsi *dsi = bridge_to_dsi(bridge);
  
@@ -3237,7 +3255,7 @@
  }
  
  static enum drm_mode_status
-@@ -875,14 +1497,45 @@
+@@ -875,14 +1513,45 @@
  			  const struct drm_display_mode *mode)
  {
  	struct mtk_dsi *dsi = bridge_to_dsi(bridge);
@@ -3284,7 +3302,7 @@
  
  	return MODE_OK;
  }
-@@ -904,14 +1557,40 @@
+@@ -904,14 +1573,40 @@
  {
  	struct mtk_dsi *dsi = dev_get_drvdata(dev);
  
@@ -3325,7 +3343,7 @@
  }
  
  static int mtk_dsi_encoder_init(struct drm_device *drm, struct mtk_dsi *dsi)
-@@ -964,11 +1643,23 @@
+@@ -964,11 +1659,23 @@
  	struct drm_device *drm = data;
  	struct mtk_dsi *dsi = dev_get_drvdata(dev);
  
@@ -3352,7 +3370,7 @@
  }
  
  static void mtk_dsi_unbind(struct device *dev, struct device *master,
-@@ -976,7 +1667,11 @@
+@@ -976,7 +1683,11 @@
  {
  	struct mtk_dsi *dsi = dev_get_drvdata(dev);
  
@@ -3365,7 +3383,7 @@
  }
  
  static const struct component_ops mtk_dsi_component_ops = {
-@@ -995,6 +1690,15 @@
+@@ -995,6 +1706,15 @@
  	dsi->lanes = device->lanes;
  	dsi->format = device->format;
  	dsi->mode_flags = device->mode_flags;
@@ -3381,7 +3399,7 @@
  	dsi->next_bridge = devm_drm_of_get_bridge(dev, dev->of_node, 1, 0);
  	if (IS_ERR(dsi->next_bridge)) {
  		ret = PTR_ERR(dsi->next_bridge);
-@@ -1009,10 +1713,13 @@
+@@ -1009,10 +1729,13 @@
  
  	drm_bridge_add(&dsi->bridge);
  
@@ -3396,7 +3414,7 @@
  		return ret;
  	}
  
-@@ -1025,7 +1732,10 @@
+@@ -1025,7 +1748,10 @@
  	struct mtk_dsi *dsi = host_to_dsi(host);
  
  	component_del(host->dev, &mtk_dsi_component_ops);
@@ -3408,7 +3426,7 @@
  	return 0;
  }
  
-@@ -1108,6 +1818,116 @@
+@@ -1108,6 +1834,116 @@
  	}
  }
  
@@ -3525,7 +3543,7 @@
  static ssize_t mtk_dsi_host_send_cmd(struct mtk_dsi *dsi,
  				     const struct mipi_dsi_msg *msg, u8 flag)
  {
-@@ -1122,32 +1942,41 @@
+@@ -1122,32 +1958,41 @@
  		return 0;
  }
  
@@ -3575,7 +3593,7 @@
  	if (ret)
  		goto restore_dsi_mode;
  
-@@ -1185,14 +2014,32 @@
+@@ -1185,14 +2030,32 @@
  		 recv_cnt, *((u8 *)(msg->tx_buf)));
  
  restore_dsi_mode:
@@ -3612,7 +3630,7 @@
  static const struct mipi_dsi_host_ops mtk_dsi_ops = {
  	.attach = mtk_dsi_host_attach,
  	.detach = mtk_dsi_host_detach,
-@@ -1203,7 +2050,6 @@
+@@ -1203,7 +2066,6 @@
  {
  	struct mtk_dsi *dsi;
  	struct device *dev = &pdev->dev;
@@ -3620,7 +3638,7 @@
  	int ret;
  
  	dsi = devm_drm_bridge_alloc(dev, struct mtk_dsi, bridge,
-@@ -1212,6 +2058,8 @@
+@@ -1212,6 +2074,8 @@
  		return PTR_ERR(dsi);
  
  	dsi->driver_data = of_device_get_match_data(dev);
@@ -3629,7 +3647,7 @@
  
  	dsi->engine_clk = devm_clk_get(dev, "engine");
  	if (IS_ERR(dsi->engine_clk))
-@@ -1236,9 +2084,9 @@
+@@ -1236,9 +2100,9 @@
  	if (IS_ERR(dsi->phy))
  		return dev_err_probe(dev, PTR_ERR(dsi->phy), "Failed to get MIPI-DPHY\n");
  
@@ -3642,7 +3660,7 @@
  
  	dsi->host.ops = &mtk_dsi_ops;
  	dsi->host.dev = dev;
-@@ -1247,17 +2095,19 @@
+@@ -1247,17 +2111,19 @@
  
  	platform_set_drvdata(pdev, dsi);
  
@@ -3669,7 +3687,7 @@
  	dsi->bridge.of_node = dev->of_node;
  	dsi->bridge.type = DRM_MODE_CONNECTOR_DSI;
  
-@@ -1310,8 +2160,33 @@
+@@ -1310,8 +2176,33 @@
  	.support_per_frame_lp = true,
  };
  
@@ -3862,7 +3880,7 @@
 +#endif /* _OPD_TDDI_H */
 --- /dev/null
 +++ b/drivers/gpu/drm/panel/opd-touch-p1.c
-@@ -0,0 +1,3876 @@
+@@ -0,0 +1,3966 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * opd_touch_spi - OPD2407 (MT6897) NT36532 firmware download over the
@@ -4344,6 +4362,30 @@
 +#define PIO_DOUT1_CLR	0x0118		/* 0x10005118: GPIO60 bit28 assert  */
 +#define PIO_DOUT2_SET	0x0124		/* 0x10005124: GPIO73 bit9  AVDD on */
 +#define PIO_DOUT2_CLR	0x0128		/* 0x10005128: GPIO73 bit9  AVDD off*/
++
++/*
++ * Ownership of the two TDDI pins, as the shipped DT declares them:
++ *
++ *   GPIO73 (0x10005124/0x10005128, bit 9)  the TDDI AVDD switch.  It is the
++ *     only AVDD control in the DT (the panel node has just the fixed
++ *     panel-vddio 1.8 V supply), so this driver owns the switch, but the
++ *     rail is part of the shared die: dropping it while the panel is
++ *     prepared can blank the running display and nothing else will turn it
++ *     back on until this driver does.
++ *   GPIO60 (0x10005114/0x10005118, bit 28)  the touch reset, i.e.
++ *     novatek,reset-gpio = <&pio 60 0> in the DT.  It is NOT the panel's
++ *     reset-gpios: that property is <&pio 41 1> (pio 0x29) and is driven by
++ *     the panel driver through gpiolib.  The panel prepare resets the whole
++ *     TDDI die through GPIO41, which is why it has to ask this driver to
++ *     reload the touch firmware afterwards (opd_tddi_panel_prepared()).
++ *
++ * Both lines are written through the raw PIO block, so this driver must
++ * never touch them while the panel is prepared; opd_prep()/opd_power_cleanup()
++ * and the probe path check opd_tddi_panel_is_prepared() for that reason.
++ * If the DT ever maps novatek,reset-gpio onto the panel's reset pad, the
++ * touch side must give up the pin (devm_gpiod_get + shared ownership) rather
++ * than drive it here.
++ */
 +
 +#define PERI_GATE_SPI2	BIT(14)		/* only logged, never written here */
 +
@@ -7276,6 +7318,22 @@
 +static void opd_tp_panel_reload(struct work_struct *work);
 +static DECLARE_DELAYED_WORK(opd_tp_panel_work, opd_tp_panel_reload);
 +
++/*
++ * The reload writes a firmware image and then polls the bootloader, so it can
++ * run for seconds.  Keep it off the shared system_wq: a long item there
++ * delays every other driver's deferred probe and work item.  An ordered queue
++ * of its own also serialises reloads against each other.
++ */
++static struct workqueue_struct *opd_tp_wq;
++
++static void opd_tp_queue_reload(unsigned long delay_ms)
++{
++	if (!opd_tp_wq)
++		return;
++	queue_delayed_work(opd_tp_wq, &opd_tp_panel_work,
++			   msecs_to_jiffies(delay_ms));
++}
++
 +static void opd_tp_panel_reload(struct work_struct *work)
 +{
 +	struct opd_tp *tp = opd_tp_global;
@@ -7292,8 +7350,7 @@
 +	 */
 +	if (opd_tp_fw_cache()) {
 +		if (++opd_tp_reload_tries <= OPD_TP_FW_RETRIES) {
-+			schedule_delayed_work(&opd_tp_panel_work,
-+					      msecs_to_jiffies(1000));
++			opd_tp_queue_reload(1000);
 +			return;
 +		}
 +		dev_err(&tp->spi->dev,
@@ -7345,7 +7402,7 @@
 +
 +	opd_tp_reload_tries = 0;
 +	cancel_delayed_work_sync(&opd_tp_panel_work);
-+	schedule_delayed_work(&opd_tp_panel_work, 0);
++	opd_tp_queue_reload(0);
 +}
 +
 +void opd_tddi_touch_stop(void)
@@ -7412,6 +7469,7 @@
 +static int opd_tp_probe_locked(struct spi_device *spi)
 +{
 +	struct opd_tp *tp;
++	bool panel_owned;
 +	u32 err;
 +	int ret;
 +
@@ -7571,10 +7629,32 @@
 +	pr_info(TAG ": 0x10005310=0x%08x gpio12 nibble=%u\n",
 +		r32(tp->pio, 0x0310), (r32(tp->pio, 0x0310) >> 16) & 0xf);
 +
-+	if (prep) {
++	/*
++	 * While the panel is prepared its driver owns the TDDI power and reset:
++	 * the die reset has been released and opd_precondition() deliberately
++	 * expects both lines low, so it would fail.  Driving GPIO73/GPIO60 here
++	 * would power-cycle the TDDI behind a panel that is showing, so skip the
++	 * stage and talk to the chip that is already running.  That also makes a
++	 * late "insmod" after boot harmless.
++	 */
++	panel_owned = opd_tddi_panel_is_prepared();
++	if (panel_owned) {
++		/*
++		 * The panel driver already powered the TDDI and released its
++		 * reset.  Record that, so a later reload (opd_tp_hw_reinit())
++		 * skips opd_precondition()/opd_power_on(), which would fail on
++		 * the high DOUT lines of a running die.
++		 */
++		tp->avdd_on = true;
++		tp->rst_rel = true;
++	}
++
++	if (prep && !panel_owned) {
 +		ret = opd_prep(tp);
 +		if (ret)
 +			return ret;
++	} else if (prep) {
++		pr_info(TAG ": prep skipped: panel is prepared and owns GPIO73/GPIO60\n");
 +	}
 +	if (pinmux_prep) {
 +		ret = opd_pinmux_prep(tp);
@@ -7588,13 +7668,13 @@
 +	 * bring-up instead of downloading now only to have it wiped a moment
 +	 * later.
 +	 */
-+	if (do_download && !opd_tddi_panel_is_prepared()) {
++	if (do_download && !panel_owned) {
 +		opd_tp_global = tp;
 +		pr_info(TAG ": panel not prepared yet, deferring touch bring-up\n");
 +		return 0;
 +	}
 +
-+	if (power) {
++	if (power && !panel_owned) {
 +		err = opd_precondition(tp);
 +		if (!err)
 +			err = opd_power_on(tp);
@@ -7605,7 +7685,7 @@
 +		}
 +	}
 +
-+	if (reset) {
++	if (reset && !panel_owned) {
 +		err = opd_reset_release(tp);
 +		if (err) {
 +			pr_err(TAG ": reset stage -> error %u%s\n", err,
@@ -7635,8 +7715,21 @@
 +	}
 +
 +	ret = nvt_fw_download(tp);
-+	if (ret)
++	if (ret) {
++		if (panel_owned) {
++			/*
++			 * The die was already running (no power/reset cycle above),
++			 * so the bootloader handshake can fail.  Do not fail the
++			 * probe and lose the device: keep it so the next panel
++			 * prepare, which resets the die, retries the download.
++			 */
++			opd_tp_global = tp;
++			pr_warn(TAG ": download on a running die failed %d, deferring to the next panel prepare\n",
++				ret);
++			return 0;
++		}
 +		return ret;
++	}
 +
 +	pr_info(TAG ": done (rails stay on until remove)\n");
 +
@@ -7725,7 +7818,18 @@
 +};
 +int opd_touch_driver_register(void)
 +{
-+	return spi_register_driver(&opd_tp_driver);
++	int ret;
++
++	opd_tp_wq = alloc_ordered_workqueue("opd-tp", 0);
++	if (!opd_tp_wq)
++		return -ENOMEM;
++
++	ret = spi_register_driver(&opd_tp_driver);
++	if (ret) {
++		destroy_workqueue(opd_tp_wq);
++		opd_tp_wq = NULL;
++	}
++	return ret;
 +}
 +
 +void opd_touch_driver_unregister(void)
@@ -7734,6 +7838,10 @@
 +	cancel_delayed_work_sync(&opd_tp_panel_work);
 +	opd_tp_global = NULL;
 +	opd_tp_fw_uncache();
++	if (opd_tp_wq) {
++		destroy_workqueue(opd_tp_wq);
++		opd_tp_wq = NULL;
++	}
 +}
 +
 +MODULE_AUTHOR("OPD2407 bring-up");
@@ -7741,7 +7849,7 @@
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/gpu/drm/panel/panel-novatek-nt36532-main.c
-@@ -0,0 +1,1344 @@
+@@ -0,0 +1,1356 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Novatek NT36532 DriverIC panels driver
@@ -8339,7 +8447,12 @@
 +	return dsi_ctx.accum_err;
 +}
 +
-+/* The Tianma panels keep their DSC parameters themselves */
++/*
++ * The Tianma panels keep their DSC parameters themselves: this table sends
++ * 0x9d (switch the preset PPS on) but neither 0x90 nor a PPS packet, because
++ * the panel's own OTP holds the configuration the host is programmed with.
++ * If a PPS ever has to be sent here, it must match that preset exactly.
++ */
 +static int tb375fc_tianma_init_sequence(struct nt36532 *ctx)
 +{
 +	struct mipi_dsi_device *dsi = to_primary_dsi(ctx);
@@ -8778,6 +8891,13 @@
 +	 * stream as compressed for both links (dsc_config/mtk_dsi PS DSC), so
 +	 * tell the panel so too, like the csot and boe paths do.  The
 +	 * rate-control block 0x91 is left to the panel's own table.
++	 *
++	 * No PPS packet is sent on this path: the vendor table has none and
++	 * the panel keeps its (OTP/preloaded) PPS, so 0x9d only switches that
++	 * preset PPS on.  A PPS payload would have to come from oplus_dsc_cfg
++	 * via drm_dsc_pps_payload_pack(); that is only worth doing after
++	 * checking the panel against the host on hardware, because a PPS that
++	 * differs from the panel's preset one breaks the decode.
 +	 */
 +	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x90, 0x03);	/* DSC enable */
 +	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x9d, 0x01);	/* DSC PPS on */

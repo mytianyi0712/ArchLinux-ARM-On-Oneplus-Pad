@@ -2,7 +2,7 @@
 # Generated from the r206 kernel tree (2026-11-28).
 --- a/drivers/i2c/busses/Kconfig
 +++ b/drivers/i2c/busses/Kconfig
-@@ -916,6 +916,24 @@
+@@ -916,6 +916,26 @@
  	  If you want to use MediaTek(R) I2C interface, say Y or M here.
  	  If unsure, say N.
  
@@ -16,10 +16,12 @@
 +	  boards whose I2C controller registers are unusable, e.g. MT6897
 +	  with the MT6375 charger on GPIO147/148.
 +
-+	  The chosen pads are also described by pinctrl-mt6897; this driver
-+	  shares them with the pinctrl core through opd_pio_gpio_lock and
-+	  the board DT must not place the same pads in a conflicting pin
-+	  group.
++	  The pads are not part of any pinctrl-mt6897 pin group on this board,
++	  so pinctrl does not drive them.  They do share MODE/DIR/DOUT
++	  register words with neighbouring pads that pinctrl does own
++	  (i2c6/i2c11), so the driver serialises its own accesses through
++	  opd_pio_gpio_lock and relies on pinctrl states for this bank being
++	  applied only when no transfer is in flight.
 +
 +	  This driver can also be built as a module.  If so, the module
 +	  will be called i2c-mtk-pio.
@@ -78,7 +80,7 @@
  MODULE_DEVICE_TABLE(of, mtk_i2c_of_match);
 --- /dev/null
 +++ b/drivers/i2c/busses/i2c-mtk-pio.c
-@@ -0,0 +1,773 @@
+@@ -0,0 +1,777 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Raw-PIO bit-banged I2C adapter for MediaTek MT6897.
@@ -91,16 +93,20 @@
 + * because it only owns each pad through its pinmux/bias settings and does
 + * not expose the bits this bit-banged bus needs to toggle per transfer.
 + *
-+ * Shared ownership: the pinctrl core also programs these pads (MODE/DIR/
-+ * DOUT and the pull bits) from its own arch_initcall and from any client
-+ * that touches the same bank.  Both sides do read-modify-write without a
-+ * common lock, so a concurrent pinctrl write can drop a bit mid-transfer
-+ * (NACKs).  The adapter therefore takes opd_pio_gpio_lock around every pad
-+ * access, and the DT keeps GPIO147/148 out of the pinctrl pin groups for
-+ * this bank; this is a documented coupling, not a claim of sole ownership.
-+ * Converging on the pinctrl/gpiod API would remove the duplication, but the
-+ * pinctrl driver here has no per-pad open-drain toggle that the bit-bang
-+ * loop can use without adding one.
++ * Shared ownership: pinctrl-mt6897 owns the neighbouring pads of the same
++ * MODE/DIR/DOUT words (i2c6 on GPIO149/150, i2c11 on GPIO159/160), and the
++ * DT does not put GPIO147/148 in any pin group, so no pinctrl consumer
++ * programs these two pads.  The exclusion is per bit, not per register:
++ * the MODE/DIR/DOUT registers are eight-pin words, so this adapter's
++ * read-modify-write of 147/148 still rewrites the word that holds 149/150.
++ * The adapter therefore takes opd_pio_gpio_lock around every pad access to
++ * serialise against any other direct PIO user.  That lock cannot serialise
++ * against the pinctrl core (it does not know about it), which is why the
++ * contract is that a pinctrl state for this bank is applied at probe or
++ * resume only, never while a transfer is in flight.  Converging on the
++ * pinctrl/gpiod API would remove the duplication, but the pinctrl driver
++ * here has no per-pad open-drain toggle that the bit-bang loop can use
++ * without adding one.
 + */
 +
 +#include <linux/delay.h>
@@ -13918,7 +13924,7 @@
  	if (ret < 0) {
  		raw_spin_unlock_irqrestore(&pbus->lock, flags);
  		dev_err(&ctrl->dev, "failed to wait for SWINF_WFVLDCLR\n");
-@@ -493,7 +513,7 @@
+@@ -493,14 +513,23 @@
  
  		while (val) {
  			u8 bit = __ffs(val);
@@ -13927,7 +13933,25 @@
  			u8 sid = ((i - SPMI_SLV_3_0_EINT) * 4) + bank;
  
  			val &= ~(PMIF_RCS_IRQ_MASK << (8 * bank));
-@@ -726,9 +746,11 @@
+ 
+-			/* Check if IRQs for this SID are enabled */
+-			if (!(pbus->irq_en & BIT(sid)))
++			/*
++			 * Clear the hardware RCS bit for a SID whose IRQ was
++			 * disabled after it fired.  Nothing will dispatch it,
++			 * so no irq_eoi() runs for it, and a level interrupt
++			 * left pending would re-enter this handler forever.
++			 */
++			if (!(pbus->irq_en & BIT(sid))) {
++				mtk_spmi_writel(arb, pbus,
++						PMIF_RCS_IRQ_MASK << (8 * bank),
++						i);
+ 				continue;
++			}
+ 
+ 			generic_handle_domain_irq_safe(pbus->dom, sid);
+ 			irq_handled = true;
+@@ -726,9 +755,11 @@
  	for (i = 0; i < pbus->nclks; i++) {
  		pbus->clks[i].id = pmif_clock_names[i];
  		pbus->clks[i].clk = of_clk_get_by_name(node, pbus->clks[i].id);
@@ -13940,7 +13964,7 @@
  	}
  
  	err = clk_bulk_prepare_enable(pbus->nclks, pbus->clks);
-@@ -789,6 +811,17 @@
+@@ -789,6 +820,17 @@
  
  	platform_set_drvdata(pdev, arb);
  
@@ -13958,7 +13982,7 @@
  	if (!arb->data->num_spmi_buses) {
  		ret = mtk_spmi_bus_probe(pdev, node, arb->data, &arb->bus[cur_bus]);
  		if (ret)
-@@ -806,13 +839,6 @@
+@@ -806,13 +848,6 @@
  		}
  	}
  
@@ -14266,7 +14290,15 @@
  obj-$(CONFIG_TYPEC_QCOM_PMIC)		+= qcom/
 --- a/drivers/usb/typec/tcpm/tcpci.c
 +++ b/drivers/usb/typec/tcpm/tcpci.c
-@@ -19,6 +19,7 @@
+@@ -10,6 +10,7 @@
+ #include <linux/gpio/consumer.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/i2c.h>
+ #include <linux/interrupt.h>
+ #include <linux/property.h>
+@@ -19,6 +20,7 @@
  #include <linux/usb/tcpm.h>
  #include <linux/usb/typec.h>
  #include <linux/regulator/consumer.h>
@@ -14274,7 +14306,7 @@
  
  #define	PD_RETRY_COUNT_DEFAULT			3
  #define	PD_RETRY_COUNT_3_0_OR_HIGHER		2
-@@ -28,9 +29,67 @@
+@@ -28,9 +30,67 @@
  #define	VSRC_VALID_MIN_MV			500
  #define	VPPS_NEW_MIN_PERCENT			95
  #define	VPPS_VALID_MIN_MV			100
@@ -14342,7 +14374,7 @@
  struct tcpci {
  	struct device *dev;
  
-@@ -45,6 +104,38 @@
+@@ -45,6 +105,51 @@
  	struct tcpc_dev tcpc;
  	struct tcpci_data *data;
  	struct gpio_desc *orientation_gpio;
@@ -14350,6 +14382,19 @@
 +	/* Last TRANSMIT register value, for the discard retransmit quirk. */
 +	unsigned int tx_reg;
 +	unsigned int discard_retries;
++	/*
++	 * Guards tx_reg, discard_retries and the tx_pending/tx_seq/tx_deadline
++	 * group.  The discard retransmit runs in the IRQ thread while a new
++	 * frame can be kicked from the tcpm state machine, and the shared
++	 * regmap lock covers only one register write each: without this, a
++	 * retransmit can pick up the next frame's tx_reg (or the next frame
++	 * can be re-kicked while its predecessor's completion is still being
++	 * accounted), and tcpm then waits for a completion that never comes.
++	 * data->io_lock is deliberately not used: the MT6375 glue leaves it
++	 * NULL because the polled IRQ handler may call back into tcpm and
++	 * deadlock against the port lock.
++	 */
++	struct mutex tx_lock;
 +
 +	/*
 +	 * Set when a transmit is outstanding.  A delayed fallback reports
@@ -14381,7 +14426,7 @@
  };
  
  struct tcpci_chip {
-@@ -73,6 +164,76 @@
+@@ -73,6 +178,81 @@
  	return regmap_raw_write(tcpci->regmap, reg, &val, sizeof(u16));
  }
  
@@ -14417,18 +14462,20 @@
 +{
 +	struct tcpci *tcpci = container_of(to_delayed_work(work),
 +					   struct tcpci, tx_fallback);
-+	unsigned int seq = tcpci->tx_seq;
 +
 +	if (tcpci->data->io_lock)
 +		mutex_lock(tcpci->data->io_lock);
 +
++	mutex_lock(&tcpci->tx_lock);
++
 +	if (!tcpci->tx_pending) {
 +		/* A real TX alert arrived first. */
++		mutex_unlock(&tcpci->tx_lock);
 +		if (tcpci->data->io_lock)
 +			mutex_unlock(tcpci->data->io_lock);
 +		return;
 +	}
-+	if (seq != tcpci->tx_seq || time_before(jiffies, tcpci->tx_deadline)) {
++	if (time_before(jiffies, tcpci->tx_deadline)) {
 +		/*
 +		 * This expiry belongs to an earlier transmit (a new kick
 +		 * re-armed the deadline after it was queued).  Wait out the
@@ -14436,16 +14483,19 @@
 +		 */
 +		schedule_delayed_work(&tcpci->tx_fallback,
 +				      tcpci->tx_deadline - jiffies);
++		mutex_unlock(&tcpci->tx_lock);
 +		if (tcpci->data->io_lock)
 +			mutex_unlock(tcpci->data->io_lock);
 +		return;
 +	}
 +	if (!tcpci_tx_claim(tcpci)) {
++		mutex_unlock(&tcpci->tx_lock);
 +		if (tcpci->data->io_lock)
 +			mutex_unlock(tcpci->data->io_lock);
 +		return;
 +	}
 +
++	mutex_unlock(&tcpci->tx_lock);
 +	if (tcpci->data->io_lock)
 +		mutex_unlock(tcpci->data->io_lock);
 +
@@ -14458,7 +14508,7 @@
  static int tcpci_check_std_output_cap(struct regmap *regmap, u8 mask)
  {
  	unsigned int reg;
-@@ -212,7 +373,13 @@
+@@ -212,7 +392,13 @@
  		break;
  	}
  
@@ -14473,7 +14523,7 @@
  		reg |= (FIELD_PREP(TCPC_ROLE_CTRL_CC1, TCPC_ROLE_CTRL_CC_RD)
  			| FIELD_PREP(TCPC_ROLE_CTRL_CC2, TCPC_ROLE_CTRL_CC_RD));
  	else
-@@ -221,6 +388,12 @@
+@@ -221,6 +407,12 @@
  	ret = regmap_write(tcpci->regmap, TCPC_ROLE_CTRL, reg);
  	if (ret < 0)
  		return ret;
@@ -14486,7 +14536,7 @@
  	return regmap_write(tcpci->regmap, TCPC_COMMAND,
  			    TCPC_CMD_LOOK4CONNECTION);
  }
-@@ -250,6 +423,17 @@
+@@ -250,6 +442,17 @@
  	return 0;
  }
  
@@ -14504,7 +14554,7 @@
  static int tcpci_set_polarity(struct tcpc_dev *tcpc,
  			      enum typec_cc_polarity polarity)
  {
-@@ -301,13 +485,29 @@
+@@ -301,13 +504,29 @@
  		reg |= FIELD_PREP(TCPC_ROLE_CTRL_CC1, TCPC_ROLE_CTRL_CC_OPEN);
  	else
  		reg |= FIELD_PREP(TCPC_ROLE_CTRL_CC2, TCPC_ROLE_CTRL_CC_OPEN);
@@ -14537,7 +14587,7 @@
  }
  
  static int tcpci_set_orientation(struct tcpc_dev *tcpc,
-@@ -315,6 +515,7 @@
+@@ -315,6 +534,7 @@
  {
  	struct tcpci *tcpci = tcpc_to_tcpci(tcpc);
  	unsigned int reg;
@@ -14545,7 +14595,7 @@
  
  	if (tcpci->orientation_gpio)
  		return gpiod_set_value_cansleep(tcpci->orientation_gpio,
-@@ -332,8 +533,32 @@
+@@ -332,8 +552,35 @@
  		break;
  	}
  
@@ -14568,19 +14618,22 @@
 +				 TCPC_TCPC_CTRL_ORIENTATION,
 +				 (reg ^ invert_orientation) ?
 +				 TCPC_TCPC_CTRL_ORIENTATION : 0);
-+	if (!ret) {
++	/*
++	 * The readback costs one more I2C round trip on the attach path, so
++	 * only do it when the debug log that needs the value is enabled.
++	 */
++	if (!ret && tcpci_debug) {
 +		unsigned int v = 0;
 +
 +		regmap_read(tcpci->regmap, TCPC_TCPC_CTRL, &v);
-+		/* Attach path: keep the extra I2C readback out of the logs. */
-+		dev_dbg(tcpci->dev, "orientation %d -> tcpc_ctrl=0x%02x\n",
-+			orientation, v);
++		dev_info(tcpci->dev, "orientation %d -> tcpc_ctrl=0x%02x\n",
++			 orientation, v);
 +	}
 +	return ret;
  }
  
  static void tcpci_set_partner_usb_comm_capable(struct tcpc_dev *tcpc, bool capable)
-@@ -484,6 +709,17 @@
+@@ -484,6 +731,17 @@
  	unsigned int reg = 0;
  	int ret;
  
@@ -14598,7 +14651,7 @@
  	if (enable) {
  		reg = TCPC_RX_DETECT_SOP | TCPC_RX_DETECT_HARD_RESET;
  		if (tcpci->data->cable_comm_capable)
-@@ -491,9 +727,72 @@
+@@ -491,9 +749,79 @@
  	}
  
  	tcpci->rx_type_mask = reg;
@@ -14615,6 +14668,7 @@
 +	 */
 +	{
 +		unsigned int cur = 0;
++		bool latched = false;
 +		int tries;
 +
 +		/*
@@ -14638,14 +14692,20 @@
 +			 * bit back after the buffer is released.
 +			 */
 +			if (!tcpci_read16(tcpci, TCPC_ALERT, &alert) &&
-+			    (alert & TCPC_ALERT_RX_STATUS))
++			    (alert & TCPC_ALERT_RX_STATUS)) {
++				latched = true;
 +				break;
++			}
 +			ret = regmap_write(tcpci->regmap, TCPC_RX_DETECT, reg);
 +			if (ret < 0)
 +				return ret;
 +			usleep_range(1000, 2000);
 +		}
-+		if (cur != reg)
++		/*
++		 * A frame held in the buffer is the expected reason for the
++		 * mismatch, not a failed write: do not report it as one.
++		 */
++		if (cur != reg && !latched)
 +			dev_warn(tcpci->dev,
 +				 "RECEIVE_DETECT did not stick (0x%02x, want 0x%02x)\n",
 +				 cur, reg);
@@ -14674,7 +14734,7 @@
  
  	return 0;
  }
-@@ -569,15 +868,27 @@
+@@ -569,15 +897,27 @@
  	return 0;
  }
  
@@ -14704,7 +14764,7 @@
  	/**
  	 * TCPCI spec forbids direct access of TCPC_TX_DATA.
  	 * But, since some of the chipsets offer this capability,
-@@ -600,6 +911,7 @@
+@@ -600,6 +940,7 @@
  
  		pos += cnt;
  		ret = regmap_raw_write(tcpci->regmap, TCPC_TX_BYTE_CNT, buf, pos);
@@ -14712,7 +14772,7 @@
  		if (ret < 0)
  			return ret;
  	} else {
-@@ -619,18 +931,123 @@
+@@ -619,18 +960,133 @@
  	}
  
  	/* nRetryCount is 3 in PD2.0 spec where 2 in PD3.0 spec */
@@ -14788,11 +14848,18 @@
 +			return ret;
 +	}
 +
-+	tcpci->discard_retries = 0;
-+
 +	/* Serialise TX against the polled tcpci_irq() RX path. */
 +	if (tcpci->data->io_lock)
 +		mutex_lock(tcpci->data->io_lock);
++
++	/*
++	 * tx_lock makes the buffer/kick sequence and the tx_reg it publishes
++	 * atomic against the discard retransmit in the IRQ thread: the
++	 * retransmit must re-kick the frame that is still in the TX buffer,
++	 * never a newer one that was written meanwhile.
++	 */
++	mutex_lock(&tcpci->tx_lock);
++	tcpci->discard_retries = 0;
 +
 +	t0 = ktime_get();
 +	ret = tcpci_pd_transmit_unlocked(tcpc, type, msg, negotiated_rev);
@@ -14803,7 +14870,7 @@
 +		/*
 +		 * The kick went out: guarantee tcpm hears a final status even
 +		 * if the chip's TX alert is lost (or the frame sits in a TX
-+		 * buffer that never drains).  Armed under io_lock so a
++		 * buffer that never drains).  Armed under tx_lock so a
 +		 * concurrent tcpci_irq() cannot complete the transmit between
 +		 * the kick and this arm and then be overridden by the timer.
 +		 */
@@ -14812,13 +14879,16 @@
 +		tcpci->tx_deadline = jiffies +
 +				     msecs_to_jiffies(TCPCI_TX_FALLBACK_MS);
 +		/*
-+		 * If an earlier watchdog is still queued or running, it
-+		 * compares tx_seq when it runs and re-arms for the remainder,
-+		 * so a stale expiry can never report the new frame early.
++		 * A watchdog left over from an earlier kick re-arms itself
++		 * for the new deadline when it runs (see
++		 * tcpci_tx_fallback_work), so a stale expiry can never report
++		 * this frame early.
 +		 */
 +		schedule_delayed_work(&tcpci->tx_fallback,
 +				      msecs_to_jiffies(TCPCI_TX_FALLBACK_MS));
 +	}
++
++	mutex_unlock(&tcpci->tx_lock);
 +
 +	if (tcpci->data->io_lock)
 +		mutex_unlock(tcpci->data->io_lock);
@@ -14836,7 +14906,7 @@
  static bool tcpci_cable_comm_capable(struct tcpc_dev *tcpc)
  {
  	struct tcpci *tcpci = tcpc_to_tcpci(tcpc);
-@@ -715,6 +1132,51 @@
+@@ -715,15 +1171,72 @@
  	return 0;
  }
  
@@ -14888,16 +14958,28 @@
  irqreturn_t tcpci_irq(struct tcpci *tcpci)
  {
  	u16 status;
-@@ -724,6 +1186,8 @@
+ 	int ret;
+ 	int irq_ret;
+ 	unsigned int raw;
++	unsigned int seq;
  
  	tcpci_read16(tcpci, TCPC_ALERT, &status);
++	/*
++	 * Sample the transmit generation right after reading ALERT: a TX
++	 * status in this word can only belong to a frame kicked before this
++	 * point.  If tx_seq has moved on by the time the status is handled,
++	 * the frame was already completed (fallback watchdog) and a newer
++	 * one is in flight, so the alert must be ignored, not applied to the
++	 * new frame.
++	 */
++	seq = READ_ONCE(tcpci->tx_seq);
  	irq_ret = status & tcpci->alert_mask;
 +	if (status && tcpci_debug)
 +		dev_info(tcpci->dev, "alert status=0x%04x\n", status);
  
  process_status:
  	/*
-@@ -741,12 +1205,17 @@
+@@ -741,12 +1254,17 @@
  		regmap_read(tcpci->regmap, TCPC_POWER_STATUS_MASK, &raw);
  		/*
  		 * If power status mask has been reset, then the TCPC
@@ -14919,7 +15001,7 @@
  	}
  
  	if (status & TCPC_ALERT_RX_STATUS) {
-@@ -755,6 +1224,126 @@
+@@ -755,6 +1273,126 @@
  		enum tcpm_transmit_type rx_type;
  		u16 header;
  
@@ -15046,7 +15128,7 @@
  		regmap_read(tcpci->regmap, TCPC_RX_BYTE_CNT, &cnt);
  		/*
  		 * 'cnt' corresponds to READABLE_BYTE_COUNT in section 4.4.14
-@@ -770,6 +1359,10 @@
+@@ -770,6 +1408,10 @@
  		tcpci_read16(tcpci, TCPC_RX_HDR, &header);
  		msg.header = cpu_to_le16(header);
  
@@ -15057,7 +15139,7 @@
  		if (WARN_ON(payload_cnt > sizeof(msg.payload)))
  			payload_cnt = sizeof(msg.payload);
  
-@@ -779,7 +1372,7 @@
+@@ -779,7 +1421,7 @@
  
  		ret = regmap_read(tcpci->regmap, TCPC_RX_BUF_FRAME_TYPE, &rx_type);
  		if (ret)
@@ -15066,7 +15148,7 @@
  
  		/* Read complete, clear RX status alert bit */
  		tcpci_write16(tcpci, TCPC_ALERT, TCPC_ALERT_RX_STATUS);
-@@ -789,6 +1382,25 @@
+@@ -789,6 +1431,25 @@
  			tcpm_pd_receive(tcpci->port, &msg, rx_type);
  	}
  
@@ -15092,7 +15174,7 @@
  	if (tcpci->data->vbus_vsafe0v && (status & TCPC_ALERT_EXTENDED_STATUS)) {
  		ret = regmap_read(tcpci->regmap, TCPC_EXTENDED_STATUS, &raw);
  		if (!ret && (raw & TCPC_EXTENDED_STATUS_VSAFE0V))
-@@ -798,18 +1410,59 @@
+@@ -798,18 +1459,86 @@
  	if (status & TCPC_ALERT_RX_HARD_RST)
  		tcpm_pd_hard_reset(tcpci->port);
  
@@ -15102,11 +15184,16 @@
 -		tcpm_pd_transmit_complete(tcpci->port, TCPC_TX_DISCARDED);
 -	else if (status & TCPC_ALERT_TX_FAILED)
 -		tcpm_pd_transmit_complete(tcpci->port, TCPC_TX_FAILED);
--
 +	if (status & TCPC_ALERT_TX_SUCCESS) {
-+		tcpci->discard_retries = 0;
-+		tcpci_tx_done(tcpci, TCPC_TX_SUCCESS);
++		mutex_lock(&tcpci->tx_lock);
++		if (seq == tcpci->tx_seq) {
++			tcpci->discard_retries = 0;
++			tcpci_tx_done(tcpci, TCPC_TX_SUCCESS);
++		}
++		mutex_unlock(&tcpci->tx_lock);
 +	} else if (status & TCPC_ALERT_TX_DISCARDED) {
++		bool retransmitted = false;
++
 +		/*
 +		 * MT6375 discards a frame kicked while its protocol layer is
 +		 * still busy with the message just received (the Request that
@@ -15121,8 +15208,17 @@
 +		 * watchdog armed in tcpci_pd_transmit() reports TCPC_TX_FAILED
 +		 * if the chip stays silent afterwards.  Every other outcome
 +		 * (budget exhausted, write error) reports now.
++		 *
++		 * tx_lock covers both the tx_reg read and the TRANSMIT write,
++		 * so the re-kick cannot interleave with a new frame being
++		 * loaded and kicked from tcpci_pd_transmit().  A seq mismatch
++		 * means this discard belongs to a frame already completed by
++		 * the watchdog; touching tx_pending would then steal the new
++		 * frame's completion, so just drop the stale alert.
 +		 */
-+		if (tcpci->data->retry_crc_discard &&
++		mutex_lock(&tcpci->tx_lock);
++		if (seq == tcpci->tx_seq && test_bit(0, &tcpci->tx_pending) &&
++		    tcpci->data->retry_crc_discard &&
 +		    tcpci->discard_retries < TCPCI_DISCARD_RETRIES) {
 +			tcpci->discard_retries++;
 +			usleep_range(300, 600);
@@ -15136,20 +15232,32 @@
 +						     "PD TX discarded, retransmit %u (tx_reg=%#x)\n",
 +						     tcpci->discard_retries,
 +						     tcpci->tx_reg);
-+				goto tx_status_done;
++				retransmitted = true;
++			} else {
++				/* Re-kick failed: report the discard now. */
++				tcpci->discard_retries = 0;
 +			}
-+			/* Re-kick failed: fall through and report the discard. */
-+			tcpci->discard_retries = 0;
 +		}
 +		/* Budget exhausted: clear it so the next frame starts fresh. */
-+		tcpci->discard_retries = 0;
-+		tcpci_tx_done(tcpci, TCPC_TX_DISCARDED);
++		if (!retransmitted) {
++			tcpci->discard_retries = 0;
++			if (seq == tcpci->tx_seq)
++				tcpci_tx_done(tcpci, TCPC_TX_DISCARDED);
++		}
++		mutex_unlock(&tcpci->tx_lock);
+ 
++		if (retransmitted)
++			goto tx_status_done;
 +	} else if (status & TCPC_ALERT_TX_FAILED) {
-+		tcpci_tx_done(tcpci, TCPC_TX_FAILED);
++		mutex_lock(&tcpci->tx_lock);
++		if (seq == tcpci->tx_seq)
++			tcpci_tx_done(tcpci, TCPC_TX_FAILED);
++		mutex_unlock(&tcpci->tx_lock);
 +	}
 +tx_status_done:
 +	;
  	tcpci_read16(tcpci, TCPC_ALERT, &status);
++	seq = READ_ONCE(tcpci->tx_seq);
  
  	if (status & tcpci->alert_mask)
  		goto process_status;
@@ -15159,15 +15267,16 @@
  	return IRQ_RETVAL(irq_ret);
  }
  EXPORT_SYMBOL_GPL(tcpci_irq);
-@@ -854,6 +1507,7 @@
+@@ -854,6 +1583,8 @@
  	tcpci->dev = dev;
  	tcpci->data = data;
  	tcpci->regmap = data->regmap;
++	mutex_init(&tcpci->tx_lock);
 +	INIT_DELAYED_WORK(&tcpci->tx_fallback, tcpci_tx_fallback_work);
  
  	tcpci->tcpc.init = tcpci_init;
  	tcpci->tcpc.get_vbus = tcpci_get_vbus;
-@@ -861,6 +1515,7 @@
+@@ -861,6 +1592,7 @@
  	tcpci->tcpc.set_cc = tcpci_set_cc;
  	tcpci->tcpc.apply_rc = tcpci_apply_rc;
  	tcpci->tcpc.get_cc = tcpci_get_cc;
@@ -15175,7 +15284,7 @@
  	tcpci->tcpc.set_polarity = tcpci_set_polarity;
  	tcpci->tcpc.set_vconn = tcpci_set_vconn;
  	tcpci->tcpc.start_toggling = tcpci_start_toggling;
-@@ -908,6 +1563,7 @@
+@@ -908,6 +1640,7 @@
  
  void tcpci_unregister_port(struct tcpci *tcpci)
  {

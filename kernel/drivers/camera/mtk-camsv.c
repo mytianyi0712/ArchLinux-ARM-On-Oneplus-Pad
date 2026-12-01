@@ -226,10 +226,13 @@ static int grab_mul = 1;
 module_param(grab_mul, int, 0644);
 MODULE_PARM_DESC(grab_mul, "multiply the GRAB_PXL window (1 = pixels, 2 = bytes for 16-bit)");
 /* The vb2 path writes through the mdp IOMMU; without its driver the larb
- * resume oopses (larb->mmu is NULL) and DMA goes to an untranslated IOVA. */
+ * resume oopses (larb->mmu is NULL) and DMA goes to an untranslated IOVA.
+ * Read-only: turning the interlock off at runtime would let the next open
+ * proceed straight into that oops.  An insmod-time override still works.
+ */
 static int require_iommu = 1;
-module_param(require_iommu, int, 0644);
-MODULE_PARM_DESC(require_iommu, "refuse open unless the mdp IOMMU driver is bound");
+module_param(require_iommu, int, 0444);
+MODULE_PARM_DESC(require_iommu, "refuse open unless the mdp IOMMU driver is bound (insmod only)");
 static int start_fail;
 module_param(start_fail, int, 0444);
 MODULE_PARM_DESC(start_fail, "1 = start_streaming returns -EIO before doing anything (vb2/v4l2 core isolation)");
@@ -242,8 +245,14 @@ static int slow;
 module_param(slow, int, 0644);
 MODULE_PARM_DESC(slow, "1 = add prints and msleeps in the streaming path (debug bisection)");
 static int stop_hw = 1;
-module_param(stop_hw, int, 0644);
-MODULE_PARM_DESC(stop_hw, "0 = stop_streaming skips all hardware writes");
+/*
+ * Read-only: stop_hw=0 makes stop_streaming() skip hw_stop() and the final
+ * reset, so the WDMA stays armed while the buffers it writes are handed back
+ * to vb2 and freed.  It is only meaningful on the module command line (a
+ * teardown-bisection aid), never as a runtime switch.
+ */
+module_param(stop_hw, int, 0444);
+MODULE_PARM_DESC(stop_hw, "0 = stop_streaming skips all hardware writes (insmod only)");
 /*
  * A done interrupt that lands between hw_stop() and return_buffers() would
  * program the WDMA with a buffer address that is about to be handed back to

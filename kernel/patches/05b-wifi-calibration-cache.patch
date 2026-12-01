@@ -224,55 +224,49 @@
  }
  
  static void mt7921_soc_queue_rx_skb(struct mt76_dev *mdev, enum mt76_rxq_id q,
-@@ -1587,42 +1657,11 @@
+@@ -1587,12 +1657,102 @@
  	}
  }
  
--static void mt7921_soc_tx_watch(struct mt792x_dev *dev)
 +static void mt7921_soc_tx_check(struct mt792x_dev *dev, unsigned long now,
 +				u16 tokens, unsigned int queued)
- {
- 	struct mt7921_soc *soc = mt7921_soc_of(dev);
--	u16 tokens = READ_ONCE(dev->mt76.token_count);
--	unsigned long now = jiffies;
- 	unsigned long since;
--	unsigned int queued;
--	bool handed;
--
--	mt7921_soc_scan_watch(dev, now);
--
--	/*
--	 * Every AC of this driver aliases ring 0, so one queue is all there is
--	 * to count here; the per-queue values are only for the log line.
--	 */
--	queued = mt7921_soc_tx_pending(dev, MT_TXQ_BE);
--
--	/*
--	 * token_count is the number of tokens in use, not free: it counts up
--	 * in mt76_token_consume() when a frame is handed to the firmware and
--	 * down in mt76_token_release() when the firmware gives the frame back,
--	 * so it is zero on an idle link and stays zero on a link whose frames
--	 * are all answered. q->queued counts the frames still waiting in the
--	 * host ring, which have a token too. An idle boot therefore never
--	 * arms the watchdog, and the first frame that is taken arms it.
--	 *
--	 * A scan is no reason to look away: this firmware has been seen to
--	 * take frames and free none while mac80211 rescans every few seconds,
--	 * and a scan of its own takes about 3.5 s, well short of the stall
--	 * time.
--	 */
--	handed = tokens || queued;
--	if (!handed) {
--		soc->tx_watch_start = now;
--		return;
--	}
- 
- 	/*
- 	 * last_tx_free is 0 until the firmware first gives a frame back, so
-@@ -1657,6 +1696,102 @@
- 	mt792x_reset(&dev->mt76);
- }
- 
++{
++	struct mt7921_soc *soc = mt7921_soc_of(dev);
++	unsigned long since;
++
++	/*
++	 * last_tx_free is 0 until the firmware first gives a frame back, so
++	 * the window starts at the moment the first frame was handed over.
++	 */
++	since = READ_ONCE(dev->last_tx_free);
++	if (!since || time_before(since, soc->tx_watch_start))
++		since = soc->tx_watch_start;
++	if (!time_after(now, since + MT_SOC_TX_STALL_TIME))
++		return;
++
++	if (soc->tx_stall_restart &&
++	    time_before(now, soc->tx_stall_restart + MT_SOC_TX_STALL_GAP))
++		return;
++	soc->tx_stall_restart = now;
++
++	dev_warn(dev->mt76.dev,
++		 "TX stalled: none back in %u ms, %u tokens, %u queued (vo %u be %u psd %u)\n",
++		 jiffies_to_msecs(now - since), tokens, queued,
++		 mt7921_soc_tx_pending(dev, MT_TXQ_VO),
++		 mt7921_soc_tx_pending(dev, MT_TXQ_BE),
++		 mt7921_soc_tx_pending(dev, MT_TXQ_PSD));
++
++	mt7921_soc_stall_dump(dev);
++
++	if (!tx_stall_reset) {
++		dev_warn(dev->mt76.dev,
++			 "stall: not resetting, tx_stall_reset=0\n");
++		return;
++	}
++
++	mt792x_reset(&dev->mt76);
++}
++
 +/*
 + * The other direction. A station that only receives has no token to watch, and
 + * a firmware that stops receiving as well says nothing in the log: the RX time
@@ -325,54 +319,116 @@
 +		mt792x_reset(&dev->mt76);
 +}
 +
-+static void mt7921_soc_tx_watch(struct mt792x_dev *dev)
-+{
-+	struct mt7921_soc *soc = mt7921_soc_of(dev);
-+	u16 tokens = READ_ONCE(dev->mt76.token_count);
-+	unsigned long now = jiffies;
-+	unsigned int queued;
-+	bool handed;
-+
-+	mt7921_soc_scan_watch(dev, now);
-+
-+	/*
-+	 * Every AC of this driver aliases ring 0, so one queue is all there is
-+	 * to count here; the per-queue values are only for the log line.
-+	 */
-+	queued = mt7921_soc_tx_pending(dev, MT_TXQ_BE);
-+
-+	/*
-+	 * token_count is the number of tokens in use, not free: it counts up
-+	 * in mt76_token_consume() when a frame is handed to the firmware and
-+	 * down in mt76_token_release() when the firmware gives the frame back,
-+	 * so it is zero on an idle link and stays zero on a link whose frames
-+	 * are all answered. q->queued counts the frames still waiting in the
-+	 * host ring, which have a token too. An idle boot therefore never
-+	 * arms the watchdog, and the first frame that is taken arms it.
-+	 *
+ static void mt7921_soc_tx_watch(struct mt792x_dev *dev)
+ {
+ 	struct mt7921_soc *soc = mt7921_soc_of(dev);
+ 	u16 tokens = READ_ONCE(dev->mt76.token_count);
+ 	unsigned long now = jiffies;
+-	unsigned long since;
+ 	unsigned int queued;
+ 	bool handed;
+ 
+@@ -1613,53 +1773,70 @@
+ 	 * host ring, which have a token too. An idle boot therefore never
+ 	 * arms the watchdog, and the first frame that is taken arms it.
+ 	 *
 +	 * RX-only traffic has no token to watch: the firmware receives and
 +	 * answers, and only its own beacons go out. The counters of the PHY
 +	 * still move in that case, so a link that stops answering while the
 +	 * station receives is caught by them as well.
 +	 *
-+	 * A scan is no reason to look away: this firmware has been seen to
-+	 * take frames and free none while mac80211 rescans every few seconds,
-+	 * and a scan of its own takes about 3.5 s, well short of the stall
-+	 * time.
-+	 */
-+	handed = tokens || queued;
+ 	 * A scan is no reason to look away: this firmware has been seen to
+ 	 * take frames and free none while mac80211 rescans every few seconds,
+ 	 * and a scan of its own takes about 3.5 s, well short of the stall
+ 	 * time.
+ 	 */
+ 	handed = tokens || queued;
+-	if (!handed) {
 +	if (!handed)
-+		soc->tx_watch_start = now;
+ 		soc->tx_watch_start = now;
+-		return;
+-	}
 +	else
 +		mt7921_soc_tx_check(dev, now, tokens, queued);
-+
+ 
+-	/*
+-	 * last_tx_free is 0 until the firmware first gives a frame back, so
+-	 * the window starts at the moment the first frame was handed over.
+-	 */
+-	since = READ_ONCE(dev->last_tx_free);
+-	if (!since || time_before(since, soc->tx_watch_start))
+-		since = soc->tx_watch_start;
+-	if (!time_after(now, since + MT_SOC_TX_STALL_TIME))
+-		return;
 +	mt7921_soc_rx_watch(dev, now);
 +}
+ 
+-	if (soc->tx_stall_restart &&
+-	    time_before(now, soc->tx_stall_restart + MT_SOC_TX_STALL_GAP))
+-		return;
+-	soc->tx_stall_restart = now;
++/*
++ * The retry between the attempts of the common init work. A failure there
++ * leaves the WF part in a state only a power cycle clears, which is what the
++ * runtime reset path does; this is the same sequence without the mac80211 part
++ * that needs a registered device. The common loop already bounds the tries
++ * (MT792x_MCU_INIT_RETRY_COUNT), so this only has to make each one start from
++ * a clean chip.
++ */
++static int mt7921_soc_init_reset(struct mt792x_dev *dev)
++{
++	struct mt7921_soc *soc = mt7921_soc_of(dev);
++	bool powered = READ_ONCE(soc->wf_on);
++	bool owned = powered;
++	int i, ret;
+ 
+-	dev_warn(dev->mt76.dev,
+-		 "TX stalled: none back in %u ms, %u tokens, %u queued (vo %u be %u psd %u)\n",
+-		 jiffies_to_msecs(now - since), tokens, queued,
+-		 mt7921_soc_tx_pending(dev, MT_TXQ_VO),
+-		 mt7921_soc_tx_pending(dev, MT_TXQ_BE),
+-		 mt7921_soc_tx_pending(dev, MT_TXQ_PSD));
++	/* The ownership may be gone with a hung MCU; the power cycle then
++	 * takes the chip from it instead of waiting for a reply.
++	 */
++	if (powered) {
++		mt7921_soc_force_host_csr_irq(dev);
++		owned = !__mt792xe_mcu_drv_pmctrl(dev);
++	}
+ 
+-	mt7921_soc_stall_dump(dev);
++	/* The rings and their interrupts run from the probe: they have to be
++	 * quiet while the WFDMA is taken down and back up.
++	 */
++	mt76_worker_disable(&dev->mt76.tx_worker);
++	mt76_for_each_q_rx(&dev->mt76, i)
++		napi_disable(&dev->mt76.napi[i]);
++	napi_disable(&dev->mt76.tx_napi);
+ 
+-	if (!tx_stall_reset) {
+-		dev_warn(dev->mt76.dev,
+-			 "stall: not resetting, tx_stall_reset=0\n");
+-		return;
+-	}
++	ret = mt7921_soc_wf_restart(dev, powered, owned);
+ 
+-	mt792x_reset(&dev->mt76);
++	mt76_for_each_q_rx(&dev->mt76, i)
++		napi_enable(&dev->mt76.napi[i]);
++	napi_enable(&dev->mt76.tx_napi);
++	mt76_worker_enable(&dev->mt76.tx_worker);
 +
++	return ret;
+ }
+ 
  static const struct mt792x_hif_ops mt7921_soc_hif_ops = {
  	.tx_watch = mt7921_soc_tx_watch,
  	.reset = mt7921_soc_mac_reset,
-@@ -1765,6 +1900,7 @@
++	.init_reset = mt7921_soc_init_reset,
+ 	.mcu_init = mt7921_soc_mcu_init,
+ 	.drv_own = mt7921_soc_drv_own,
+ 	.fw_own = mt7921_soc_fw_own,
+@@ -1765,6 +1942,7 @@
  	timer_setup(&soc->rx_retry, mt7921_soc_rx_retry, 0);
  	skb_queue_head_init(&soc->ba_events);
  	INIT_WORK(&soc->ba_work, mt7921_soc_ba_work);
@@ -380,7 +436,7 @@
  
  	ret = mt7921_soc_parse_fem(soc, d);
  	if (ret)
-@@ -1777,6 +1913,10 @@
+@@ -1777,6 +1955,10 @@
  	/* Not write-combined: this has no business reading ahead in there */
  	mtk_connsys_get_emi(connsys, &emi_addr, &soc->emi_size);
  	soc->emi = devm_ioremap(d, emi_addr, soc->emi_size);
@@ -391,7 +447,7 @@
  
  	dev->fw_features = MT792x_FW_CAP_CNM;
  	dev->hif_ops = &mt7921_soc_hif_ops;
-@@ -1812,9 +1952,13 @@
+@@ -1812,9 +1994,13 @@
  	/*
  	 * The chip has this ID but no MT_HW_CHIPID to read it from on this bus.
  	 * The revision does not matter, there are no patches to choose from.
@@ -406,7 +462,7 @@
  
  	mt76_wr(dev, dev->irq_map->host_irq_enable, 0);
  
-@@ -1834,6 +1978,8 @@
+@@ -1834,6 +2020,8 @@
  	if (ret)
  		goto err_cleanup_dma;
  
@@ -415,7 +471,7 @@
  	return 0;
  
  err_cleanup_dma:
-@@ -1845,19 +1991,38 @@
+@@ -1845,19 +2033,38 @@
  		napi_disable(&mdev->napi[i]);
  	mt792x_dma_cleanup(dev);
  	tasklet_kill(&mdev->irq_tasklet);
@@ -455,7 +511,7 @@
  	mt76_free_device(&dev->mt76);
  
  	return ret;
-@@ -1927,6 +2092,8 @@
+@@ -1927,6 +2134,8 @@
  
  	skb_queue_purge(&dev->mt76.mcu.res_q);
  	mtk_connsys_power_off(soc->connsys, MTK_CONNSYS_RADIO_WIFI);
@@ -1091,7 +1147,13 @@
  #define MT7921_SOC_WTBL_RESERVED_ENTRY	0xff
  /* ENUM_PARAM_MEDIA_STATE */
  #define MT7921_SOC_MEDIA_CONNECTED	0
-@@ -719,7 +1126,12 @@
+@@ -714,12 +1121,18 @@
+  */
+ #define MT7921_SOC_AUTH_OPEN		0	/* AUTH_MODE_OPEN */
+ #define MT7921_SOC_AUTH_WPA2_PSK	7	/* AUTH_MODE_WPA2_PSK */
++#define MT7921_SOC_AUTH_WPA3_SAE	11	/* AUTH_MODE_WPA3_SAE */
+ #define MT7921_SOC_ENC_WEP		0	/* ENUM_ENCRYPTION1_ENABLED */
+ #define MT7921_SOC_ENC_DISABLED		1	/* ENUM_ENCRYPTION_DISABLED */
  #define MT7921_SOC_ENC_TKIP		4	/* ENUM_ENCRYPTION2_ENABLED */
  #define MT7921_SOC_ENC_CCMP		6	/* ENUM_ENCRYPTION3_ENABLED */
  #define MT7921_SOC_ENC_GCMP		8	/* ENUM_ENCRYPTION4_ENABLED */
@@ -1105,7 +1167,7 @@
  #define MT7921_SOC_CH_REQ_JOIN		0
  #define MT7921_SOC_CH_REQ_ROC		1
  #define MT7921_SOC_CH_ACTION_REQUEST	0
-@@ -1142,6 +1554,11 @@
+@@ -1142,6 +1555,11 @@
   * of rConnSettings with the cipher of its key, and the two of a WPA2-PSK
   * connection are AUTH_MODE_WPA2_PSK with ENUM_ENCRYPTION3_ENABLED.
   * (vendor include/gl_cfg80211.h, wlan_lib.c rConnSettings.eAuthMode)
@@ -1117,7 +1179,7 @@
   */
  static bool mt7921_soc_key_sec(u32 cipher, u8 *auth, u8 *enc)
  {
-@@ -1156,6 +1573,7 @@
+@@ -1156,12 +1574,18 @@
  		*enc = MT7921_SOC_ENC_TKIP;
  		break;
  	case WLAN_CIPHER_SUITE_CCMP:
@@ -1125,7 +1187,19 @@
  		*auth = MT7921_SOC_AUTH_WPA2_PSK;
  		*enc = MT7921_SOC_ENC_CCMP;
  		break;
-@@ -1196,7 +1614,7 @@
+ 	case WLAN_CIPHER_SUITE_GCMP:
+ 	case WLAN_CIPHER_SUITE_GCMP_256:
+-		*auth = MT7921_SOC_AUTH_WPA2_PSK;
++		/* The vendor and the mt7925 driver take GCMP as the WPA3-SAE
++		 * pair (upstream mt7925_mcu_bss_sec_tlv(): GCMP -> MODE_WPA3_SAE,
++		 * CCMP -> MODE_WPA2_PSK), so the auth mode follows the cipher
++		 * here rather than staying WPA2-PSK for a SAE connection.
++		 */
++		*auth = MT7921_SOC_AUTH_WPA3_SAE;
+ 		*enc = MT7921_SOC_ENC_GCMP;
+ 		break;
+ 	default:
+@@ -1196,7 +1620,7 @@
  		.key_id = key->keyidx,
  		.wlan_idx = wcid->idx,
  	};
@@ -1134,7 +1208,7 @@
  
  	if (cmd == SET_KEY && !req.cipher)
  		return -EOPNOTSUPP;
-@@ -1224,8 +1642,16 @@
+@@ -1224,8 +1648,16 @@
  				 sizeof(req));
  	if (ret || cmd != SET_KEY || !req.key_type || !soc->bss_info_valid)
  		return ret;
@@ -1153,7 +1227,7 @@
  
  	/* The port opened with the BSS info of the association, before there
  	 * was a key, so the firmware still has it open. It drops what the
-@@ -1239,11 +1665,31 @@
+@@ -1239,11 +1671,31 @@
  
  	ret = mt7921_soc_mcu_set(dev, MT7921_SOC_CMD_BSS_INFO, soc->bss_info,
  				 sizeof(soc->bss_info));
@@ -1189,7 +1263,7 @@
  }
  
  /**
-@@ -1318,6 +1764,11 @@
+@@ -1318,6 +1770,11 @@
  	/* The firmware's index of the record that belongs to the access point */
  	bss->sta_idx = bss->bss_idx;
  	bss->bmc_wlan_idx = MT792x_WTBL_RESERVED - bss->bss_idx;

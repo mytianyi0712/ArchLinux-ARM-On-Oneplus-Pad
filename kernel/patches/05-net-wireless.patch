@@ -88,7 +88,7 @@
  	ret = mt792x_mcu_init(dev);
  	if (ret)
  		goto out;
-@@ -108,19 +110,23 @@
+@@ -108,19 +110,30 @@
  
  static int mt7921_init_hardware(struct mt792x_dev *dev)
  {
@@ -98,8 +98,15 @@
  	set_bit(MT76_STATE_INITIALIZED, &dev->mphy.state);
  
 -	for (i = 0; i < MT792x_MCU_INIT_RETRY_COUNT; i++) {
-+	/* On the SoC variant the first failure says all there is to know */
-+	count = dev->hif_ops->load_firmware ? 1 : MT792x_MCU_INIT_RETRY_COUNT;
++	/*
++	 * Every bus has a reset that puts the chip back into the state this
++	 * bring-up starts from, so a failure is retried with it in between.
++	 * The SoC variant used to get a single try because its reset is a full
++	 * power cycle that was not wired to this loop; it is now
++	 * (mt7921_soc_init_reset()), so an init that failed no longer leaves
++	 * the device dead until it is reloaded by hand.
++	 */
++	count = dev->hif_ops->init_reset ? MT792x_MCU_INIT_RETRY_COUNT : 1;
 +
 +	for (i = 0; i < count; i++) {
  		ret = __mt7921_init_hardware(dev);
@@ -116,7 +123,7 @@
  		dev_err(dev->mt76.dev, "hardware init failed\n");
  		return ret;
  	}
-@@ -128,6 +134,37 @@
+@@ -128,6 +141,37 @@
  	return 0;
  }
  
@@ -154,16 +161,17 @@
  static void mt7921_init_work(struct work_struct *work)
  {
  	struct mt792x_dev *dev = container_of(work, struct mt792x_dev,
-@@ -135,8 +172,30 @@
+@@ -135,8 +179,31 @@
  	int ret;
  
  	ret = mt7921_init_hardware(dev);
 -	if (ret)
 +	if (ret) {
 +		/*
-+		 * Nothing is registered yet, so no reset can bring it back and a
-+		 * retry has to come from the bus layer. The probe's error path
-+		 * tears the device down with the firmware still running.
++		 * The bring-up already retried every attempt its reset allows
++		 * (see mt7921_init_hardware()). Nothing is registered, so the
++		 * runtime reset cannot help either; the probe's error path is
++		 * what tears the device down, with the firmware still running.
 +		 */
  		return;
 +	}
@@ -186,7 +194,7 @@
  
  	mt76_set_stream_caps(&dev->mphy, true);
  	mt7921_set_stream_he_caps(&dev->phy);
-@@ -149,6 +208,15 @@
+@@ -149,6 +216,15 @@
  		return;
  	}
  
@@ -202,7 +210,7 @@
  	ret = mt7921_init_debugfs(dev);
  	if (ret) {
  		dev_err(dev->mt76.dev, "register debugfs failed\n");
-@@ -161,9 +229,6 @@
+@@ -161,9 +237,6 @@
  		return;
  	}
  
@@ -212,7 +220,7 @@
  	mt76_connac_mcu_set_deep_sleep(&dev->mt76, dev->pm.ds_enable);
  }
  
-@@ -208,7 +273,8 @@
+@@ -208,7 +281,8 @@
  	dev->pm.stats.last_doze_event = jiffies;
  
  	if (!mt76_is_usb(&dev->mt76) &&
@@ -222,7 +230,7 @@
  		dev->pm.enable_user = true;
  		dev->pm.enable = true;
  		dev->pm.ds_enable_user = true;
-@@ -228,6 +294,13 @@
+@@ -228,6 +302,13 @@
  	if (ret)
  		return ret;
  

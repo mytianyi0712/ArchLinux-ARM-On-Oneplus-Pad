@@ -3198,7 +3198,7 @@
  			_shift, _width, _gate, _upd_ofs, _upd,			\
 --- a/drivers/clk/mediatek/clk-pll.c
 +++ b/drivers/clk/mediatek/clk-pll.c
-@@ -9,11 +3218,14 @@
+@@ -9,11 +9,14 @@
  #include <linux/delay.h>
  #include <linux/err.h>
  #include <linux/io.h>
@@ -3213,7 +3213,7 @@
  #include "clk-pll.h"
  
  #define MHZ			(1000 * 1000)
-@@ -28,6 +3240,14 @@
+@@ -28,6 +31,14 @@
  
  #define AUDPLL_TUNER_EN		BIT(31)
  
@@ -3228,7 +3228,7 @@
  /* default 7 bits integer, can be overridden with pcwibits. */
  #define INTEGER_BITS		7
  
-@@ -304,6 +3524,120 @@
+@@ -304,6 +315,133 @@
  	writel(BIT(pll->data->pll_en_bit), pll->en_clr_addr);
  }
  
@@ -3318,7 +3318,7 @@
 +{
 +	struct mtk_clk_pll *pll = to_mtk_clk_pll(hw);
 +	bool off;
-+	int ret = 0, i;
++	int ret = 0, i, restore;
 +
 +	for (i = 0; i < MTK_HWV_UNPREPARE_RETRIES; i++) {
 +		ret = mtk_pll_hwv_vote(pll, false);
@@ -3332,24 +3332,37 @@
 +			return;
 +	}
 +
-+	/*
-+	 * .unprepare() returns void, so this cannot be rolled back: the caller
-+	 * has already dropped its vote.  A failed one leaves the PLL up (harmless
-+	 * for power, but the vote bookkeeping and the next prepare disagree) or,
-+	 * worse, leaves it powered down while consumers think it is on.  Make it
-+	 * impossible to miss and countable, and keep the retry above bounded so a
-+	 * wedged voter does not stall a suspend path forever.
-+	 */
 +	pll_hwv_unprepare_failures++;
-+	pr_err_ratelimited("%s: hardware voter did not release the PLL after %u tries: %d (total failures: %lu)\n",
-+			   clk_hw_get_name(hw), MTK_HWV_UNPREPARE_RETRIES, ret,
-+			   pll_hwv_unprepare_failures);
++
++	/*
++	 * .unprepare() returns void and the clock core has already dropped this
++	 * consumer's vote, so the release cannot be handed back.  Do not leave
++	 * the hardware half-way: vote the PLL back on, which is the state every
++	 * consumer still believes it is in.  If the voter is merely stuck for
++	 * the moment this restores the bookkeeping and the next prepare()/
++	 * unprepare() pair drives it down normally; if the voter is wedged the
++	 * PLL simply stays powered, which costs power but cannot hang a bus or
++	 * blank the display the way a zero-vote, powered-down PLL does.
++	 * Keep the retries above bounded so a wedged voter does not stall a
++	 * suspend path forever, and make the failure countable and loud.
++	 */
++	restore = mtk_pll_hwv_vote(pll, true);
++	if (restore)
++		pr_err_ratelimited("%s: hardware voter did not release the PLL after %u tries: %d, restoring the vote also failed: %d (total failures: %lu)\n",
++				   clk_hw_get_name(hw),
++				   MTK_HWV_UNPREPARE_RETRIES, ret, restore,
++				   pll_hwv_unprepare_failures);
++	else
++		pr_err_ratelimited("%s: hardware voter did not release the PLL after %u tries: %d; vote restored, PLL stays on (total failures: %lu)\n",
++				   clk_hw_get_name(hw),
++				   MTK_HWV_UNPREPARE_RETRIES, ret,
++				   pll_hwv_unprepare_failures);
 +}
 +
  const struct clk_ops mtk_pll_ops = {
  	.is_prepared	= mtk_pll_is_prepared,
  	.prepare	= mtk_pll_prepare,
-@@ -323,6 +3657,20 @@
+@@ -323,6 +461,20 @@
  };
  EXPORT_SYMBOL_GPL(mtk_pll_fenc_clr_set_ops);
  
@@ -3370,7 +3383,7 @@
  struct clk_hw *mtk_clk_register_pll_ops(struct mtk_clk_pll *pll,
  					const struct mtk_pll_data *data,
  					void __iomem *base,
-@@ -377,19 +3725,25 @@
+@@ -377,19 +529,25 @@
  	return &pll->hw;
  }
  
@@ -3399,7 +3412,7 @@
  
  	hw = mtk_clk_register_pll_ops(pll, data, base, pll_ops);
  	if (IS_ERR(hw))
-@@ -398,6 +3752,13 @@
+@@ -398,6 +556,13 @@
  	return hw;
  }
  
@@ -3413,7 +3426,7 @@
  void mtk_clk_unregister_pll(struct clk_hw *hw)
  {
  	struct mtk_clk_pll *pll;
-@@ -416,6 +3777,7 @@
+@@ -416,6 +581,7 @@
  			  struct clk_hw_onecell_data *clk_data)
  {
  	void __iomem *base;
@@ -3421,7 +3434,7 @@
  	int i;
  	struct clk_hw *hw;
  
-@@ -425,6 +3787,14 @@
+@@ -425,6 +591,14 @@
  		return -EINVAL;
  	}
  
@@ -3436,7 +3449,7 @@
  	for (i = 0; i < num_plls; i++) {
  		const struct mtk_pll_data *pll = &plls[i];
  
-@@ -434,7 +3804,7 @@
+@@ -434,7 +608,7 @@
  			continue;
  		}
  

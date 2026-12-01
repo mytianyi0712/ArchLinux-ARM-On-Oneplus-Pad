@@ -194,7 +194,7 @@
  MODULE_DEVICE_TABLE(of, mtk_iommu_of_ids);
 --- /dev/null
 +++ b/drivers/iommu/mtk_iommu_mt6895.c
-@@ -0,0 +1,3994 @@
+@@ -0,0 +1,3995 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2015-2016 MediaTek Inc.
@@ -2049,11 +2049,12 @@
 +	dom->domain.geometry.aperture_end = region->iova_base + region->size - 1;
 +	dom->domain.geometry.force_aperture = true;
 +
-+	pr_info("%s, dom:%u, start:%pa, end:%pa, table:0x%x\n",
-+		__func__, domid,
-+		&dom->domain.geometry.aperture_start,
-+		&dom->domain.geometry.aperture_end,
-+		dom->cfg.arm_v7s_cfg.ttbr);
++	/* Bring-up breadcrumb: table is 0 until the first map. dyndbg only. */
++	pr_debug("%s, dom:%u, start:%pa, end:%pa, table:0x%x\n",
++		 __func__, domid,
++		 &dom->domain.geometry.aperture_start,
++		 &dom->domain.geometry.aperture_end,
++		 dom->cfg.arm_v7s_cfg.ttbr);
 +	return 0;
 +}
 +
