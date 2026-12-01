@@ -283,3 +283,15 @@ make check
 ```
 
 `check-patches --tree` 会先把树里“补丁声明会新建的文件”查一遍：若已存在（说明树其实打过补丁）就报错而不是假通过。历史事故里出现过“发布的是新二进制 + 旧源码”，干净树构建 + `make check` 是唯一能挡住它的门。
+
+## 8. 内核试跑：本机 `kexec` 不可用（2026-12-01 实测）
+
+在这台 OPD2407 上不要用 `kexec` 代替刷机验证内核：
+
+- `kexec -l Image --dtb=... --reuse-cmdline` 能成功，`/sys/kernel/kexec_loaded`
+  也变为 1，但 `kexec -e` 后设备黑屏失联，只能长按电源重启。
+- 用 `boot_b` 里**原厂**的 Image + DTB 做同样操作，结果一致，因此不是新内核
+  的问题，而是本机 kexec 路径不可用。
+- 试跑新内核请用 `scripts/flash-boot.sh ... b` 写 `boot_b`，保留 `boot_a` 与
+  `misc`；失败时用 `fastboot flash boot_b <备份>` 恢复。刷写前先备份
+  `boot_a`/`boot_b`/`misc`，并确认 USB fastboot 可用。
