@@ -131,7 +131,29 @@ systemctl restart opd-thermal.service     # 未安装服务时直接 modprobe lv
 
 顺序要点：udev 会在开机早期按 OF modalias 自动加载 `lvts_thermal`，此时 GPUEB 尚未给 MFG 域上电，GPU 域 probe 返回 `-EIO`，只有 CPU/SoC 温区注册。`opd-thermal.service` 必须 `After=opd-gpu.service`，并在 `ExecStartPre` 里 `modprobe -r lvts_thermal`，再 `modprobe lvts_thermal`，GPU 域才能成功；判断依据是 `dmesg | grep lvts` 出现三个域的 probe 记录、`/sys/class/thermal` 下有 31 个温区。
 
-### 2.2 opd-sched（Python 守护进程，无编译步骤）
+### 2.2 zram/zsmalloc（内树，交换设备）
+
+`opd-zram.service` 依赖内树模块 `zram.ko` 与 `zsmalloc.ko`（配置 `CONFIG_ZRAM=m` / `CONFIG_ZSMALLOC=m`）。`scripts/build-modules.sh` 会从同一棵内核树用 `M=` 编译它们，并发布到 `output/modules/core/`：
+
+```bash
+make -C /path/to/linux-7.3.4 M=/path/to/linux-7.3.4/mm ARCH=arm64 LLVM=1 -j12 modules
+make -C /path/to/linux-7.3.4 M=/path/to/linux-7.3.4/drivers/block/zram \
+     ARCH=arm64 LLVM=1 -j12 modules
+```
+
+安装到设备（放在 `extra/` 下即可被 `depmod` 索引）：
+
+```bash
+install -Dm644 output/modules/core/zsmalloc.ko /lib/modules/7.3.4/extra/zsmalloc.ko
+install -Dm644 output/modules/core/zram.ko     /lib/modules/7.3.4/extra/zram.ko
+depmod -a 7.3.4
+systemctl restart opd-zram.service
+swapon --show                 # 期望 /dev/zram0 4G PRIO 100
+```
+
+模块缺失不会阻塞启动：`opd-zram.service` 只记录 `zram module unavailable` 后退出，平板继续以无 swap 状态运行。用 `journalctl -u opd-zram` 与 `modinfo zram` 定位。
+
+### 2.3 opd-sched（Python 守护进程，无编译步骤）
 
 ```bash
 # 主机侧仅需 Python 3.11+ 做语法与单测校验

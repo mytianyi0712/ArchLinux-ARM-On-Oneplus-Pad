@@ -188,6 +188,36 @@ else
     fi
 fi
 
+# zram/zsmalloc are in-tree as well, but they are product modules:
+# opd-zram.service creates the compressed swap device and logs "zram module
+# unavailable" (then boots without swap) when the module was never published.
+# Build them from the same tree as the kernel so vermagic matches, and publish
+# next to the other in-tree modules in output/modules/core/.
+if grep -q '^CONFIG_ZRAM=m' "$KDIR/.config"; then
+    echo "== core (in-tree zram/zsmalloc) =="
+    mkdir -p "$ROOT/output/modules/core"
+    for d in mm drivers/block/zram; do
+        make -C "$KDIR" M="$KDIR/$d" ARCH=arm64 LLVM=1 -j"$jobs" modules
+    done
+    for ko in mm/zsmalloc.ko drivers/block/zram/zram.ko; do
+        name="$(basename "$ko")"
+        if check_mod "$KDIR/$ko" "$name"; then
+            cp "$KDIR/$ko" "$ROOT/output/modules/core/"
+            "$ROOT/scripts/update-sums.sh" "modules/core/$name" >/dev/null \
+                && echo "  recorded in output/SHA256SUMS"
+        else
+            fail=1
+        fi
+    done
+else
+    if [ "$LENIENT" = 1 ]; then
+        echo "warning: CONFIG_ZRAM=m missing; zram modules skipped" >&2
+    else
+        echo "error: CONFIG_ZRAM=m missing; opd-zram.service would have no module" >&2
+        fail=1
+    fi
+fi
+
 echo "== built =="
 find "$ROOT/output/modules" -name '*.ko' -printf '%p\n' | sort
 

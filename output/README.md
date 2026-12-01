@@ -35,6 +35,8 @@ output/
 | `images/Image-r206` | `e45fc25f202df5cc085bb428d619951e6357a5fd7af95bc658a4c05a10326a34` | 内核 Image（两槽相同） |
 | `dtb/opd2407-r221.dtb` | `e2a7410493afb4d4442f4f12af2a3da1d98ba26640d17c0977fdbaf3e4b550c9` | 63395 字节，相对 r220 只增不改 |
 | `modules/thermal/lvts_thermal.ko` | `a6154318901d8f47a5b91a94258d5f44a1b612554f93d03e1f7d9a2e28095b51` | `vermagic` 7.3.4，装到 `/lib/modules/7.3.4/extra/thermal/` |
+| `modules/core/zram.ko` | `3f36d0344a5b7e90431ef532bed742d3ea7db7bcc0a78d953616a09324c91a75` | `opd-zram.service` 的压缩交换设备；装到 `/lib/modules/7.3.4/extra/` |
+| `modules/core/zsmalloc.ko` | `3fad828bf71c0718df592c91146cb992e48b40984801dd334b0387f6b18a2df8` | zram 的分配器依赖；同上 |
 
 两个 boot 变体的内核与 DTB 载荷相同，仅内嵌 UEFI FD 不同（分别沿用 `boot_b` / `boot_a` 原值），不能用一个文件覆盖两槽。
 

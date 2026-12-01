@@ -42,7 +42,7 @@ ssh root@<tablet-ip> 'systemctl daemon-reload && systemctl enable --now \
 
 `opd-drm-perm.service` 与 `opd-seat-fix.service` 由 `opd-rootfix.sh` 生成并直接写入 `graphical.target.wants`，不需要手工 enable。**不要** enable `opd-power.service`、`opd-keys.service`、`opd-touch.service`（早期 GNOME 时代遗留，脚本已移除）与 `opd-wifi-capture.service`（仅调试采集，需 `/etc/opd-wifi-capture.campaign` 才运行）。`opd-powerkey.service` 由 `userspace/powerkey/install.sh` 单独安装并 enable。
 
-`opd-sched.service` 的可执行文件不在覆盖层里，需要先用 `userspace/opd-sched/install.sh` 安装 `/usr/local/sbin/opd-sched` 与 `/usr/local/lib/opd-sched/`；覆盖层只提供 `/etc/opd/sched.toml` 默认配置（全部规则 `enabled=false`）与 unit。`lvts_thermal.ko` 同样不属于覆盖层，需按 [`docs/build.md`](../docs/build.md) 2.1 节安装到 `/lib/modules/7.3.4/extra/thermal/` 后执行 `depmod`，`opd-thermal.service` 才会生效。
+`opd-sched.service` 的可执行文件不在覆盖层里，需要先用 `userspace/opd-sched/install.sh` 安装 `/usr/local/sbin/opd-sched` 与 `/usr/local/lib/opd-sched/`；覆盖层只提供 `/etc/opd/sched.toml` 默认配置（全部规则 `enabled=false`）与 unit。`lvts_thermal.ko` 同样不属于覆盖层，需按 [`docs/build.md`](../docs/build.md) 2.1 节安装到 `/lib/modules/7.3.4/extra/thermal/` 后执行 `depmod`，`opd-thermal.service` 才会生效；`opd-zram.service` 需要的 `zram.ko`/`zsmalloc.ko` 按同文档 2.2 节装到 `/lib/modules/7.3.4/extra/`，否则服务只记一条 `zram module unavailable` 并跳过。
 
 VCP/VDEC 的二进制也不在覆盖层：`output/modules/vcp/*.ko` 装到 `/lib/modules/7.3.4/` 对应目录，`output/modules/vaapi/v4l2_drv_video.so` 装到 `/usr/lib/dri/`（必须世界可读）。覆盖层只提供 `etc/modprobe.d/90-opd-vcp.conf`、`etc/environment`、`etc/environment.d/90-opd-vaapi.conf` 与 `etc/chromium-flags.conf`（`/etc/environment` 会整文件覆盖，同步前先与设备比对）；调用方式见 [`docs/vcp-decode.md`](../docs/vcp-decode.md)。
 
