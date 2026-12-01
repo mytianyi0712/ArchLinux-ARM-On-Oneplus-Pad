@@ -12,7 +12,8 @@ rootfs/overlay/
 ├── etc/modprobe.d/            模块参数与黑名单（相机、触摸、背光、MT6375、VCP）
 ├── etc/modules-load.d/        开机按序加载的内核模块列表
 ├── etc/udev/rules.d/          seat、uinput 权限、UFS LUN 识别、DMA heap 规则
-├── etc/sysctl.d/              Wi-Fi DMA 窗口及网络调优参数
+├── etc/sysctl.d/              Wi-Fi DMA 窗口、网络调优与 zram swap 参数
+├── etc/xdg/autostart/         会话级默认策略（首次登录 60 Hz）
 ├── etc/ssh/sshd_config.d/     sshd 加固（仅密钥登录）
 ├── etc/environment            PAM 登录会话环境（含 LIBVA_DRIVER_NAME=v4l2）
 ├── etc/environment.d/         systemd 用户单元的 VA-API 驱动选择
@@ -31,10 +32,15 @@ rootfs/overlay/
 sudo rsync -aHAX rootfs/overlay/ root@<tablet-ip>:/
 ssh root@<tablet-ip> 'systemctl daemon-reload && systemctl enable --now \
   opd-journal-persist.service opd-health.service opd-crash-report.service \
-  opd-wifi.service opd-wifi-doctor.service opd-camera.service opd-thermal.service \
-  opd-sched.service opd-gpu.service opd-touch-bringup.service \
-  bt-boot-check.service wifi-boot-diag.service'
+  opd-zram.service opd-wifi.service opd-wifi-doctor.service \
+  opd-wifi-rollback.service opd-camera.service opd-thermal.service \
+  opd-sched.service opd-gpu.service opd-gpu-display-env.service \
+  opd-touch-bringup.service bt-boot-check.service wifi-boot-diag.service \
+  opd-charger.service opd-dock-role.service opd-xhci-role.service \
+  opd-vcp.service opd-set-kpoc-flag.service opd-kill-serial-shell.service'
 ```
+
+`opd-drm-perm.service` 与 `opd-seat-fix.service` 由 `opd-rootfix.sh` 生成并直接写入 `graphical.target.wants`，不需要手工 enable。**不要** enable `opd-power.service`、`opd-keys.service`、`opd-touch.service`（早期 GNOME 时代遗留，脚本已移除）与 `opd-wifi-capture.service`（仅调试采集，需 `/etc/opd-wifi-capture.campaign` 才运行）。`opd-powerkey.service` 由 `userspace/powerkey/install.sh` 单独安装并 enable。
 
 `opd-sched.service` 的可执行文件不在覆盖层里，需要先用 `userspace/opd-sched/install.sh` 安装 `/usr/local/sbin/opd-sched` 与 `/usr/local/lib/opd-sched/`；覆盖层只提供 `/etc/opd/sched.toml` 默认配置（全部规则 `enabled=false`）与 unit。`lvts_thermal.ko` 同样不属于覆盖层，需按 [`docs/build.md`](../docs/build.md) 2.1 节安装到 `/lib/modules/7.3.4/extra/thermal/` 后执行 `depmod`，`opd-thermal.service` 才会生效。
 
@@ -48,7 +54,7 @@ VCP/VDEC 的二进制也不在覆盖层：`output/modules/vcp/*.ko` 装到 `/lib
 |---|---|
 | `opd-rootfix.sh` | 开机初期检查并修补基础系统环境（seat 配置、DRM 权限及登录管理器服务别名） |
 | `opd-gpu.service` | 加载 `opd_gpu_pwr`、启用 `profiling=2` 并等待 `panthor` 绑定完成 |
-| `opd-gpu-guard.sh` / `opd-gpu-verify.sh` | 上电前递增尝试计数并读回校验（写不进去就拒绝上电，避免只读根下无限重启）；`panthor` 渲染节点就绪后清零，主等待窗口 60 s，之后 15 min 内仍会补清计数，避免瞬时慢启动永久禁用 GPU |
+| `opd-gpu-guard.sh` / `opd-gpu-verify.sh` | 上电前递增尝试计数并读回校验（写不进去就拒绝上电，避免只读根下无限重启）；`panthor` 渲染节点就绪后清零。验证窗口 30 s（probe 约 13 s），未就绪但已进用户态视为上电安全，清 `boot-count` 下轮重试；连续 3 次未绑定才把 `boot-count` 置 2 真正跳过（`unverified` 计数），成功绑定同时清两个计数；`rm /var/lib/opd-gpu/boot-count` 为人工重置（同时清 `unverified`） |
 | `opd-thermal.service` | 在 `opd-gpu.service` 之后先 `modprobe -r lvts_thermal` 再 `modprobe lvts_thermal`，让 GPU 域在 MFG 上电后重新 probe；`ConditionPathExists` 指向 `/lib/modules/%v/extra/thermal/lvts_thermal.ko`，模块缺失时单元跳过 |
 | `opd-sched.service` | 运行 `/usr/local/sbin/opd-sched --config /etc/opd/sched.toml`；`ExecReload=kill -HUP`，`RestartPreventExitStatus=2` 避免配置错误引发重启循环，`RuntimeDirectory=opd-sched` |
 | `etc/opd/sched.toml` | `opd-sched` 的白名单配置：`whitelist_only=true`、未命中进程不改动，默认规则全部 `enabled=false`；频率上下限按 policy 取交集，亲和性优先走 cgroup v2 cpuset |
@@ -66,6 +72,8 @@ VCP/VDEC 的二进制也不在覆盖层：`output/modules/vcp/*.ko` 装到 `/lib
 | `opd-journal-persist.service` + `etc/systemd/journald.conf.d/50-opd-persistent.conf` | 让 journal 落盘（`/var/log/journal`），静默冻结/看门狗复位的证据不再随断电丢失（P0-8） |
 | `opd-crash-report.service` / `opd-crash-report` | 开机导出上一次启动的崩溃证据：`/sys/fs/pstore`、`expdb` 的 `wdt_status`/`LASTPC`、initramfs 的上一轮诊断，写入 `/var/log/opd-crash/`（只读，不清除源） |
 | `opd-health.service` / `opd-health` | 异常复位后的只读自检：btrfs 错误计数、0 字节库文件、pacman 数据库与残留锁；只报告不自动修复（P0-9） |
+| `opd-zram.service` / `opd-zram-setup.sh` + `etc/sysctl.d/92-opd-zram.conf` | 建 4 GiB（上限 RAM 75%）lz4 zram0 并 `swapon -p 100`，内存压力不再直接落到 UFS；模块/`mkswap`/`swapon` 失败只记日志、不阻塞启动。回滚：`systemctl mask --now opd-zram.service`（P2 ZRAM） |
+| `etc/xdg/autostart/opd-display-refresh.desktop` / `opd-display-refresh` | 首次登录把内屏设为原生分辨率 @ 60 Hz（`OPD_DISPLAY_REFRESH` 可改），成功后写 `~/.config/opd/display-refresh.applied` 不再干预；本机**禁止 DPMS 息屏**，走 `bl_power`（P0-7/P1） |
 | `etc/ssh/sshd_config.d/10-opd-hardening.conf` | sshd 只允许密钥登录（禁密码/键盘交互、禁 root 密码、禁 X11/agent 转发），配合桌面账号默认无口令的首次开机流程 |
 
 > 注：`opd-wifi-capture.service` 与 `opd-wifi-doctor.service.d/10-campaign.conf` 用于调试 Wi-Fi 偶发认证失败时采集现场日志。drop-in 只在采集服务确实运行时才跳过 doctor，遗留的 campaign 文件不会禁用 doctor。

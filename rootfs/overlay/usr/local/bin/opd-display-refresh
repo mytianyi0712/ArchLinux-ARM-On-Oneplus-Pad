@@ -1,0 +1,103 @@
+#!/bin/sh
+# Default the internal panel to 60 Hz on first login (product gap P0-7/P1).
+#
+# The panel is a 144 Hz part and Plasma's default is the highest mode, so the
+# tablet ran at 120 Hz all the time: the extra refresh costs power on every
+# frame even when nothing moves.  This session script sets the native
+# resolution at 60 Hz once, then records that it did so and never touches the
+# mode again -- if the user later picks 120 Hz in System Settings, the choice
+# sticks instead of being fought at every login.
+#
+# Why not a KWin/kscreen config file: the kscreen output filename is derived
+# from the EDID hash, so a shipped config would not match a re-flashed panel.
+# kscreen-doctor applies the mode through the compositor, which is the same
+# path System Settings uses.
+#
+# Opt out / rollback:
+#   rm ~/.config/opd/display-refresh.applied     # apply again next login
+#   kscreen-doctor output.DSI-1.mode.2800x2000@120
+#   OPD_DISPLAY_REFRESH=120 ./opd-display-refresh  # choose another default
+#
+# Nothing here is fatal: without kscreen-doctor or a compositor session the
+# script exits 0 and the panel keeps the compositor default.
+set -u
+
+TARGET_HZ=${OPD_DISPLAY_REFRESH:-60}
+FORCE_OUTPUT=${OPD_DISPLAY_OUTPUT:-}
+STATE_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/opd
+MARKER=$STATE_DIR/display-refresh.applied
+
+log() { logger -t opd-display "$*" 2>/dev/null || echo "opd-display: $*"; }
+
+# Already applied once: respect the user's later choice.
+[ -e "$MARKER" ] && exit 0
+command -v kscreen-doctor >/dev/null 2>&1 || exit 0
+[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] || exit 0
+
+# Autostart can win the race against the compositor publishing its outputs.
+i=0
+out=""
+while [ "$i" -lt 20 ]; do
+	out=$(kscreen-doctor -o 2>/dev/null) || out=""
+	if printf '%s\n' "$out" | grep -q '^Output: '; then
+		break
+	fi
+	sleep 0.5
+	i=$((i + 1))
+done
+[ -n "$out" ] || exit 0
+
+# Pick the internal panel (DSI-*) when it is enabled+connected, otherwise the
+# first enabled+connected output.  kscreen-doctor prints one "Output: N NAME"
+# header per output followed by indented state lines.
+if [ -n "$FORCE_OUTPUT" ]; then
+	name=$FORCE_OUTPUT
+else
+	name=$(printf '%s\n' "$out" | awk '
+		/^Output: / {
+			if (name != "" && en && co) {
+				if (name ~ /^DSI-/ && dsi == "") dsi = name
+				if (any == "") any = name
+			}
+			name = $3; en = 0; co = 0
+			next
+		}
+		/^[[:space:]]*enabled$/ { en = 1 }
+		/^[[:space:]]*connected$/ { co = 1 }
+		END {
+			if (name != "" && en && co) {
+				if (name ~ /^DSI-/ && dsi == "") dsi = name
+				if (any == "") any = name
+			}
+			if (dsi != "") print dsi
+			else if (any != "") print any
+		}
+	')
+fi
+[ -n "$name" ] || exit 0
+
+# Restrict the mode search to the chosen output's block.
+block=$(printf '%s\n' "$out" | awk -v want="$name" '
+	/^Output: / { show = ($3 == want); next }
+	show { print }
+')
+[ -n "$block" ] || exit 0
+
+# Prefer the native resolution at the target refresh (e.g. 2800x2000@60).
+mode=$(printf '%s\n' "$block" |
+	grep -oE "[0-9]+x[0-9]+@${TARGET_HZ}([.][0-9]+)?" | head -n 1)
+if [ -z "$mode" ]; then
+	log "no ${TARGET_HZ} Hz mode advertised for $name; leaving the mode unchanged"
+	exit 0
+fi
+
+if ! kscreen-doctor "output.$name.mode.$mode" >/dev/null 2>&1; then
+	log "kscreen-doctor could not set $name to $mode"
+	exit 0
+fi
+
+mkdir -p "$STATE_DIR" 2>/dev/null || true
+printf '%s %s %s\n' "$(date -Is 2>/dev/null || date)" "$name" "$mode" \
+	> "$MARKER" 2>/dev/null || true
+log "set $name to $mode (one-time default; remove $MARKER to re-apply)"
+exit 0

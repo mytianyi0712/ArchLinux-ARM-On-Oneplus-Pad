@@ -27,6 +27,10 @@ cat /var/log/opd-crash/*/expdb-summary.txt   # wdt_status / LASTPC / RAM_CONSOLE
 cat /var/log/opd-crash/*/pstore/* 2>/dev/null  # pstore/ramoops（有则导出）
 ```
 
+> **为什么没有配 `pstore_blk.blkdev=`**：内核已编入 `CONFIG_PSTORE_BLK=y`，但本机没有可安全复用的保留分区。`expdb` 由 MTK 固件/`aee` 持续写入异常日志，把 pstore 块后端指到那里会覆盖原厂 `wdt_status`/`LASTPC`；`misc` 是引导控制区，`super`/`userdata` 是系统与用户数据。在没有单独划出的 pstore 分区之前，**不要**猜测 `blkdev`，否则一次 panic 就可能破坏取证源。当前取证链依赖 journal 持久化 + `expdb` 只读导出 + initramfs 上一轮日志。
+>
+> 如果将来单独划出一个专用分区（例如 GPT 名 `pstore`，≥ 1 MiB），再在 cmdline 增加 `pstore_blk.blkdev=/dev/disk/by-partlabel/pstore pstore_blk.kmsg_size=64` 即可启用；`opd-crash-report` 已经会导出 `/sys/fs/pstore`，无需改脚本。
+
 也可以手工读取原始分区：
 
 ```bash
@@ -208,8 +212,43 @@ cat /run/opd-sched/state.json
 - **`state.json` 的 `event_source` 为 `poll`**：proc connector 不可用，守护进程按 `poll_interval`（默认 1 s）轮询，属预期降级而非故障。
 - **进程没有出现在命中列表**：确认规则 `enabled=true`、匹配字段（`name`/`exe`/`cmdline`/`uid`）写对；`whitelist_only=true` 时未命中的进程不会被改动。可先用 `opd-sched --once --dry-run -v --config /etc/opd/sched.toml` 前台验证。
 - **亲和性没变**：cgroup v2 可用时实际生效点在 `/sys/fs/cgroup/opd-sched/.../cpuset.cpus.effective`，`/proc/<pid>/status` 的 `Cpus_allowed_list` 应同步变化；cgroup 创建失败会回退 `sched_setaffinity`，非 root 只能改自己的进程。
-- **频率没变**：per-policy 最终值是所有命中规则的交集，并受 `scaling_min_freq`/`scaling_max_freq` 的硬件范围约束；某 policy 标记 `degraded` 说明写频率返回 `EACCES`。
+- **频率没变**：per-policy 最终值是所有命中规则的交集，并受 `scaling_min_freq`/`scaling_max_freq` 的硬件范围约束；某 policy 标记 `degraded` 只表示最近一次写入失败并进入指数退避（0.5–60 s），冷却结束后会自动重试，写入成功即自动清除；服务退出时 `restore_all()` 会清掉冷却并恢复原值，不会被 degraded 阻断。
 - **停掉服务后进程仍绑在某个核**：`opd-sched` 退出时会恢复自己改过的亲和性、nice 与频率，但不会覆盖其它工具（`taskset`、桌面会话等）随后写入的值；逐项对比 `Cpus_allowed_list` 与 `/run/opd-sched/state.json` 里的 `original` 字段。
+
+---
+
+## 14. swap / zram 状态与回滚
+
+`opd-zram.service` 在开机时创建 zram0 并启用为优先 swap。检查：
+
+```bash
+systemctl status opd-zram
+zramctl                      # 应为 4 GiB（或 RAM 75%）、algorithm=lz4
+cat /proc/swaps              # /dev/zram0，priority 100
+cat /sys/block/zram0/mm_stat # 压缩前后字节数、已用内存
+```
+
+- **服务 active 但没有 `/dev/zram0`**：`CONFIG_ZRAM=m` 未编入当前内核，或 `modprobe zram` 失败；看 `journalctl -u opd-zram -b`。缺 swap 不会阻塞启动，只是内存压力直接落 UFS。
+- **磁盘已有 zram 配置**：若存在 `/etc/systemd/zram-generator.conf`，本 unit 会被 `ConditionPathExists` 跳过，由 zram-generator 负责；脚本也会在 `disksize` 非 0 时不改动现有设备。
+- **回滚**：`systemctl mask --now opd-zram.service`（永久）或 `swapoff /dev/zram0`（本次启动）。`etc/sysctl.d/92-opd-zram.conf` 的 `vm.swappiness=100`/`vm.page-cluster=0` 可单独删除，二者与 unit 无强依赖。
+- **内存吃紧时**：`vm.swappiness=100` 会让匿名页优先进入 zram 而不是丢 page cache，属 zram 的推荐值；若某些负载出现卡顿，可先降回 60 再评估。
+
+---
+
+## 15. 刷新率与息屏（禁止 DPMS）
+
+默认策略是**首次登录设 60 Hz**、需要时手动切 120 Hz；息屏只关背光（`bl_power`），**不走 DPMS**。
+
+```bash
+kscreen-doctor -o                                   # 查看输出与模式
+kscreen-doctor output.DSI-1.mode.2800x2000@120      # 手动切 120 Hz
+rm ~/.config/opd/display-refresh.applied            # 下次登录重新应用 60 Hz 默认
+```
+
+- **登录后仍是 120 Hz**：看 `journalctl --user -b | grep opd-display`；`kscreen-doctor` 不在 PATH、没有 Wayland 会话或找不到 60 Hz 模式时脚本会直接退出且不写标记，下次登录重试。也可手动执行 `/usr/local/bin/opd-display-refresh`。
+- **不要用 `kscreen-doctor --dpms off` 或 KDE 的 `TurnOffDisplayWhenIdle`**：NT36532 是 TDDI，停 DSI 会打死触摸核并可能硬复位。`userspace/powerkey/install.sh` 已把三个电源 profile 的该项写为 `false`，升级 KDE 后如被重开需重新执行。
+- **想恢复 120 Hz 常开**：按上面的命令切到 120 Hz 即可；脚本只在标记文件不存在时应用一次，不会覆盖手动选择。
+- **为什么不做“交互时自动升 120 Hz”**：KWin/KScreen 没有按输入活动动态切刷新率的接口，而本机每次模式切换都会触发 panel reset 与触摸固件重载（TDDI），频繁切换的代价大于收益。因此策略固定为“默认 60 Hz，手动/按场景切 120 Hz”。
 
 ---
 

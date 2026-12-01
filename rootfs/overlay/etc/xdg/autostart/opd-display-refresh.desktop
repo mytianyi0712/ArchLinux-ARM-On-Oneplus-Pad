@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=OPD2407 display refresh default
+Comment=Set the internal panel to 60 Hz once (no DPMS; see userspace/powerkey/README.md)
+Exec=/usr/local/bin/opd-display-refresh
+OnlyShowIn=KDE;
+X-KDE-autostart-phase=2
+NoDisplay=true

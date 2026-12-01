@@ -16,7 +16,7 @@
 | 子系统 | 状态 | 说明 |
 |---|---|---|
 | UEFI 引导 | 可用 | 基于 Mu-Silicium `degas` 平台包适配 OPD2407，支持 UFS、GOP 显示、输入枚举与 A/B 槽位识别 |
-| 显示输出 | 可用 | `mediatek-drm` 接管 2800×2000 @ 120 Hz，配合 `panthor` 运行 KWin Wayland |
+| 显示输出 | 可用 | `mediatek-drm` 接管 2800×2000；默认 60 Hz（首次登录由 `opd-display-refresh` 设定，可手动切 120 Hz），配合 `panthor` 运行 KWin Wayland |
 | 触摸与手写笔 | 可用 | Novatek NT36532 多点触控；支持 OnePlus Pencil 蓝牙配对、电量读取与侧键映射 |
 | 背光控制 | 可用 | 双 KTZ8866 驱动屏幕左右分区，支持重启后亮度持久化 |
 | Wi-Fi | 基本可用 | 支持 2.4 GHz / 5 GHz、WPA2 与 DHCP，实测单跳速率可达 654 / 519 Mbps；校准缓存修复已合入，偶发认证失败由驱动 `USE_BACKUP` 恢复与 doctor 有界重启兜底（见下文已知问题） |
@@ -24,6 +24,7 @@
 | 音频 | 可用 | MT6897 AFE + MT6368 编解码器 + 四颗 AW88261 功放，支持四扬声器与双麦克风 |
 | GPU | 可用 | `panthor` 配合 GPUEB 固件实现 56 档 DVFS 调频（443 MHz – 1.4 GHz）；其 devfreq 同时注册为冷却设备 `devfreq-13000000.gpu`，由 GPU 温区按档限频 |
 | 温度传感器与热管理 | 可用 | MT6897 LVTS 三域（MCU / AP / GPU）共 30 个温区，叠加 `mt6375-battery` 后共 31 个；CPU 三簇 12 路与 GPU 2 路为 75 / 85 / 95 °C passive + 119 °C critical，DSU/SoC/MD 仅 critical；CPU 三簇与 GPU 按档降频（见下文“温度与调度”） |
+| 内存与 swap | 可用 | `opd-zram.service` 建 4 GiB（上限 RAM 75%）lz4 zram0 并设为优先 swap，内存压力不再直接写 UFS；失败不阻塞启动 |
 | CPU 调度与亲和性 | 可选 | `opd-sched` 按 TOML 白名单绑定 CPU 簇、设置 per-policy 频率范围 / governor / nice / ioprio / sched 策略，默认配置不接管任何进程 |
 | 摄像头 | 部分可用 | 前后摄均可在 libcamera / PipeWire / `plasma-camera` 中以 3264×2448 @ 30 fps 出流并支持自动对焦；色彩尚待标定，暂不支持双摄同时开启 |
 | USB-C 与扩展坞 | 部分可用 | 平板供电模式（source + host）下可正常使用扩展坞键鼠与 NVMe 硬盘；接入 PD 电源切换为 sink + host 时 USB 2.0 端口会失效 |
@@ -33,7 +34,7 @@
 
 - **Wi-Fi 偶发认证失败 / 连上无 IP**：根因是每次启动 ROM 返回的 176 KB EMI 校准负载可能结构有效但校准错误，旧驱动只校验 MCU 响应而无法识别。现已加入校准缓存（`05b`）：健康启动后保存完整负载，后续启动用 `USE_BACKUP 0x02` 恢复、失败回退 `RECAL`；`opd-wifi-doctor` 在失败时删除缓存并最多连续重启 2 次，之后不再干预。详见 [`docs/status.md`](docs/status.md) 与 [`docs/wifi-calibration-cache.md`](docs/wifi-calibration-cache.md)。
 - **扩展坞带 PD 供电时 USB 2.0 失效**：接入带供电的扩展坞触发角色切换后，xHCI 重建会导致 USB 2.0 端口停留在 Polling 状态（USB 3.0 仍可工作），拔掉扩展坞电源即可恢复。
-- **休眠与续航优化**：`mtu3` 在系统休眠时返回 `-EBUSY` 会触发看门狗复位，因此系统层暂时屏蔽了 `suspend`；目前功耗优化只完成了 GPU DVFS 与 LVTS 热节流，其余节电特性（包括熄屏/省电策略）仍在规划中。
+- **休眠与续航优化**：`mtu3` 在系统休眠时返回 `-EBUSY` 会触发看门狗复位，因此系统层暂时屏蔽了 `suspend`；当前节电手段是 GPU DVFS、LVTS 热节流、空闲 `bl_power` 关背光（`opd-powerkey`）与默认 60 Hz 刷新率，更深的 idle/调压仍在规划中。
 - **相机画质与多路并发**：缺少 `hi846.yaml` 标定配置导致软件 ISP 成像偏绿；受限于 libcamera simple pipeline 单实例机制，前后摄暂不能同时开启；视频录制尚待验证。
 - **硬件视频解码**：VDEC 节点已注册，但 VCP 固件需要在 UEFI 阶段预加载到保留内存中，该部分尚未实现。
 
@@ -49,7 +50,7 @@
 | SoC | MediaTek MT6897（天玑 8350），4× Cortex-A715 + 4× Cortex-A510 |
 | GPU | Mali-G615 MC6 |
 | 内存 / 存储 | 8 GB LPDDR5X / 256 GB UFS |
-| 屏幕 | 2800×2000，144 Hz 面板（当前以 120 Hz 运行） |
+| 屏幕 | 2800×2000，144 Hz 面板（默认 60 Hz，可切 120 Hz） |
 | 触控芯片 | Novatek NT36532 |
 | 无线模块 | MediaTek MT7922（使用 `mt7921soc` 驱动配合 legacy CE 命令层）+ BEIF 蓝牙 |
 | 音频芯片 | MT6368 编解码器 + 4× AW88261 功放 |

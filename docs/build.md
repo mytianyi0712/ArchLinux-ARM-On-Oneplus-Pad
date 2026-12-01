@@ -268,6 +268,23 @@ opd2407-r220.dtb (回滚)           efec29b26694b9548d7bc268342be63fea6f35da1901
 
 > 清单里没有 `images/boot-r222-vcp*.img`、`test/**` 等调试产物，`kernel/Image` 之前也从未入清单；现在 `build-kernel.sh` 会把 `kernel/Image` 与当次 `RELEASE` 的 DTB 写回清单，`make check` 额外断言这三项（kernel/Image、当次 DTB、`lvts_thermal.ko`）在清单中且哈希匹配。
 
+### rootfs 覆盖层新增项校验
+
+覆盖层里有两个与内核无关、但会改变设备行为的一次性组件，部署后可按下面命令确认（详见 [`../rootfs/README.md`](../rootfs/README.md)）：
+
+```bash
+# zram：4 GiB（或 RAM 75%）lz4、priority 100；失败不阻塞启动
+systemctl status opd-zram --no-pager
+zramctl; cat /proc/swaps; cat /sys/block/zram0/mm_stat
+
+# 首次登录 60 Hz 默认（脚本只在标记不存在时执行一次）
+ls ~/.config/opd/display-refresh.applied
+journalctl --user -b | grep opd-display
+kscreen-doctor -o
+```
+
+`opd-zram.service` 会在 `/etc/systemd/zram-generator.conf` 存在时自动让位；`opd-display-refresh` 在 `kscreen-doctor` 缺失或无 Wayland 会话时静默退出，不会写标记，下一次登录重试。
+
 ### 干净树构建验证
 
 每次发布前至少跑一次：

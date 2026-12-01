@@ -10,6 +10,7 @@
 4. **零外部依赖**：完全依赖静态 `busybox` 与 `/sys` 接口，不依赖完整的 `udev` 或外部动态库。
 5. **失败不挂死**：根挂载超过重试/超时上限后进入**救援模式**——`tty0` 与串口各起一个 root shell，并在 `OPD_ROOT_TIMEOUT` 到期后 `reboot -f`；只读挂载且无法 remount rw 也走同一路径，不再带着只读根进 `switch_root` 然后 PID1 死亡。`/run/opd-rescue` 只是"本次进入救援"的标记，会被转发到新根的 `/run`，供 `opd-ttygs0-shell.sh` 识别（该脚本只有救援模式才给 root shell，正常启动只输出日志）。
 6. **镜像内容自检**：`scripts/flash-boot.sh` 在写设备前校验 Android/OPDL/Image/DTB 各 magic、OPDL 版本与 DTB 的 64 KiB 上限；UMS 的 8 GB btrfs 存储只有在 `mkfs.btrfs` 成功后才暴露给主机。
+7. **脚本单一来源**：`opd-rootfix.sh` 与 `opd-ttygs0-shell.sh` 的正式版本在 `rootfs/overlay/usr/local/sbin/`，initramfs 只在根文件系统**缺少**该文件时才写一个最小 fallback（并在日志里注明）。早期 initramfs 每次启动用内嵌 heredoc 覆盖 overlay 版本，导致 overlay 改动永远不生效、两份脚本漂移（审计 §3.1/§16.2）；现在 overlay 始终优先。
 
 > 早期设计里的“用户态 repair 分块脚本 + `opd-repair.done` 完成标记”在当前 `initramfs/init` 中**已不存在**（审计 §2.9 指出文档与实现脱节）；现在没有自动修复 rootfs 的逻辑，需要修复时用救援 shell 手工完成。
 

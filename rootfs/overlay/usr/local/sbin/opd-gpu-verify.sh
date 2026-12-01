@@ -77,7 +77,14 @@ if ! set_counter "$d/unverified" "$u"; then
 fi
 
 if [ "$u" -ge "$STICKY_AFTER" ]; then
-	log "panthor not ready after $((WIN_TENTHS / 10)) s ($u/$STICKY_AFTER unverified boots); keeping boot-count=$(cat "$d/boot-count" 2>/dev/null) so the next boot skips the GPU"
+	# Make the skip real: the guard skips at boot-count>=2.  The previous
+	# version only logged and left boot-count at 0, so the GPU powered on
+	# again on the next boot and the "sticky" state never engaged.
+	if set_counter "$d/boot-count" 2; then
+		log "panthor not ready after $((WIN_TENTHS / 10)) s ($u/$STICKY_AFTER unverified boots); boot-count=2 so the next boot skips the GPU (rm $d/boot-count to retry)"
+		exit 1
+	fi
+	log "panthor not ready after $((WIN_TENTHS / 10)) s ($u/$STICKY_AFTER unverified boots); could not persist the skip, next boot may retry the GPU"
 	exit 1
 fi
 

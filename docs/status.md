@@ -7,7 +7,7 @@
 | 子系统 | 当前状态 | 实测情况与说明 |
 |---|---|---|
 | UEFI 引导 | 可用 | 完成 UFS、GOP 显示及输入枚举；LinuxBoot 从当前活动槽位读取 OPDL；`dmidecode` 与 `hostnamectl` 硬件信息正常 |
-| 显示输出 | 可用 | `mediatek-drm` 接管 2800×2000 @ 120 Hz；KWin Wayland 配合 `panthor` 正常合成渲染 |
+| 显示输出 | 可用 | `mediatek-drm` 接管 2800×2000；默认 60 Hz（首次登录 `opd-display-refresh` 一次性设定，可在系统设置切回 120 Hz）；KWin Wayland 配合 `panthor` 正常合成渲染 |
 | 触摸屏 | 可用 | Novatek NT36532 多点触控正常；每次屏幕 modeset/reset 后由驱动自动重载固件 |
 | 背光控制 | 可用 | 双 KTZ8866 驱动屏幕左右两半（`dual=1`），亮度分布均匀且支持开机恢复 |
 | Wi-Fi | 基本可用 | 支持 2.4G/5G、WPA2 与 DHCP；单跳 4 流 iperf3 实测下行 654 Mbps / 上行 519 Mbps。校准缓存（`05b`）已合入，偶发认证无响应已收敛为“有界自愈” |
@@ -15,6 +15,7 @@
 | 音频 | 可用 | 四扬声器与双麦克风均已接通，由 PipeWire 配合 UCM 管理输出与路由 |
 | GPU | 可用 | `panthor` 配合 GPUEB 正常工作，支持 56 档 OPP 调频（空闲 443 MHz，满载 1.4 GHz）；devfreq 同时作为 `cooling_device3` 参与 GPU 温区节流 |
 | 温度传感器与热管理 | 可用 | LVTS 三域驱动 + r221 DTB：31 个温区（30 个 LVTS + `mt6375-battery`），16 个 CPU/DSU、12 个 SoC/MD、2 个 GPU 类型；12 个 CPU 温区与 2 个 GPU 温区为 75/85/95 °C passive + 119 °C critical（其余 DSU/SoC/MD 仅 119 °C critical），共 42 条 cooling-device 映射；空闲轻载 33–41 °C |
+| 内存与 swap | 可用（待上机） | `opd-zram.service` 创建 4 GiB（上限 RAM 75%）lz4 zram0、`swapon -p 100`，并设 `vm.swappiness=100`/`page-cluster=0`；模块或 `mkswap`/`swapon` 失败只记日志，不影响启动 |
 | CPU 调度与亲和性 | 可用（可选启用） | `opd-sched` 守护进程按 TOML 白名单接管进程；默认 `/etc/opd/sched.toml` 全部规则 `enabled=false`，不改变任何进程 |
 | 手写笔 | 可用 | OnePlus Pencil 支持 BLE 配对、电量上报及侧键通过 `uinput` 映射 |
 | 摄像头 | 部分可用 | 前后摄均可输出 3264×2448 @ 30 fps 画面并完成自动对焦，适配 libcamera / PipeWire / `plasma-camera`；暂不支持双摄并发 |
@@ -96,7 +97,7 @@
 
 当前执行 `systemctl suspend` 会因 `mtu3` 返回 `-EBUSY` 导致流程中止并触发硬件看门狗复位，因此 `rootfs` 覆盖层已经 mask 了 `sleep` / `suspend` / `hibernate` 相关服务，同时将 `logind` 的 `IdleAction` 设为 `ignore`。
 
-功耗优化目前完成了 GPU DVFS 与 LVTS 热节流（75/85/95 °C 依次压低 CPU 三簇与 GPU 上限），后续拟按以下顺序推进：先验证纯息屏（DPMS off）与默认 60 Hz 模式的稳定性，再解决 `mtu3` 休眠阻塞打通 `s2idle`，之后跟进 GPU runtime 下电以及更细粒度的调频调压。
+功耗优化目前完成了 GPU DVFS 与 LVTS 热节流（75/85/95 °C 依次压低 CPU 三簇与 GPU 上限）、空闲关背光（`opd-powerkey` 的 `bl_power` 路径，**不使用 DPMS**，因为停 DSI 会打死 TDDI 触摸核）、默认 60 Hz 刷新率（首次登录由 `opd-display-refresh` 一次性设定，可手动切 120 Hz）以及 4 GiB lz4 zram swap（`opd-zram.service`）。后续拟按以下顺序推进：先解决 `mtu3` 休眠阻塞打通 `s2idle`，之后跟进 GPU runtime 下电以及更细粒度的调频调压。
 
 ### 硬件视频解码（VCP / VDEC）
 

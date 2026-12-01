@@ -9,6 +9,13 @@ set -u
 
 LOG=/var/log/opd-wifi-state.log
 
+# One snapshot per boot is small, but this file has no other rotation and the
+# tablet is expected to run for months.  Bound it so a long-lived install
+# cannot slowly fill the root filesystem (same class as the camera log).
+if [ -f "$LOG" ] && [ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -gt 1048576 ]; then
+	mv -f "$LOG" "$LOG.1" 2>/dev/null || true
+fi
+
 {
 	echo "---- $(date -Is) boot $(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
 	echo "-- modules"

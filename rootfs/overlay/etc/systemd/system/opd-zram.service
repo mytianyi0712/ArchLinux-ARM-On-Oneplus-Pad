@@ -1,0 +1,18 @@
+[Unit]
+Description=OPD2407 zram swap (4 GiB, lz4)
+After=local-fs.target systemd-modules-load.service
+# If zram-generator is configured on the host image, let it own zram0; two
+# managers racing on the same device is exactly how swap ends up half set up.
+ConditionPathExists=!/etc/systemd/zram-generator.conf
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Swap is an optimisation: a missing module or a failed mkswap/swapon must not
+# fail the boot.  The script itself also always exits 0.
+ExecStart=-/usr/local/sbin/opd-zram-setup.sh
+ExecStop=-/bin/sh -c 'swapoff /dev/zram0 2>/dev/null || true'
+TimeoutStartSec=30
+
+[Install]
+WantedBy=multi-user.target

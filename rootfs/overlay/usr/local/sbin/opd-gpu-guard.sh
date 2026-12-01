@@ -17,6 +17,12 @@ mkdir -p "$d" 2>/dev/null || true
 
 log() { logger -t opd-gpu "$*" 2>/dev/null || echo "opd-gpu: $*"; }
 
+# `rm /var/lib/opd-gpu/boot-count` is the documented manual reset.  Treat a
+# missing counter as that reset and clear the consecutive-miss counter too;
+# otherwise an operator retry would power the GPU on once and immediately go
+# sticky again because `unverified` still held the old count.
+[ -e "$d/boot-count" ] || rm -f "$d/unverified" 2>/dev/null || true
+
 n=$(cat "$d/boot-count" 2>/dev/null || echo 0)
 case "$n" in
 ''|*[!0-9]*) n=0 ;;

@@ -12,7 +12,7 @@
 | GPU | Mali-G615 MC6（`panthor` + GPUEB） |
 | 内存 | 8 GB LPDDR5X（Linux 可见 `MemTotal ≈ 6.22 GiB`，其余为固件与安全保留区） |
 | 存储 | 256 GB UFS |
-| 屏幕面板 | 2800×2000，144 Hz 物理面板（当前桌面运行于 120 Hz） |
+| 屏幕面板 | 2800×2000，144 Hz 物理面板（默认 60 Hz，可在系统设置切 120 Hz） |
 | 触控芯片 | Novatek NT36532（`dtbo_idx=1`，project ID `0x615a`） |
 | Wi-Fi | MediaTek MT7922（沿用 `mt7921soc` 驱动与 legacy CE 命令层） |
 | 蓝牙 | MT7922 + BEIF HCI |

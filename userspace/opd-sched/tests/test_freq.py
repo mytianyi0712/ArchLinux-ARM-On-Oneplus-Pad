@@ -111,6 +111,30 @@ class FreqTests(unittest.TestCase):
         manager.reconcile([])
         self.assertEqual(read(self.policy, "scaling_governor"), "schedutil")
 
+    def test_degraded_governor_is_still_restored(self) -> None:
+        # A transient write failure marks a policy degraded; that mark used to
+        # short-circuit _restore_governor, so the rule's governor stuck until
+        # reboot (audit §16.1: degradation may rate-limit, never block restore).
+        manager = self.manager()
+        manager.reconcile(
+            [Constraint("r1", 0, (0, 1, 2, 3), governor="performance")]
+        )
+        self.assertEqual(read(self.policy, "scaling_governor"), "performance")
+        manager.degraded.add(str(self.policy))
+        manager.reconcile([])
+        self.assertEqual(read(self.policy, "scaling_governor"), "schedutil")
+
+    def test_restore_all_works_while_degraded(self) -> None:
+        manager = self.manager()
+        manager.reconcile(
+            [Constraint("r1", 0, (0, 1, 2, 3), governor="performance")]
+        )
+        manager.degraded.add(str(self.policy))
+        # A real failure also sets a cooldown; the final restore must ignore it.
+        manager._cooldown[str(self.policy)] = float("inf")
+        manager.restore_all()
+        self.assertEqual(read(self.policy, "scaling_governor"), "schedutil")
+
     def test_governor_from_highest_priority_rule(self) -> None:
         manager = self.manager()
         manager.reconcile(

@@ -298,10 +298,12 @@ class FreqManager:
     def restore_all(self) -> None:
         # On shutdown the daemon is leaving: a retry cooldown must not stop the
         # final restore attempt, because there will be no later reconcile to
-        # retry it.  Clear the cooldowns so the original frequencies/governor
-        # are put back now (audit §16.1: "only logs/rate-limiting, never block
-        # the restore path").
+        # retry it.  Clear the cooldowns (and the degraded marks) so the
+        # original frequencies/governor are put back now (audit §16.1: "only
+        # logs/rate-limiting, never block the restore path").
         self._cooldown.clear()
+        self._fail_streak.clear()
+        self.degraded.clear()
         for policy in self.policies:
             st = self.state[policy.path]
             if st.has_freq_state():
@@ -514,7 +516,12 @@ class FreqManager:
             st.applied_governor = None
             st.orig_governor = None
             return []
-        if policy.path in self.degraded:
+        # Rate-limit retries after a failed write, but never block the path:
+        # the cooldown expires on its own and restore_all() clears it so the
+        # final restore always runs (audit §16.1).  There is deliberately no
+        # `degraded` early-return: that used to pin the rule's governor until
+        # reboot.
+        if self._cooling(policy.path):
             return []
         current = _read_text(os.path.join(policy.path, "scaling_governor"))
         if current != st.applied_governor:

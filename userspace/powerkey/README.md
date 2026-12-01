@@ -67,6 +67,11 @@ KDE 的 `TurnOffDisplayWhenIdle` 走 DPMS，会重新触发上面的触摸核死
 `Environment=OPD_POWERKEY_IDLE_SECS=<秒>`；设为 `0` 表示禁用空闲息屏
 （只保留手动电源键）。
 
+## 刷新率与息屏约束
+
+- **默认 60 Hz**：`rootfs/overlay/etc/xdg/autostart/opd-display-refresh.desktop` 在桌面用户首次登录时调用 `opd-display-refresh`，把内屏设为原生分辨率 @ 60 Hz，并写 `~/.config/opd/display-refresh.applied`；之后不再干预，用户在系统设置里切 120 Hz 会保留。`OPD_DISPLAY_REFRESH=120` 可改默认目标，`rm ~/.config/opd/display-refresh.applied` 可让下次登录重新应用。
+- **本机禁止 DPMS 息屏**：NT36532 是 TDDI，`kscreen-doctor --dpms off` / KDE 的 `TurnOffDisplayWhenIdle` 会停 DSI，触摸核随之死亡并可能整机硬复位。息屏一律走 `opd-powerkey` 的 `bl_power`（DSI 持续扫描）。KDE 升级后若重新打开 DPMS 空闲息屏，重新执行 `install.sh` 即可写回 `false`。
+
 ## 安装
 
 ```bash
