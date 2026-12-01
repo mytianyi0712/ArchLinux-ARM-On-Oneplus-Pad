@@ -360,8 +360,27 @@ VcpProbeReserved (
 }
 #endif
 
+//
+// State for the deferred inspection. Declared before VcpInspectPartition so
+// that function can report whether its failure was transient.
+//
+STATIC BOOLEAN   mDegasVcpInspected;
+STATIC BOOLEAN   mDegasVcpDeferred;
+// One notify per protocol: BlockIo is installed first by UfsBlockIoTest, and
+// PartitionInfo only after PartitionDxe connects, so a BlockIo-only notify
+// would fire while the partition list is still empty.
+STATIC EFI_EVENT mDegasVcpBlockIoEvent;
+STATIC EFI_EVENT mDegasVcpPartInfoEvent;
+STATIC VOID      *mDegasVcpRegistration;
+// Bound on retries: a partition that is readable but never parses must not
+// keep a live callback and a re-read for the rest of the boot.
+#define DEGAS_VCP_MAX_ATTEMPTS 3U
+STATIC UINTN     mDegasVcpAttempts;
+
+// Returns TRUE when the result is final, FALSE when the storage stack may
+// still be settling and the notify should keep the retry armed.
 STATIC
-VOID
+BOOLEAN
 VcpInspectPartition (
   VOID
   )
@@ -401,7 +420,7 @@ VcpInspectPartition (
     DEBUG ((DEBUG_ERROR, "DEGAS VCP partition not found (slot=%c): %r\n",
             (CHAR8)ActiveSlot, Status));
     VcpPublishStatus ("part=none");
-    return;
+    return TRUE;
   }
 
   if ((BlockIo->Media->BlockSize == 0) ||
@@ -410,7 +429,7 @@ VcpInspectPartition (
     DEBUG ((DEBUG_ERROR, "DEGAS VCP unexpected block size %u\n",
             BlockIo->Media->BlockSize));
     VcpPublishStatus ("part=bad-blocksize");
-    return;
+    return TRUE;
   }
 
   Blocks    = VCP_COVER_BYTES / BlockIo->Media->BlockSize;
@@ -422,14 +441,14 @@ VcpInspectPartition (
             PartName, (UINT64)(BlockIo->Media->LastBlock + 1),
             (UINT64)Blocks));
     VcpPublishStatus ("part=too-small");
-    return;
+    return TRUE;
   }
 
   Buffer = AllocatePages (EFI_SIZE_TO_PAGES (ReadBytes));
   if (Buffer == NULL) {
     DEBUG ((DEBUG_ERROR, "DEGAS VCP buffer allocation failed\n"));
     VcpPublishStatus ("part=no-memory");
-    return;
+    return TRUE;
   }
 
   Status = BlockIo->ReadBlocks (
@@ -445,7 +464,7 @@ VcpInspectPartition (
     AsciiSPrint (Text, sizeof (Text), "part=%a read=%r", PartName, Status);
     VcpPublishStatus (Text);
     FreePages (Buffer, EFI_SIZE_TO_PAGES (ReadBytes));
-    return;
+    return FALSE;
   }
 
   Parsed = VcpParseImage (Buffer, ReadBytes, &Info);
@@ -479,19 +498,20 @@ VcpInspectPartition (
     (UINT32)(Info.DramSum >> 32), (UINT32)Info.DramSum,
     Match
     );
+  // An unreadable image is not a final answer: it can be transient on a stack
+  // that only just appeared, so let the notify retry once more.
   VcpPublishStatus (Text);
-
   FreePages (Buffer, EFI_SIZE_TO_PAGES (ReadBytes));
+  return Parsed;
 }
 
 /**
   Count the handles that provide a protocol.
 
-  This platform ships no storage block driver, so EFI_BLOCK_IO_PROTOCOL is
-  absent at DXE time and the partition path cannot run.  Instead of hanging
-  on an unsatisfiable depex, the driver starts unconditionally and reports
-  what it found, so the OS can tell "no storage stack" from "partition
-  missing".
+  The only BlockIo producer on this platform (UfsBlockIoTest) installs its
+  protocol in BDS, after DXE dispatch, so the count at entry is normally zero.
+  The driver therefore starts unconditionally (see the .inf depex comment) and
+  arms a RegisterProtocolNotify to retry once the storage stack appears.
 **/
 STATIC
 UINTN
@@ -513,6 +533,143 @@ VcpCountProtocol (
   return EFI_ERROR (Status) ? 0 : Count;
 }
 
+/**
+  Publish the partition inspection result, once.
+
+  BlockIo appears in BDS, long after DXE dispatch, so the entry point cannot
+  conclude "no storage" from a single count. A RegisterProtocolNotify event
+  retries the inspection when the storage stack (and with it PartitionInfo)
+  arrives, then the event is closed so a later BlockIo churn cannot re-run a
+  driver that is meant to be a one-shot read-only probe.
+**/
+STATIC
+VOID
+VcpRunInspection (
+  IN CONST CHAR8  *Why
+  )
+{
+  UINTN  BlockIoCount;
+  UINTN  PartitionCount;
+  CHAR8  Text[96];
+
+  if (mDegasVcpInspected) {
+    return;
+  }
+
+  BlockIoCount   = VcpCountProtocol (&gEfiBlockIoProtocolGuid);
+  PartitionCount = VcpCountProtocol (&gEfiPartitionInfoProtocolGuid);
+
+  DEBUG ((DEBUG_ERROR, "DEGAS VCP inspection blockio=%u part=%u trigger=%a\n",
+          BlockIoCount, PartitionCount, Why));
+  AsciiSPrint (Text, sizeof (Text), "dxe=1 blockio=%u part=%u",
+               BlockIoCount, PartitionCount);
+  VcpPublishVariable (L"OpdVcpBoot", Text);
+
+  // BlockIo without PartitionInfo means the disk stack is only half up; wait
+  // for the notify that follows PartitionDxe instead of reporting a false
+  // negative and never looking again.
+  if ((BlockIoCount == 0) || (PartitionCount == 0)) {
+    // The wait itself is not an attempt: a BlockIo that never appears must
+    // keep the notify armed for as long as the boot allows.
+    mDegasVcpDeferred = TRUE;
+    VcpPublishStatus ("part=no-blockio");
+    return;
+  }
+
+  mDegasVcpAttempts++;
+  mDegasVcpDeferred = FALSE;
+  if (VcpInspectPartition () || (mDegasVcpAttempts >= DEGAS_VCP_MAX_ATTEMPTS)) {
+    mDegasVcpInspected = TRUE;
+    return;
+  }
+
+  // The stack answered but the image was not readable yet: keep the notify
+  // armed for another attempt instead of recording a false final state.
+  mDegasVcpDeferred = (mDegasVcpBlockIoEvent != NULL) || (mDegasVcpPartInfoEvent != NULL);
+}
+
+// Close whichever notify is still armed. Called on every terminal outcome so
+// no event keeps a live callback into this driver.
+STATIC
+VOID
+VcpCloseNotifies (
+  VOID
+  )
+{
+  if (mDegasVcpBlockIoEvent != NULL) {
+    if (!EFI_ERROR (gBS->CloseEvent (mDegasVcpBlockIoEvent))) {
+      mDegasVcpBlockIoEvent = NULL;
+    }
+  }
+
+  if (mDegasVcpPartInfoEvent != NULL) {
+    if (!EFI_ERROR (gBS->CloseEvent (mDegasVcpPartInfoEvent))) {
+      mDegasVcpPartInfoEvent = NULL;
+    }
+  }
+
+  mDegasVcpDeferred = FALSE;
+}
+
+STATIC
+VOID
+EFIAPI
+VcpBlockIoNotify (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  (VOID)Context;
+
+  if (!mDegasVcpDeferred || mDegasVcpInspected) {
+    return;
+  }
+
+  if ((Event != mDegasVcpBlockIoEvent) && (Event != mDegasVcpPartInfoEvent)) {
+    return;
+  }
+
+  // Either protocol arriving can be the last piece: rerun the full check and
+  // let VcpRunInspection decide whether the result is final.
+  VcpRunInspection ("notify");
+  if (mDegasVcpInspected) {
+    VcpCloseNotifies ();
+  }
+}
+
+// Create + register one protocol notify. Failure is reported but never fatal:
+// the driver still performs a direct inspection at entry.
+STATIC
+VOID
+VcpArmNotify (
+  IN  EFI_GUID   *Guid,
+  OUT EFI_EVENT  *Event
+  )
+{
+  EFI_STATUS  Status;
+
+  *Event = NULL;
+  Status = gBS->CreateEvent (
+                  EVT_NOTIFY_SIGNAL,
+                  TPL_CALLBACK,
+                  VcpBlockIoNotify,
+                  NULL,
+                  Event
+                  );
+  if (EFI_ERROR (Status)) {
+    *Event = NULL;
+    DEBUG ((DEBUG_ERROR, "DEGAS VCP cannot create notify for %g: %r\n", Guid, Status));
+    return;
+  }
+
+  Status = gBS->RegisterProtocolNotify (Guid, *Event, &mDegasVcpRegistration);
+  if (EFI_ERROR (Status)) {
+    gBS->CloseEvent (*Event);
+    *Event = NULL;
+    DEBUG ((DEBUG_ERROR, "DEGAS VCP cannot register notify for %g: %r\n", Guid, Status));
+  }
+}
+
 EFI_STATUS
 EFIAPI
 DegasVcpEntry (
@@ -520,26 +677,21 @@ DegasVcpEntry (
   IN EFI_SYSTEM_TABLE  *SystemTable
   )
 {
-  CHAR8   Text[96];
-  UINTN   BlockIoCount;
-  UINTN   PartitionCount;
-
   (VOID)ImageHandle;
   (VOID)SystemTable;
 
-  BlockIoCount   = VcpCountProtocol (&gEfiBlockIoProtocolGuid);
-  PartitionCount = VcpCountProtocol (&gEfiPartitionInfoProtocolGuid);
+  // Arm the notifies before the first look so a protocol installed between the
+  // count and the registration cannot be missed.
+  VcpArmNotify (&gEfiBlockIoProtocolGuid, &mDegasVcpBlockIoEvent);
+  VcpArmNotify (&gEfiPartitionInfoProtocolGuid, &mDegasVcpPartInfoEvent);
+  mDegasVcpDeferred = TRUE;
 
-  DEBUG ((DEBUG_ERROR, "DEGAS VCP dxe entry blockio=%u part=%u\n",
-          BlockIoCount, PartitionCount));
-  AsciiSPrint (Text, sizeof (Text), "dxe=1 blockio=%u part=%u",
-               BlockIoCount, PartitionCount);
-  VcpPublishVariable (L"OpdVcpBoot", Text);
+  VcpRunInspection ("entry");
 
-  if (BlockIoCount == 0) {
-    VcpPublishStatus ("part=no-blockio");
-  } else {
-    VcpInspectPartition ();
+  // The stack was already up: the result is final, so no notify may keep a
+  // live callback into this image.
+  if (mDegasVcpInspected) {
+    VcpCloseNotifies ();
   }
 
 #if defined (DEGAS_VCP_PROBE) && (DEGAS_VCP_PROBE + 0)

@@ -10,11 +10,16 @@
 #define DEGAS_WOM_WB ((1ULL<<10)|(3ULL<<8)|(2ULL<<2)|(1ULL<<7)|(1ULL<<53)|(1ULL<<54))
 #define DEGAS_WOM_CODE ((1ULL<<10)|(3ULL<<8)|(1ULL<<7)|(1ULL<<54))
 #define DEGAS_WOM_DEVICE ((1ULL<<10)|(3ULL<<8)|(1ULL<<2)|(1ULL<<53)|(1ULL<<54))
+// The observer may only walk mappings that belong to this device's real RAM.
+// OPD2407 has 8 GiB of DRAM, so the upper window ends at 0x200000000; the
+// earlier 0x32d400000 bound (~12.7 GiB) was inherited from the 12 GiB donor
+// tree and let the observer walk addresses that do not exist here.
+#define DEGAS_WOM_RAM_UPPER_END 0x200000000ULL
 typedef struct { UINT64 Root,Tcr,Mair;UINTN TablesUsed; } DEGAS_WINDOWS_OBSERVER_MAP;
 typedef struct { UINT64 *Words,Pa;UINTN Capacity,Used; } DEGAS_WOM_BUILD;
 STATIC BOOLEAN DegasWindowsObserverRam(UINT64 Pa,UINT64 Bytes){
  CONST UINT64 Begin[3]={0x40480000ULL,0x140000000ULL,0x1c0000000ULL};
- CONST UINT64 End[3]={0x44440000ULL,0x1bfffe000ULL,0x32d400000ULL};UINTN I;
+ CONST UINT64 End[3]={0x44440000ULL,0x1bfffe000ULL,DEGAS_WOM_RAM_UPPER_END};UINTN I;
  if(!Bytes)return FALSE;
  for(I=0;I<3;I++)if(Pa>=Begin[I] && Pa<End[I] && Bytes<=End[I]-Pa)return TRUE;
  return FALSE;
@@ -55,7 +60,7 @@ STATIC BOOLEAN DegasWomMap(DEGAS_WOM_BUILD *B,UINT64 Pa,UINT64 Attr,BOOLEAN Bloc
 STATIC BOOLEAN DegasWindowsObserverBuild(VOID *Pool,UINT64 PoolPa,UINTN PoolPages,
  UINT64 CodePa,CONST UINT64 MailPa[8],DEGAS_WINDOWS_OBSERVER_MAP *Out){
  CONST UINT64 Begin[3]={0x40480000ULL,0x140000000ULL,0x1c0000000ULL};
- CONST UINT64 End[3]={0x44440000ULL,0x1bfffe000ULL,0x32d400000ULL};
+ CONST UINT64 End[3]={0x44440000ULL,0x1bfffe000ULL,DEGAS_WOM_RAM_UPPER_END};
  DEGAS_WOM_BUILD B;UINT64 Bytes,Pa;UINTN I,J;BOOLEAN Block;
  if(!Out)return FALSE;
  Out->Root=Out->Tcr=Out->Mair=0;Out->TablesUsed=0;

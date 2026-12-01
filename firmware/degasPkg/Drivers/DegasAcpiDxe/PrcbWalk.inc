@@ -150,9 +150,10 @@ DegasPrcbRead64:
   mov x15, #0x1c0000000
   cmp x13, x15
   b.lo .Lrange
+  // Upper window end: 0x200000000 (8 GiB DRAM). The donor tree's 0x32d400000
+  // (~12.7 GiB) let the walker accept addresses beyond this device's RAM.
   movz x16, #0
-  movk x16, #0x2d40, lsl #16
-  movk x16, #3, lsl #32
+  movk x16, #0x0002, lsl #32
   cmp x14, x16
   b.hi .Lrange
 94:

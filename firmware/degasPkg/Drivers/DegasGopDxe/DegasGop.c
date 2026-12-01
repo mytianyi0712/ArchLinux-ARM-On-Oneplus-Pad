@@ -11,6 +11,7 @@
 #include <Library/PcdLib.h>
 
 #include <Configuration/BootDevices.h>
+#include "../../Include/DegasDisplay.h"
 #include "../../Include/Protocol/DegasDisplayRefresh.h"
 #include "DegasOpaque.h"
 
@@ -23,6 +24,40 @@ STATIC EFI_STATUS EFIAPI DegasDisplayLockCpu(DEGAS_DISPLAY_REFRESH_PROTOCOL *Thi
 STATIC BOOLEAN mDegasCpuRefreshLocked;
 STATIC DEGAS_DISPLAY_REFRESH_PROTOCOL mDegasDisplayRefresh={DegasDisplayFlush,DegasDisplayLockCpu};
 STATIC EFI_GUID mDegasDisplayRefreshGuid=DEGAS_DISPLAY_REFRESH_PROTOCOL_GUID;
+
+// The protocol instance is used by the guards below, so it is declared before
+// them; its member functions are defined further down.
+STATIC EFI_STATUS FrameBufferQueryMode (
+  IN  EFI_GRAPHICS_OUTPUT_PROTOCOL          *This,
+  IN  UINT32                                 ModeNumber,
+  OUT UINTN                                 *SizeOfInfo,
+  OUT EFI_GRAPHICS_OUTPUT_MODE_INFORMATION **Info
+  );
+
+STATIC EFI_STATUS FrameBufferSetMode (
+  IN EFI_GRAPHICS_OUTPUT_PROTOCOL *This,
+  IN UINT32                        ModeNumber
+  );
+
+STATIC EFI_STATUS FrameBufferGopBlt (
+  IN EFI_GRAPHICS_OUTPUT_PROTOCOL      *This,
+  IN EFI_GRAPHICS_OUTPUT_BLT_PIXEL     *BltBuffer,
+  IN EFI_GRAPHICS_OUTPUT_BLT_OPERATION  BltOperation OPTIONAL,
+  IN UINTN                              SourceX,
+  IN UINTN                              SourceY,
+  IN UINTN                              DestinationX,
+  IN UINTN                              DestinationY,
+  IN UINTN                              Width,
+  IN UINTN                              Height,
+  IN UINTN                              Delta OPTIONAL
+  );
+
+STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL mFrameBuffer = {
+  FrameBufferQueryMode,
+  FrameBufferSetMode,
+  FrameBufferGopBlt,
+  NULL
+};
 
 EFI_STATUS
 FrameBufferQueryMode (
@@ -75,13 +110,92 @@ STATIC BOOLEAN DegasDisplayIdle(VOID) {
   }
   return FALSE;
 }
+
+//
+// Two separate questions, kept separate because conflating them is what broke
+// this driver:
+//
+//   1. Where may BltLib write, and what stride does it use?  That answer lives
+//      in the published mode only (Mode->Info). BltLib built its configuration
+//      from it, so the legacy alpha patch and the cache flush MUST use the same
+//      Width/Height/PixelsPerScanLine. The old code patched rows at Y*11264
+//      while BltLib wrote at Y*4992, so only row 0 ever matched.
+//
+//   2. Is the OVL still the LK handoff this firmware owns?  That answer comes
+//      from the layer registers, which LK programmed and which may legitimately
+//      describe either supported geometry (see Include/DegasDisplay.h). There
+//      is no single "true" constant here, so the guard accepts any supported
+//      pitch at a base inside the reserved span.
+//
+STATIC BOOLEAN DegasDisplaySurface(
+  OUT UINT64 *Base,
+  OUT UINT32 *Pitch,
+  OUT UINT32 *Width,
+  OUT UINT32 *Height)
+{
+  // Prefer the published mode: BltLib built its configuration from exactly
+  // these fields, so any addressing derived from them matches what it wrote.
+  if ((mFrameBuffer.Mode != NULL) && (mFrameBuffer.Mode->Info != NULL) &&
+      DegasDisplayGeometryConsistent(
+        mFrameBuffer.Mode->Info->HorizontalResolution,
+        mFrameBuffer.Mode->Info->VerticalResolution,
+        (mFrameBuffer.Mode->Info->PixelFormat == PixelBlueGreenRedReserved8BitPerColor) ? 32 : 0,
+        mFrameBuffer.Mode->Info->PixelsPerScanLine)) {
+    if (Base   != NULL) *Base   = mFrameBuffer.Mode->FrameBufferBase;
+    if (Pitch  != NULL) *Pitch  = mFrameBuffer.Mode->Info->PixelsPerScanLine * sizeof(UINT32);
+    if (Width  != NULL) *Width  = mFrameBuffer.Mode->Info->HorizontalResolution;
+    if (Height != NULL) *Height = mFrameBuffer.Mode->Info->VerticalResolution;
+    return TRUE;
+  }
+
+  // Fall back to the compile-time handoff geometry. This covers the window
+  // between driver load and mode publication, and any consumer that narrowed
+  // Mode->Info (the diagnostic inset): the surface the hardware scans and
+  // BltLib was configured with is still the full published one.
+  if (Base   != NULL) *Base   = DEGAS_DISPLAY_VRAM_BASE;
+  if (Pitch  != NULL) *Pitch  = DEGAS_DISPLAY_PITCH;
+  if (Width  != NULL) *Width  = DEGAS_DISPLAY_WIDTH;
+  if (Height != NULL) *Height = DEGAS_DISPLAY_HEIGHT;
+
+  // The fallback is only valid while the span is the one this build expects.
+  return DegasDisplayInReserved(DEGAS_DISPLAY_VRAM_BASE,
+                                (UINT64)DEGAS_DISPLAY_PITCH * DEGAS_DISPLAY_HEIGHT);
+}
+
 STATIC BOOLEAN DegasDisplayHardwareGuard(VOID) {
-  // OPD2407: LK exposes OVL0 at f93af000 with 0x2c00 (11264-byte) pitch.
+  UINT32 OvlPitch;
+  UINT64 OvlBase;
+  UINT32 OvlHeight;
+
   // DSI CON_CTRL (0x1400d014) is intentionally not checked: LK leaves it
-  // non-zero, and it is not a display-ownership precondition.
-  if (MmioRead32(0x14402f40) != 0xf93af000 ||
-      MmioRead32(0x14402044) != 11264)
+  // non-zero, and it is not a display-ownership precondition. DSI busy is a
+  // separate precondition verified by DegasDisplayIdle.
+  if (!DegasDisplaySurface(NULL,NULL,NULL,NULL)) return FALSE;
+
+  OvlPitch = MmioRead32(DEGAS_OVL0_PITCH_REG) & DEGAS_OVL_PITCH_MASK;
+  if (!DegasDisplayPitchSupported(OvlPitch)) {
+    DEBUG((DEBUG_ERROR,"DEGAS OVL guard: unsupported pitch %u in %08x\n",
+      OvlPitch,(UINT32)MmioRead32(DEGAS_OVL0_PITCH_REG)));
     return FALSE;
+  }
+
+  OvlHeight = DegasDisplayHeightForPitch(OvlPitch);
+  // The register holds only the low 32 bits; the whole span is below 4 GiB, so
+  // zero-extension is exact. LK only ever programs a page-aligned layer start,
+  // so an unaligned value means the register is not describing our surface
+  // (or is being written while we read it) - refuse rather than draw on it.
+  OvlBase = MmioRead32(DEGAS_OVL0_BASE_REG);
+  if ((OvlBase & (SIZE_4KB - 1)) != 0) {
+    DEBUG((DEBUG_ERROR,"DEGAS OVL guard: unaligned base %lx\n",OvlBase));
+    return FALSE;
+  }
+
+  if (!DegasDisplayInReserved(OvlBase,(UINT64)OvlPitch * OvlHeight)) {
+    DEBUG((DEBUG_ERROR,"DEGAS OVL guard: base %lx + %u*%u outside Display Reserved\n",
+      OvlBase,OvlPitch,OvlHeight));
+    return FALSE;
+  }
+
   return TRUE;
 }
 STATIC EFI_STATUS DegasDisplayPrepareOpaque(VOID){
@@ -90,19 +204,25 @@ STATIC EFI_STATUS DegasDisplayPrepareOpaque(VOID){
   return DegasOvlSetupOpaque();
 }
 STATIC EFI_STATUS DegasDisplayRefresh(VOID) {
+  UINT64 Base;
+  UINT32 Pitch, Width, Height;
+
   if(mDegasCpuRefreshLocked)return EFI_ACCESS_DENIED;
-  if(!DegasDisplayHardwareGuard())return EFI_UNSUPPORTED;
+  if(!DegasDisplaySurface(&Base,&Pitch,&Width,&Height))return EFI_UNSUPPORTED;
   if(mDegasOpaqueVerified){
     if(!DegasOvlOpaqueReady())return EFI_DEVICE_ERROR;
   }else if(!DegasOvlLegacyReady())return EFI_UNSUPPORTED;
   // OPD bring-up: LK already started DSI/panel. Only latch the OVL shadow
   // registers and the four mutex modules; do not touch DSI timing/start.
-  WriteBackDataCacheRange((VOID *)(UINTN)0xf93af000,11264U*2000U);
+  // Flush exactly the surface BltLib drew into: base and Pitch*Height both
+  // come from Mode->Info, never from a register or a literal.
+  WriteBackDataCacheRange((VOID *)(UINTN)Base,(UINTN)Pitch*Height);
   MmioOr32(0x14401020,1);
   MmioOr32(0x14601020,1);
   MmioOr32(0x14001020,1);
   MmioOr32(0x14201020,1);
-  DEBUG((DEBUG_ERROR,"DEGAS OVL OPD commit-only\n"));
+  DEBUG((DEBUG_ERROR,"DEGAS OVL OPD commit-only base=%lx pitch=%u h=%u w=%u\n",
+    Base,Pitch,Height,Width));
   return EFI_SUCCESS;
 }
 
@@ -168,15 +288,32 @@ FrameBufferGopBlt (
   Status = FrameBufferBlt (FrameBufferConfiguration, BltBuffer, BltOperation, SourceX, SourceY, DestinationX, DestinationY, Width, Height, Delta);
 
   if (!EFI_ERROR(Status) && BltOperation != EfiBltVideoToBltBuffer) {
-    // Keep the old menu workaround only if opaque setup was unsupported or
-    // safely rolled back. Verified opaque hardware never rewrites pixel bytes.
-    if (DestinationX >= 2800 || DestinationY >= 2000 ||
-        Width > 2800 - DestinationX || Height > 2000 - DestinationY) {
+    UINT64 Base;
+    UINT32 Pitch, SurfaceWidth, SurfaceHeight;
+
+    // Validate the rectangle against the surface the hardware is scanning, and
+    // record the rectangle so the legacy alpha patch below can address it with
+    // the same stride BltLib used. Previously this compared against 2800x2000
+    // and walked rows at Y*11264 while BltLib had written them at Y*4992, so
+    // only row 0 was ever patched.
+    if (!DegasDisplaySurface(&Base,&Pitch,&SurfaceWidth,&SurfaceHeight)) {
+      Status = EFI_UNSUPPORTED;
+      goto Done;
+    }
+
+    if (DestinationX >= SurfaceWidth || DestinationY >= SurfaceHeight ||
+        Width > SurfaceWidth - DestinationX ||
+        Height > SurfaceHeight - DestinationY) {
       Status = EFI_INVALID_PARAMETER;
     } else {
-      if(!mDegasOpaqueVerified)for (UINTN Y = DestinationY; Y < DestinationY + Height; ++Y) {
-        volatile UINT32 *Row = (volatile UINT32 *)(UINTN)(0xf93af000ULL + Y * 11264);
-        for (UINTN X = DestinationX; X < DestinationX + Width; ++X) Row[X] |= 0xff000000U;
+      // Legacy CPU-alpha workaround. Apply it only when opaque hardware setup
+      // was not verified; rows are addressed with Pitch (from Mode->Info, the
+      // stride BltLib just used), never with the OVL register or a literal.
+      if(!mDegasOpaqueVerified) {
+        for (UINTN Y = DestinationY; Y < DestinationY + Height; ++Y) {
+          volatile UINT32 *Row = (volatile UINT32 *)(UINTN)(Base + Y * Pitch);
+          for (UINTN X = DestinationX; X < DestinationX + Width; ++X) Row[X] |= 0xff000000U;
+        }
       }
       Status = DegasDisplayRefresh();
     }
@@ -189,12 +326,6 @@ Done:
   return Status;
 }
 
-STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL mFrameBuffer = {
-  FrameBufferQueryMode,
-  FrameBufferSetMode,
-  FrameBufferGopBlt,
-  NULL
-};
 
 EFI_STATUS
 GetFrameBufferInfos (
@@ -209,10 +340,12 @@ GetFrameBufferInfos (
   UINT64                       BytesPerScanLine;
   UINT64                       SurfaceSize;
 
-  // OPD2407: LK exposes the reserved surface at f93af000.
-  *BaseAddress = 0xf93af000;
+  // OPD2407: the published surface is the ATAG video window LK reserved for
+  // layer 0 (0xfcc2f000, 0x33d0000 bytes) inside the larger "Display
+  // Reserved" span. See Include/DegasDisplay.h for why both numbers exist.
+  *BaseAddress = DEGAS_DISPLAY_VRAM_BASE;
   FrameBufferRegion.Address = *BaseAddress;
-  FrameBufferRegion.Length  = 0x6c50000;
+  FrameBufferRegion.Length  = DEGAS_DISPLAY_VRAM_SIZE;
 
   *Width      = FixedPcdGet32 (PcdFrameBufferWidth);
   *Height     = FixedPcdGet32 (PcdFrameBufferHeight);
@@ -228,6 +361,16 @@ GetFrameBufferInfos (
   }
   if (*PixelsPerScanLine < *Width) {
     DEBUG ((EFI_D_ERROR, "Frame Buffer PixelsPerScanLine is smaller than the visible width!\n"));
+    return EFI_UNSUPPORTED;
+  }
+  // degas.dsc and this driver's guard must describe the same surface. If they
+  // disagree, the guards would validate one geometry while BltLib writes
+  // another - which is exactly how the 2800/2000/11264 mode came to reject
+  // every fill. Fail the load instead of publishing an unsupported mode.
+  if (!DegasDisplayGeometryConsistent (*Width, *Height, *ColorDepth, *PixelsPerScanLine)) {
+    DEBUG ((EFI_D_ERROR,
+      "Frame Buffer mode %ux%u/%u bpp/ppsl %u is not the OPD2407 handoff geometry!\n",
+      *Width, *Height, *ColorDepth, *PixelsPerScanLine));
     return EFI_UNSUPPORTED;
   }
   if ((*ColorDepth != 16) && (*ColorDepth != 24) && (*ColorDepth != 32)) {

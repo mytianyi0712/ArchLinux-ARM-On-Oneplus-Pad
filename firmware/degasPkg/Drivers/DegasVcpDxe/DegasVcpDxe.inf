@@ -32,9 +32,11 @@
   gEfiVariableArchProtocolGuid
   gEfiVariableWriteArchProtocolGuid
 
-# This platform ships no storage block driver, so EFI_BLOCK_IO_PROTOCOL never
-# appears and a depex on it would keep the driver out of the dispatch order
-# forever.  Depend only on the variable services (needed to publish a result)
-# and report the missing storage stack from the entry point instead.
+# This platform has no storage block driver at DXE time: the only BlockIo
+# producer (UfsBlockIoTest) installs it during BDS. A depex on BlockIo would
+# keep this driver out of the dispatch order forever, so depend only on the
+# variable services (needed to publish the result) and use
+# RegisterProtocolNotify inside the entry point to retry once BlockIo and
+# PartitionInfo appear. See DegasVcpEntry/VcpArmNotify.
 [Depex]
   gEfiVariableArchProtocolGuid AND gEfiVariableWriteArchProtocolGuid
