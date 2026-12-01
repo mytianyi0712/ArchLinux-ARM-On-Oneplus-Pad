@@ -8,6 +8,11 @@ ConditionPathExists=/root/cam-app/cam-libcamera.sh
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/bin/sh /root/cam-app/cam-libcamera.sh
+# Keep the per-boot log at the documented path, but bound it: the old plain
+# `append:` target grew without limit across boots and could fill the root
+# filesystem (audit §16.2).  5 MiB is many boots of this script.
+# NB: $$ is a literal $ for systemd; it must not substitute the shell variable.
+ExecStartPre=-/bin/sh -c 'mkdir -p /root/cam; f=/root/cam/camera-boot.log; [ -f "$$f" ] && [ "$$(stat -c %s "$$f" 2>/dev/null || echo 0)" -gt 5242880 ] && mv -f "$$f" "$$f.1"'
 StandardOutput=append:/root/cam/camera-boot.log
 StandardError=append:/root/cam/camera-boot.log
 TimeoutStartSec=90

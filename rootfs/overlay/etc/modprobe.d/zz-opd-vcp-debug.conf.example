@@ -1,0 +1,17 @@
+# DEBUG ONLY -- bench/bring-up override for the VCP firmware.
+#
+# This is a *.example so modprobe never loads it.  Copy it to
+# zz-opd-vcp-debug.conf (modprobe only reads *.conf) to re-enable the escape
+# hatches that used to be the shipped default:
+#
+#   wdt_off=1    clear the VCP watchdog before release.  Without it, firmware
+#                that hangs before its first kick resets the whole SoC, which
+#                hides the bring-up diagnostics.
+#   no_reset=1   stop the core through GIPC only, never issue the secure reset.
+#                The reset path wedges the SoC when the core was released
+#                before, so this is a workaround for a specific bad state.
+#   dump_fail=1  dump TCM and core state after a failed start.
+#
+# Never leave this enabled on a production device: with the watchdog off a
+# wedged VCP needs a full power cycle, and skipping the reset can wedge the SoC.
+options mtk_vcp wdt_off=1 no_reset=1 dump_fail=1

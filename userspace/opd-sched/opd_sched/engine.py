@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .actions import ProcessState, apply_process, restore_process
+from .actions import ProcessState, apply_process, refresh_threads, restore_process
 from .cgroup import CgroupManager
 from .config import Config, Rule
 from .cpulist import format_cpu_list, parse_cpu_list
@@ -207,6 +207,11 @@ class Engine:
                 continue
             matched += 1
             if current is not None and current.rule.key == rule.key:
+                # Re-apply the per-thread parts to threads that appeared since
+                # the process was taken over (they otherwise inherit defaults).
+                refresh_threads(
+                    pid, info, current.state, self.logger, dry_run=self.dry_run
+                )
                 continue
             if current is not None:
                 self._drop(pid, restore=True, reused=False)

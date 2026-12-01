@@ -101,6 +101,25 @@ def toggle_screen(path, state):
     return target if ok else state
 
 
+def set_screen_off(path, state, reason):
+    """Turn the backlight off (used by the idle timer)."""
+    if state:
+        return True
+    ok = backlight_set(path, True)
+    log(f"idle: backlight off ({'ok' if ok else 'failed'}) [{reason}]")
+    return ok
+
+
+def wake(path, state, reason):
+    """Turn the backlight on; returns the new "screen off" flag."""
+    if not state:
+        return False
+    if backlight_set(path, False):
+        log(f"wake by {reason}")
+        return False
+    return True
+
+
 def forward_capabilities(dev):
     caps = dev.capabilities(verbose=False)
     forward = {}
@@ -115,7 +134,7 @@ def forward_capabilities(dev):
     return forward
 
 
-def run(dev, backlight, forward_name, touch_name):
+def run(dev, backlight, forward_name, touch_name, idle_secs=0.0):
     ui = evdev.UInput(
         forward_capabilities(dev),
         name=forward_name,
@@ -133,6 +152,13 @@ def run(dev, backlight, forward_name, touch_name):
     touch_scan_at = 0.0
     touch_ignore_until = 0.0
 
+    # Idle screen-off (audit P0-2/P0-7): KDE's own DPMS path cannot be used on
+    # this TDDI panel, so the daemon switches the backlight off after a period
+    # of complete input silence.  Any key or touch wakes it, exactly like the
+    # manual power-key path.  A manual off is not disturbed: the timer only ever
+    # turns an already-on screen off, and the manual key resets it.
+    last_activity = time.monotonic()
+
     try:
         while True:
             fds = [dev.fd]
@@ -144,8 +170,12 @@ def run(dev, backlight, forward_name, touch_name):
             if touch is not None:
                 fds.append(touch.fd)
 
+            # Wake often enough to honour the idle deadline without a busy loop.
+            timeout = 1.0
+            if idle_secs > 0 and not screen_off:
+                timeout = min(timeout, max(0.05, idle_secs - (time.monotonic() - last_activity)))
             try:
-                ready, _, _ = select.select(fds, [], [], 1.0)
+                ready, _, _ = select.select(fds, [], [], timeout)
             except InterruptedError:
                 continue
 
@@ -158,6 +188,7 @@ def run(dev, backlight, forward_name, touch_name):
                                 f"value={event.value}")
                         if event.value == 1:
                             screen_off = toggle_screen(backlight, screen_off)
+                            last_activity = time.monotonic()
                             # The finger that pressed the key must not be
                             # woken by a stray touch event right after.
                             touch_ignore_until = time.monotonic() + 0.4
@@ -166,11 +197,9 @@ def run(dev, backlight, forward_name, touch_name):
                     if DEBUG and event.type == ecodes.EV_KEY:
                         log(f"forward key code={event.code} "
                             f"value={event.value}")
-                    if screen_off and event.type == ecodes.EV_KEY \
-                            and event.value == 1:
-                        if backlight_set(backlight, False):
-                            screen_off = False
-                            log("wake by key")
+                    if event.type == ecodes.EV_KEY and event.value == 1:
+                        last_activity = time.monotonic()
+                        screen_off = wake(backlight, screen_off, "key")
                     ui.write_event(event)
 
             if touch is not None and touch.fd in ready:
@@ -180,10 +209,14 @@ def run(dev, backlight, forward_name, touch_name):
                     touch.close()
                     touch = None
                     continue
-                if screen_off and time.monotonic() >= touch_ignore_until:
-                    if backlight_set(backlight, False):
-                        screen_off = False
-                        log("wake by touch")
+                last_activity = time.monotonic()
+                if time.monotonic() >= touch_ignore_until:
+                    screen_off = wake(backlight, screen_off, "touch")
+
+            if idle_secs > 0 and not screen_off:
+                if time.monotonic() - last_activity >= idle_secs:
+                    if set_screen_off(backlight, screen_off, f"{idle_secs:.0f}s idle"):
+                        screen_off = True
     finally:
         try:
             dev.ungrab()
@@ -238,6 +271,13 @@ def main():
         action="store_true",
         help="do not watch the touch device",
     )
+    parser.add_argument(
+        "--idle-secs",
+        type=float,
+        default=0.0,
+        help="turn the backlight off after this many seconds of input silence "
+             "(0 disables the idle timer; default 0)",
+    )
     args = parser.parse_args()
 
     if args.device.startswith("/dev/"):
@@ -256,7 +296,7 @@ def main():
 
     try:
         run(dev, args.backlight, args.forward_name,
-            None if args.no_touch else args.touch)
+            None if args.no_touch else args.touch, args.idle_secs)
     except SystemExit:
         log("stopping")
     finally:

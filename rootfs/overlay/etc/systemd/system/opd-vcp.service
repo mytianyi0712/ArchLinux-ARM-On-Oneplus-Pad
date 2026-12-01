@@ -7,7 +7,10 @@ Before=graphical.target
 Type=oneshot
 RemainAfterExit=yes
 TimeoutStartSec=40
-ExecStart=/bin/sh -c 'modprobe mtk_vcp; for i in $(seq 1 30); do [ -e /sys/class/remoteproc/remoteproc0/state ] && break; sleep 0.2; done; if [ "$(cat /sys/class/remoteproc/remoteproc0/state)" = offline ]; then echo start > /sys/class/remoteproc/remoteproc0/state; fi; sleep 1; modprobe mtk_vcp_vdec; sleep 1; echo 1 > /sys/module/mtk_vcp/parameters/vdec_ipi_init 2>/dev/null || true'
+# The module parameters live in /etc/modprobe.d/90-opd-vcp.conf; the script
+# appends the opt-in bring-up escape hatches only when /etc/opd/vcp-bringup
+# exists (audit §3.3).
+ExecStart=/usr/local/sbin/opd-vcp-up.sh
 
 [Install]
 WantedBy=multi-user.target

@@ -6,7 +6,14 @@ After=systemd-udevd.service
 [Service]
 Type=simple
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/usr/local/bin/opd-powerkey
+# Idle screen-off (audit P0-2/P0-7).  KDE's DPMS idle timeout cannot be used on
+# this TDDI panel (stopping DSI kills the touch core and hard-resets the SoC),
+# so the daemon itself turns the backlight off after 90 s of complete input
+# silence and wakes on any key or touch.  KDE's own TurnOffDisplayWhenIdle stays
+# false (see install.sh) so the two paths never race.
+# Tune with a drop-in: Environment=OPD_POWERKEY_IDLE_SECS=<seconds> (0 disables).
+Environment=OPD_POWERKEY_IDLE_SECS=90
+ExecStart=/usr/local/bin/opd-powerkey --idle-secs ${OPD_POWERKEY_IDLE_SECS}
 Restart=always
 RestartSec=2
 

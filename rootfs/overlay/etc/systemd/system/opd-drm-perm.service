@@ -4,6 +4,9 @@ After=systemd-udevd.service
 Before=display-manager.service
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'i=0; while [ $i -lt 20 ] && [ ! -e /dev/dri/card0 ]; do sleep 0.5; i=$((i+1)); done; chgrp video /dev/dri/card0 /dev/fb0 2>/dev/null; chmod 660 /dev/dri/card0 /dev/fb0 2>/dev/null'
+# $$i / $$((i+1)): systemd expands $NAME in Exec lines, so the shell loop
+# variable must be escaped (see opd-charger.service).  With the old single $
+# the wait loop was `while [ -lt 20 ]` and never ran.
+ExecStart=/bin/sh -c 'i=0; while [ $$i -lt 20 ] && [ ! -e /dev/dri/card0 ]; do sleep 0.5; i=$$((i+1)); done; chgrp video /dev/dri/card0 /dev/fb0 2>/dev/null; chmod 660 /dev/dri/card0 /dev/fb0 2>/dev/null'
 [Install]
 WantedBy=graphical.target

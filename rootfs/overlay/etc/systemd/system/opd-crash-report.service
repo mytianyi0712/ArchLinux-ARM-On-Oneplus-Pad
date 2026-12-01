@@ -1,0 +1,23 @@
+[Unit]
+Description=Export the previous boot's crash evidence (pstore/expdb)
+Documentation=file:/var/log/opd-crash/
+# Needs the journal and the local filesystem, but nothing else: it only reads
+# pstore and expdb and writes a small summary.  Start it as early as the rootfs
+# is writable so a reboot by the user does not lose the export.
+After=local-fs.target systemd-journald.service opd-journal-persist.service
+Wants=opd-journal-persist.service
+# /dev/block/by-name/expdb must be visible; udev settles devices early.
+After=systemd-udev-settle.service
+Wants=systemd-udev-settle.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/opd-crash-report
+Nice=10
+IOSchedulingClass=idle
+# A wedged expdb read must not hold up the boot.
+TimeoutStartSec=60
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

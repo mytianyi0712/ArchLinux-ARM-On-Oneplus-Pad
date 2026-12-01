@@ -46,6 +46,9 @@ systemctl enable opd-powerkey.service
 systemctl restart opd-powerkey.service
 
 echo "== KDE: no idle DPMS off / auto suspend (DPMS off kills the TDDI touch core)"
+# Idle screen-off is handled by the daemon itself (bl_power only, 90 s of input
+# silence).  Keep PowerDevil's own DPMS idle timeout disabled so the two paths
+# never race and KDE cannot re-open the TDDI-fatal DPMS path after an update.
 if id "$DESKTOP_USER" >/dev/null 2>&1; then
     HOME_DIR=$(getent passwd "$DESKTOP_USER" | cut -d: -f6)
     UID_N=$(id -u "$DESKTOP_USER")

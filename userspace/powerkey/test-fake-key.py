@@ -134,6 +134,30 @@ def main():
     check(not any(c in (116, 143, 247) for c in codes),
           "no power keycode forwarded")
 
+    # Idle screen-off: restart with a short timer and check it fires, then that
+    # a forwarded key wakes it again (the manual path is already covered).
+    daemon.terminate()
+    try:
+        daemon.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        daemon.kill()
+    log.close()
+    fwd.close()
+    with open(bl.name, "w") as f:
+        f.write("0\n")
+    log = open(args.log, "a")
+    daemon = subprocess.Popen(
+        [args.daemon, "--device", dev.path, "--backlight", bl.name,
+         "--forward-name", FORWARD_NAME, "--no-touch", "--idle-secs", "1"],
+        stdout=log, stderr=subprocess.STDOUT,
+    )
+    time.sleep(2.5)
+    check(bl_state() == "1", "idle timer -> backlight off after 1 s of silence")
+    fwd = find_device(FORWARD_NAME)
+    press(e.KEY_VOLUMEUP)
+    time.sleep(0.3)
+    check(bl_state() == "0", "key wakes an idle-off screen")
+
     daemon.terminate()
     try:
         daemon.wait(timeout=5)

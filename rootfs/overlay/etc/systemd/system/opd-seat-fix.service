@@ -1,9 +1,12 @@
 [Unit]
-Description=Tag simpledrm card0 for logind seat0
+Description=Tag the primary DRM card for logind seat0
 After=systemd-udevd.service opd-drm-perm.service
 Before=display-manager.service
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'i=0; while [ $i -lt 40 ] && [ ! -e /dev/dri/card0 ]; do sleep 0.5; i=$((i+1)); done; udevadm trigger --subsystem-match=drm --action=change; sleep 1; [ "$(loginctl show-seat seat0 -p CanGraphical --value 2>/dev/null)" = yes ] || systemctl restart systemd-logind'
+# $$i: systemd expands $NAME in Exec lines, so the shell loop variable must be
+# escaped (see opd-charger.service).
+ExecStart=/bin/sh -c 'i=0; while [ $$i -lt 40 ] && [ ! -e /dev/dri/card0 ]; do sleep 0.5; i=$$((i+1)); done; udevadm trigger --subsystem-match=drm --action=change; sleep 1; [ "$$(loginctl show-seat seat0 -p CanGraphical --value 2>/dev/null)" = yes ] || systemctl restart systemd-logind'
+
 [Install]
 WantedBy=graphical.target

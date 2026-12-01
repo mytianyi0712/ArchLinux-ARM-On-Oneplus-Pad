@@ -6,3 +6,6 @@ After=opd-wifi.service NetworkManager.service
 Type=oneshot
 ExecStart=/usr/local/sbin/opd-wifi-rollback.sh
 Nice=10
+
+[Install]
+WantedBy=multi-user.target

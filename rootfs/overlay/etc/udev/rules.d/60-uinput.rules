@@ -1,1 +1,6 @@
-KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660"
+# /dev/uinput lets whoever holds its write access inject arbitrary keystrokes
+# into every application and the console.  Granting it to the generic "input"
+# group (every seated user is usually in it) therefore turns any local session
+# into a global input source.  Restrict it to a dedicated "uinput" group that
+# only the pen daemon's account is added to (see userspace/stylus/install.sh).
+KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="uinput", MODE="0660"

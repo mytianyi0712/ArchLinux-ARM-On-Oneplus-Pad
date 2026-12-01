@@ -34,7 +34,8 @@ class RestoreTests(unittest.TestCase):
         target = original + 1
         os.setpriority(os.PRIO_PROCESS, 0, target)
         try:
-            state = ProcessState(nice_applied=target, nice_original=original)
+            state = ProcessState(nice_applied=target)
+            state.nice_original[0] = original
             restore_process(0, state, LOGGER)
             self.assertEqual(os.getpriority(os.PRIO_PROCESS, 0), original)
         finally:
@@ -42,9 +43,15 @@ class RestoreTests(unittest.TestCase):
 
     def test_nice_not_restored_when_changed_externally(self) -> None:
         original = os.getpriority(os.PRIO_PROCESS, 0)
-        state = ProcessState(nice_applied=original + 1, nice_original=original)
+        state = ProcessState(nice_applied=original + 1)
+        state.nice_original[0] = original
         restore_process(0, state, LOGGER)
         self.assertEqual(os.getpriority(os.PRIO_PROCESS, 0), original)
+
+    def test_nice_original_scalar_is_accepted(self) -> None:
+        # Backwards compatibility with the historical scalar nice_original.
+        state = ProcessState(nice_applied=5, nice_original=3)  # type: ignore[arg-type]
+        self.assertEqual(state.nice_original[0], 3)
 
     def test_affinity_restored(self) -> None:
         original = os.sched_getaffinity(0)

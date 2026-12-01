@@ -60,6 +60,16 @@ for name in cpu-little-core0 cpu-big-core7-1 gpu1 gpu2; do
 done
 cdevs=$(ls -d /sys/class/thermal/cooling_device* 2>/dev/null | wc -l)
 [ "$cdevs" -ge 4 ] || { thermal=FAIL; thermal_detail="$thermal_detail cdevs=$cdevs"; }
+# The GPU cooling maps in the DTB point at the gpu@13000000 node (phandle 0x8e,
+# bound by panthor only after opd-gpu.service; the node is blacklisted for udev
+# autoprobe).  If the maps failed to bind, the GPU zones have no cooling device
+# links; check the type rather than a hard-coded path.  "gpu1" and "gpu2" both
+# reference the same cooling device, so one check is enough.
+for z in /sys/class/thermal/thermal_zone*; do
+	[ "$(cat "$z/type" 2>/dev/null)" = gpu1 ] || continue
+	[ -e "$z/cdev0" ] ||
+		{ thermal=FAIL; thermal_detail="$thermal_detail gpu_cdev=none"; }
+done
 thermal_detail="$thermal_detail zones=$zones cdevs=$cdevs"
 mark thermal "$thermal" "$thermal_detail"
 

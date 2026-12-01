@@ -9,7 +9,13 @@ Description=OPD2407 TDDI touch bring-up (firmware prime)
 # opd-ktz8866.service is the only restore path (save at shutdown, restore at
 # boot).  The driver only records the last level in
 # /var/lib/opd-backlight-brightness.
+#
+# Before=display-manager.service is required: the display manager performs the
+# first modeset, which resets the panel and (without the primed image) leaves
+# the touch core dead until the next modeset, i.e. "touch does not work on the
+# first boot" (audit §16.2).
 After=systemd-modules-load.service
+Before=display-manager.service
 
 [Service]
 Type=oneshot

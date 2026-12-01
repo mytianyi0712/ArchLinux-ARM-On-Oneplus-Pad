@@ -1,0 +1,18 @@
+[Unit]
+Description=Make the persistent journal directory exist before journald starts
+# journald only keeps /var/log/journal if it already exists when it starts
+# (Storage=persistent flushes an existing directory).  Creating it at boot keeps
+# the first boot after an update persistent too.  tmpfiles runs before journald
+# and is cheap; an existing directory is a no-op.
+DefaultDependencies=no
+After=local-fs.target systemd-tmpfiles-setup.service
+Before=systemd-journald.service
+ConditionPathExists=/var
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'mkdir -p /var/log/journal && systemd-tmpfiles --create --prefix /var/log/journal 2>/dev/null || true'
+
+[Install]
+WantedBy=sysinit.target

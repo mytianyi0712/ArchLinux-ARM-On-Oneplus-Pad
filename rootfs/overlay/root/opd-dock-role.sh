@@ -20,9 +20,26 @@ echo "=== role watcher $(date)" >> "$LOG"
 
 last=""; count=0; seen=""; target=""
 
+# A single failed tcpc_dump read is not a detach: the CC level then decodes as
+# 0x0, looks "detached" and tears down xhci under a working dock.  Only after
+# this many consecutive unreadable samples do we believe the port is gone.
+CC_MISS_MAX=5
+cc_miss=0
+
 while :; do
     pr=$(cat /sys/class/typec/port0/power_role 2>/dev/null)
     cc=$(grep '0x1d=' "$DUMP" 2>/dev/null | head -1 | sed 's/.*=0x//; s/ .*//')
+    if [ -n "$cc" ]; then
+        cc_miss=0
+    else
+        cc_miss=$((cc_miss + 1))
+        if [ "$cc_miss" -le "$CC_MISS_MAX" ]; then
+            # Keep the current role while the register read is unreadable
+            sleep 1
+            continue
+        fi
+        echo "$(date) tcpc_dump unreadable $cc_miss times, treating port as detached" >> "$LOG"
+    fi
     if [ -n "$cc" ]; then v=$((0x$cc)); else v=0; fi
     term=$((v & 0x10))
     lvl=$((v & 0x0f))

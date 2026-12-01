@@ -44,7 +44,11 @@ CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 TRACE = os.environ.get("OPLUS_PEN_TRACE", "1") == "1"
 
 DEFAULT_CONFIG = {
-    "mac": "C0:87:06:03:D4:FC",
+    # Empty by default: a shipped MAC belongs to one physical pen, so every
+    # other device would look for a pen that is not there (audit §16.2).
+    # Discovery falls back to device_name; the config UI writes the MAC of the
+    # user's own pen on first pairing.
+    "mac": "",
     "device_name": "OnePlus Pencil",
     "bindings": {
         "single": "ctrl+z",
@@ -298,11 +302,27 @@ class HidButton:
             if dev is None:
                 time.sleep(2)
                 continue
-            try:
-                if self.daemon.config.get().get("grab_hid", True):
+            grabbed = False
+            want_grab = bool(self.daemon.config.get().get("grab_hid", True))
+            if want_grab:
+                try:
                     dev.grab()
-            except Exception as exc:
-                log("grab failed:", exc)
+                    grabbed = True
+                except Exception as exc:
+                    log("grab failed:", exc)
+            if want_grab and not grabbed:
+                # The HID button is a keyboard-like device: if the grab failed
+                # the side button reaches the compositor as its own key *and*
+                # this daemon still injects the configured combo, so every press
+                # fires twice.  Do not process events we do not exclusively own;
+                # retry the grab on the next loop (audit §16.2).
+                log("not processing HID button: device is not exclusively grabbed (would double-fire)")
+                try:
+                    dev.close()
+                except Exception:
+                    pass
+                time.sleep(2)
+                continue
             log("HID button attached:", dev.path, dev.name)
             try:
                 for ev in dev.read_loop():
@@ -410,6 +430,7 @@ class PenDaemon(dbus.service.Object):
         self.connect_busy = False
         self.last_connect_try = 0.0
         self.connect_failures = 0
+        self._gatt_tries = 0
         self.om = dbus.Interface(sysbus.get_object(BLUEZ, BLUEZ_ROOT),
                                  "org.freedesktop.DBus.ObjectManager")
         sysbus.add_signal_receiver(self.on_props, dbus_interface="org.freedesktop.DBus.Properties",
@@ -521,6 +542,7 @@ class PenDaemon(dbus.service.Object):
         if changed:
             log("connected =", value)
             self.gatt_ready = False
+            self._gatt_tries = 0
             if value:
                 self.connect_failures = 0
                 GLib.timeout_add(500, self.setup_gatt)
@@ -586,9 +608,23 @@ class PenDaemon(dbus.service.Object):
                 except Exception as exc:
                     log("StartNotify", path, "failed:", exc)
         log("GATT notifications enabled:", done)
+        if done == 0 and self.connected and self._gatt_tries < 3:
+            # BlueZ often needs a moment after Connected=true before the GATT
+            # objects are exported.  The old code gave up after the single
+            # 500 ms attempt, so a slightly slow pair lost battery and button
+            # notifications for the whole session (audit §16.2).
+            self._gatt_tries += 1
+            GLib.timeout_add_seconds(2, self.retry_gatt)
+            return False
+        self._gatt_tries = 0
         self.gatt_ready = True
         self.emit_status()
         return False
+
+    def retry_gatt(self):
+        if not self.connected or self.gatt_ready:
+            return False
+        return self.setup_gatt()
 
     def read_battery(self):
         if not self.connected:

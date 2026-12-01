@@ -44,6 +44,8 @@ stylus/
 ./userspace/stylus/install.sh
 ```
 
+`uinput` 由安装脚本用 `modprobe uinput` 加载——内核配置里它是 `CONFIG_INPUT_UINPUT=m`——本目录**不再附带** `uinput.ko`（`*.ko` 被 `.gitignore` 排除，干净检出里本来也不存在）。若 `modprobe` 失败，脚本会给出可读的报错并中止，而不是留下装了一半的系统。
+
 手写笔侧键在内核与守护进程侧默认映射为 `KEY_F21`，并由守护进程按配置转换为组合键发送至 `uinput`。`extension/` 目录仅为早期 GNOME 环境遗留代码，在当前 KDE Plasma 桌面下只需使用 `oplus-pen-daemon.py` 与 GTK4 配置工具即可。
 
 ## `powerkey/` — 电源键只开关背光
@@ -69,7 +71,7 @@ PowerDevil 的空闲息屏/自动休眠关掉（它默认走 DPMS，同样会触
 
 | 文件 | 用途 |
 |---|---|
-| `opdterm2.py` | 主机侧串口控制台工具（通过 `systemd-run` 脱离 user namespace 限制打开串口） |
+| `opdterm2.py` | 主机侧串口控制台工具（通过 `systemd-run` 脱离 user namespace 限制打开串口）。控制目录与日志现在默认在自己的私有 `$XDG_STATE_HOME/opdterm2/`（0700），不再使用全局可写的 `/tmp/opd-ctrl`；可用 `OPDTERM_CTRL` / `OPDTERM_LOG` 覆盖 |
 | `chk_size.py` | 设备侧按 `pacman` 的 mtree 清单核对已安装包的文件大小完整性 |
 | `chk_elf.py` | 检查 ELF 可执行文件与共享库是否存在异常截断 |
 | `usb-watch.sh` | 主机侧实时观察 USB 设备枚举与掉线事件 |

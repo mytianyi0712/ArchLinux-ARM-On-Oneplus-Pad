@@ -13,6 +13,16 @@
 #     alone is enough to diagnose a boot that never reaches userspace.
 #   * the ACM gadget keeps retrying its UDC bind in the background instead of
 #     blocking the whole boot for a fixed window.
+#
+# Audit fixes on top of r34:
+#   * root mount has a bounded retry/deadline and a real rescue path (a root that
+#     is read-only and cannot be remounted rw enters it too, instead of running
+#     rootfix and dying in switch_root);
+#   * the rescue shell on ttyGS0 is separate from the normal write-only log feed,
+#     and userspace uses the overlay's opd-ttygs0-shell.sh (rescue-gated) rather
+#     than an always-on root shell;
+#   * the UMS store is only exposed when mkfs.btrfs actually succeeded;
+#   * the /root/opd-rescue marker is forwarded into the new root.
 PATH=/bin:/sbin
 export PATH
 /bin/busybox --install -s /bin
@@ -282,7 +292,8 @@ rescue_shell() {
   mkdir -p /run 2>/dev/null
   : > /run/opd-rescue 2>/dev/null
   # A shell on the panel console, and one on the gadget serial when a host
-  # attaches, so either in-band path works.
+  # attaches, so either in-band path works.  Both loops are bounded by the same
+  # deadline so PID1 can never sit here forever if the panel shell dies.
   (
     i=0
     while [ "$i" -lt "$ROOT_TIMEOUT" ]; do
@@ -293,6 +304,7 @@ rescue_shell() {
       i=$((i + 3))
     done
   ) &
+  serial_child=$!
   # The console shell runs in the foreground; when it exits (or nobody is at
   # the panel) the deadline below reboots the device.
   setsid /bin/sh -i < /dev/console > /dev/console 2>&1 &
@@ -303,6 +315,10 @@ rescue_shell() {
     sleep 5
     i=$((i + 5))
   done
+  # Tear the serial shell down explicitly: an interactive sh ignores SIGTERM,
+  # and reboot -f does not wait for it, but leaving it running while the
+  # reboot happens would keep the ACM node busy.
+  kill -9 "$child" "$serial_child" 2>/dev/null || true
   say "ARCH: rescue deadline reached; reboot -f"
   sync
   exec reboot -f
@@ -322,7 +338,13 @@ if [ "$RESCUE_READONLY" = 1 ]; then
     say "ARCH: remounted read-write"
     RESCUE_READONLY=0
   else
+    # The original code only printed a reason here and then carried on into
+    # switch_root, which then ran the rootfix against a read-only filesystem and
+    # ended with PID1 dead ("black screen, no serial, no reboot").  Enter the
+    # bounded rescue instead, exactly as for a root that never mounted
+    # (audit §15.1).
     rescue_reason "root is read-only and cannot be remounted rw"
+    rescue_shell
   fi
 fi
 
@@ -350,10 +372,6 @@ say "fallback fixup done (install the rootfs overlay for the full set)"
 EORF
   chmod 755 /newroot/usr/local/sbin/opd-rootfix.sh
 fi
-say "ARCH: running opd-rootfix"
-chroot /newroot /bin/sh /usr/local/sbin/opd-rootfix.sh || say "ARCH: rootfix returned non-zero"
-say "ARCH: rootfix done"
-chmod 755 /newroot/usr/local/sbin/opd-rootfix.sh
 say "ARCH: running opd-rootfix"
 chroot /newroot /bin/sh /usr/local/sbin/opd-rootfix.sh || say "ARCH: rootfix returned non-zero"
 say "ARCH: rootfix done"
@@ -395,7 +413,12 @@ EOSH
 chmod 755 /newroot/usr/local/bin/usb-gadget.sh
 
 # ------------------------------------------------------ 6. shared btrfs store --
+# Only build the 8 GB UMS store after mkfs.btrfs succeeded.  The old code
+# exposed the truncated (empty) file as a mass-storage LUN even when mkfs
+# failed, so the host mounted an empty, unformatted "disk" and any write to it
+# silently vanished (audit §15.1).
 STORE=/newroot/var/lib/opd-usb.img
+STORE_OK=0
 if [ ! -e "$STORE" ]; then
   say "ARCH: creating btrfs USB store (8G)"
   mkdir -p /newroot/var/lib/opd-usb-stage/pkgs
@@ -406,14 +429,20 @@ if [ ! -e "$STORE" ]; then
   if chroot /newroot /sbin/mkfs.btrfs -f -L OPDUSB -r /var/lib/opd-usb-stage \
        /var/lib/opd-usb.img >/dev/console 2>&1; then
     say "ARCH: USB store ready"
+    STORE_OK=1
   else
-    say "ARCH: mkfs.btrfs failed"
+    say "ARCH: mkfs.btrfs failed; NOT exposing the store over UMS"
+    # Remove the empty file so the next boot retries mkfs instead of attaching
+    # a truncated image.
+    rm -f "$STORE"
   fi
   umount /newroot/dev 2>/dev/null || true
+else
+  STORE_OK=1
 fi
 
 # Attach the store as UMS so the host can push images without fastboot (§19.6).
-if [ -n "$G" ] && [ -e "$STORE" ] && [ -d /sys/kernel/config/usb_gadget ]; then
+if [ -n "$G" ] && [ "$STORE_OK" = 1 ] && [ -e "$STORE" ] && [ -d /sys/kernel/config/usb_gadget ]; then
   echo "" > "$G/UDC" 2>/dev/null || true
   sleep 1
   mkdir -p "$G/functions/mass_storage.0"
@@ -429,38 +458,48 @@ if [ -n "$G" ] && [ -e "$STORE" ] && [ -d /sys/kernel/config/usb_gadget ]; then
 fi
 
 # ------------------------------------------------------------ 7. serial shell --
-# Serial shell: the watcher runs chrooted inside the new rootfs so that it
-# survives switch_root and respawns the shell whenever the host re-attaches.
-cat > /newroot/usr/local/sbin/opd-ttygs0-shell.sh <<'EOSH'
+# Serial shell: the initramfs owns the UDC watcher and starts it *inside* the
+# new rootfs so it survives switch_root.  Use the overlay's canonical script
+# instead of embedding a second copy: the old embedded version ignored the
+# rescue flag entirely and gave every USB host a passwordless root shell
+# (audit §3.1).  The fallback below keeps a rescue-only shell when a fresh
+# image has no overlay copy yet.
+if [ -s /newroot/usr/local/sbin/opd-ttygs0-shell.sh ]; then
+  say "ARCH: using the rootfs opd-ttygs0-shell.sh"
+else
+  mkdir -p /newroot/usr/local/sbin
+  cat > /newroot/usr/local/sbin/opd-ttygs0-shell.sh <<'EOSH'
 #!/bin/sh
-# Keep an interactive root shell on the USB gadget serial port. agetty/systemd
-# cannot be relied on here (the device unit races the gadget), so watch the UDC
-# state ourselves and only start a shell while a host is attached.
-while :; do
-  U=$(ls /sys/class/udc 2>/dev/null | head -n1)
-  ST=""
-  [ -n "$U" ] && ST=$(cat /sys/class/udc/$U/state 2>/dev/null)
-  [ -n "$U" ] && [ -z "$ST" ] && ST=configured
-  if [ "$ST" = configured ] && [ -c /dev/ttyGS0 ]; then
-    setsid /bin/sh -i < /dev/ttyGS0 > /dev/ttyGS0 2>&1 &
-    child=$!
-    # An interactive sh ignores SIGTERM, so systemd-shutdown would wait its
-    # full 90 s for it.  Watch for a scheduled shutdown and SIGKILL the shell.
-    while kill -0 "$child" 2>/dev/null; do
-      if [ -e /run/systemd/shutdown/scheduled ]; then
-        kill -9 "$child" 2>/dev/null
-        exit 0
-      fi
-      sleep 1
-    done
-  fi
-  sleep 3
-done
+# Minimal fallback: rescue-only serial shell (the overlay ships the full one).
+mountpoint -q /proc || mount -t proc proc /proc 2>/dev/null || true
+if grep -Eq '(^| )opd[.-]rescue=1( |$)' /proc/cmdline 2>/dev/null || [ -e /run/opd-rescue ]; then
+  while :; do
+    U=$(ls /sys/class/udc 2>/dev/null | head -n1)
+    ST=""
+    [ -n "$U" ] && ST=$(cat /sys/class/udc/$U/state 2>/dev/null)
+    [ -n "$U" ] && [ -z "$ST" ] && ST=configured
+    if [ "$ST" = configured ] && [ -c /dev/ttyGS0 ]; then
+      setsid /bin/sh -i < /dev/ttyGS0 > /dev/ttyGS0 2>&1 &
+      wait $!
+    fi
+    sleep 3
+  done
+fi
+while :; do sleep 30; done
 EOSH
-chmod 755 /newroot/usr/local/sbin/opd-ttygs0-shell.sh
-setsid chroot /newroot /bin/sh /usr/local/sbin/opd-ttygs0-shell.sh \
+  chmod 755 /newroot/usr/local/sbin/opd-ttygs0-shell.sh
+fi
+RESCUE_ENV=""
+if [ -e /run/opd-rescue ] || grep -Eq '(^| )opd[.-]rescue=1( |$)' /proc/cmdline 2>/dev/null; then
+  RESCUE_ENV=1
+  # The chroot sees the new root's /run, not the initramfs /run, so forward the
+  # marker across switch_root explicitly.
+  mkdir -p /newroot/run 2>/dev/null
+  : > /newroot/run/opd-rescue 2>/dev/null
+fi
+OPD_RESCUE="${RESCUE_ENV:-0}" setsid chroot /newroot /bin/sh /usr/local/sbin/opd-ttygs0-shell.sh \
   </dev/null >/dev/null 2>&1 &
-say "ARCH: serial shell watcher started (inside rootfs)"
+echo "ARCH: serial shell watcher started (inside rootfs, rescue=${RESCUE_ENV:-0})"
 
 # Previous boot's userspace complaints, for the next debug session.
 chroot /newroot /bin/sh -c 'journalctl -b -1 --no-pager 2>/dev/null | grep -iE "not found|no such file|failed to start|failed to load" | tail -300 > /var/log/opd-diag-prev.txt; systemctl --failed --no-pager >> /var/log/opd-diag-prev.txt 2>&1' 2>/dev/null

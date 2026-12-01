@@ -1,0 +1,18 @@
+[Unit]
+Description=OPD2407 post-reset health check (read-only)
+Documentation=file:/var/log/opd-health.log
+# Runs after the filesystem and package tooling are usable; it only reads.
+After=local-fs.target systemd-journald.service
+Wants=systemd-journald.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/opd-health
+Nice=10
+IOSchedulingClass=idle
+# Never let the scan hold up the boot; it is diagnostic only.
+TimeoutStartSec=60
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

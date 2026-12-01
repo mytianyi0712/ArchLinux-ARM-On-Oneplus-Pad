@@ -19,11 +19,21 @@
 
 ## 2. 静默重启或卡死后自动复位
 
-设备支持通过 MediaTek `expdb` 分区查看上一轮看门狗复位信息与最后 PC 指针：
+设备支持通过 MediaTek `expdb` 分区查看上一轮看门狗复位信息与最后 PC 指针。系统现在会在每次开机自动导出（只读，不清除源），先看：
+
+```bash
+ls /var/log/opd-crash/            # 每次异常启动一个时间戳目录
+cat /var/log/opd-crash/*/expdb-summary.txt   # wdt_status / LASTPC / RAM_CONSOLE
+cat /var/log/opd-crash/*/pstore/* 2>/dev/null  # pstore/ramoops（有则导出）
+```
+
+也可以手工读取原始分区：
 
 ```bash
 dd if=/dev/disk/by-partlabel/expdb bs=1M count=8 2>/dev/null | strings | grep -E 'RAM_CONSOLE|wdt_status|LASTPC'
 ```
+
+`opd-health.service` 会在同一轮开机做只读健康检查（`/var/log/opd-health.log`）：btrfs 错误计数、0 字节库文件、pacman 数据库缺项与残留锁、关键文件哈希抽样。它**只报告不修复**；按日志里的指引手工修复（重装对应包等）。
 
 若日志中出现 `wdt_status:0x6`，说明设备触发了硬件看门狗复位，通常并非电源供电不足所致。常见诱因包括：
 
@@ -45,7 +55,7 @@ dd if=/dev/disk/by-partlabel/expdb bs=1M count=8 2>/dev/null | strings | grep -E
 
 ## 4. 根文件系统挂载失败
 
-当挂载失败时，initramfs 会在屏幕和 `/dev/ttyACM0` 串口输出错误提示，并每 20 秒重试一次。可以重点检查以下几项：
+当挂载失败时，initramfs 会在屏幕和 `/dev/ttyACM0` 串口输出错误提示，**每秒重试、最长 120 次（约 2 分钟，`OPD_ROOT_TRIES`）**，总时长由 `OPD_ROOT_TIMEOUT`（默认 300 秒）封顶；超过上限后进入 `tty0`/`ttyGS0` 救援 shell，并在超时后 `reboot -f`。可以重点检查以下几项：
 
 - **分区标签与名称**：确认 `userdata` 分区已正确格式化并设置 `archroot` 标签（使用 `blkid` 核对）。
 - **文件系统错误**：使用 `btrfs check --readonly` 排查，切勿在未备份前直接执行 `--repair`。
@@ -64,6 +74,8 @@ modinfo panel_novatek_nt36532 | grep parm
 ```
 
 请确保 `/etc/modprobe.d/panel-novatek-nt36532.conf` 中保留了正确的 `fw_path`、`casc=1` 与 `input=1` 参数。如果此前启用过旧版独立触控服务 `opd-touch.service`，请确认它保持禁用状态，避免与合并后的面板驱动冲突。
+
+触摸驱动只有一处现役源码：`03-display.patch` 里的 `drivers/gpu/drm/panel/opd-touch-p1.c`（合并版）。仓库里的 `kernel/drivers/touch/` 是 r215 旧副本，已停建（`Makefile` 会直接 `$(error ...)`），也**不要**再手工 `insmod` 任何来源不明的 `opd-touch-p1.ko`——两份同时加载会争抢 `spi:NVT-ts-spi` modalias 并导致触摸固件不再重载（审计 §2.4）。
 
 ---
 

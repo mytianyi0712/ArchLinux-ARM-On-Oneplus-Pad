@@ -1,7 +1,12 @@
 [Unit]
-Description=OPD2407 NT36532 touch firmware (after the panel modeset)
+Description=OPD2407 NT36532 legacy touch loader (merged into the panel driver)
+# /usr/local/bin/opd-touch-load does not exist: touch is now handled by the
+# combined panel driver (panel-novatek-nt36532, input=1), so the old separate
+# daemon is retired.  The unit is kept disabled; the Condition keeps an
+# accidental enable from spinning a restart loop on a missing binary.
 After=display-manager.service
 Wants=display-manager.service
+ConditionPathExists=/usr/local/bin/opd-touch-load
 
 [Service]
 Type=simple

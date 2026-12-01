@@ -1,0 +1,101 @@
+#!/bin/sh
+# Export the crash evidence of the previous boot (audit P0-8).
+#
+# The device has three possible crash stores and none of them is readable from
+# userspace after a clean boot unless something copies it out:
+#   * pstore/ramoops  -- /sys/fs/pstore/* (only populated when CONFIG_PSTORE is
+#                        on and the region survived; usually empty because the
+#                        DRAM reservation was never configured on this port)
+#   * expdb           -- the MediaTek exception log partition; holds the
+#                        watchdog reset reason (wdt_status) and the last PC.
+#                        Read-only: only the first 8 MiB are text.
+#   * last kernel log -- /var/log/opd-diag-prev.txt written by the initramfs.
+#
+# This runs at boot, copies whatever exists into a timestamped directory under
+# /var/log/opd-crash/, and never clears any of the sources (pstore is left for
+# the operator, expdb is a read-only dd).  It is deliberately read-only so it
+# cannot make a crash worse.
+set -u
+
+OUT=/var/log/opd-crash
+BOOT=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo unknown)
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+DIR="$OUT/$STAMP-$BOOT"
+
+log() { echo "opd-crash-report: $*"; }
+
+mkdir -p "$DIR" 2>/dev/null || { log "cannot create $DIR"; exit 0; }
+
+found=0
+
+# ---- 1. pstore / ramoops ------------------------------------------------
+if [ -d /sys/fs/pstore ]; then
+	files=$(ls -A /sys/fs/pstore 2>/dev/null)
+	if [ -n "$files" ]; then
+		found=1
+		mkdir -p "$DIR/pstore"
+		for f in /sys/fs/pstore/*; do
+			[ -f "$f" ] || continue
+			cp "$f" "$DIR/pstore/$(basename "$f")" 2>/dev/null || true
+		done
+		log "copied pstore records: $files"
+	fi
+fi
+
+# ---- 2. expdb watchdog / last-PC log -----------------------------------
+# Find the partition by GPT name; never assume a /dev/sdX index.
+EXP=""
+for u in /sys/class/block/*/uevent; do
+	[ -f "$u" ] || continue
+	grep -q '^PARTNAME=expdb$' "$u" 2>/dev/null || continue
+	n=$(basename "${u%/uevent}")
+	[ -b "/dev/$n" ] && { EXP="/dev/$n"; break; }
+done
+if [ -n "$EXP" ]; then
+	# The usable text is in the first few MiB; cap the read hard.
+	if dd if="$EXP" bs=1M count=8 status=none 2>/dev/null > "$DIR/expdb.bin"; then
+		found=1
+		strings "$DIR/expdb.bin" 2>/dev/null |
+			grep -E 'RAM_CONSOLE|wdt_status|LASTPC|Kernel panic' \
+			> "$DIR/expdb-summary.txt" 2>/dev/null || true
+		rm -f "$DIR/expdb.bin"
+		log "exported expdb summary ($(wc -l < "$DIR/expdb-summary.txt" 2>/dev/null || echo 0) lines)"
+		if [ -s "$DIR/expdb-summary.txt" ] &&
+		   grep -Eq 'wdt_status: *0x[1-9a-fA-F]' "$DIR/expdb-summary.txt"; then
+			log "WARNING: previous shutdown was a watchdog reset (see $DIR/expdb-summary.txt)"
+		fi
+	else
+		rm -f "$DIR/expdb.bin"
+		log "could not read $EXP"
+	fi
+fi
+
+# ---- 3. previous-boot diagnostics from the initramfs --------------------
+if [ -s /var/log/opd-diag-prev.txt ]; then
+	cp /var/log/opd-diag-prev.txt "$DIR/opd-diag-prev.txt" 2>/dev/null || true
+	found=1
+fi
+
+if [ "$found" = 0 ]; then
+	rmdir "$DIR" 2>/dev/null || true
+	log "no crash evidence from the previous boot"
+	exit 0
+fi
+
+{
+	echo "boot_id=$BOOT"
+	echo "kernel=$(uname -r)"
+	echo "captured_at=$STAMP"
+	echo "rescue_boot=$([ -e /run/opd-rescue ] && echo yes || echo no)"
+} > "$DIR/manifest.txt" 2>/dev/null || true
+
+log "crash evidence exported to $DIR"
+
+# Bound the export directory: keep the newest 20 directories.
+count=$(ls -1d "$OUT"/*/ 2>/dev/null | wc -l)
+if [ "$count" -gt 20 ]; then
+	ls -1dt "$OUT"/*/ 2>/dev/null | tail -n +21 | while IFS= read -r d; do
+		rm -rf "$d"
+	done
+fi
+exit 0

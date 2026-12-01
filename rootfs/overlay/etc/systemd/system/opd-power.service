@@ -1,6 +1,11 @@
 [Unit]
-Description=OPD2407 idle lock + backlight-off (TDDI-safe screen off)
-After=systemd-user-sessions.service
+Description=OPD2407 legacy GNOME-era idle lock (superseded by opd-powerkey)
+# This unit used to start /usr/local/bin/opd-power, a GNOME-era script that is
+# no longer shipped.  Enabling it produced a failed unit on every boot.  The
+# screen on/off path is now userspace/powerkey/opd-powerkey.py; keep this unit
+# only as a guarded compatibility stub: it is skipped unless someone has
+# explicitly installed the old script.
+ConditionPathExists=/usr/local/bin/opd-power
 
 [Service]
 ExecStart=/usr/local/bin/opd-power

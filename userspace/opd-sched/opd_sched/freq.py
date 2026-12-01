@@ -190,7 +190,14 @@ class FreqManager:
         self.dry_run = dry_run
         self.policies = self._discover()
         self.state: dict[str, PolicyState] = {p.path: PolicyState() for p in self.policies}
+        # A policy whose write failed is reported as "degraded", but that must
+        # only slow the *apply* path down, never block it and never block the
+        # restore path: a single transient EIO/EACCES used to pin the CPU at the
+        # rule value until the next reboot because both apply and restore
+        # returned early (audit §16.1).
         self.degraded: set[str] = set()
+        self._cooldown: dict[str, float] = {}
+        self._fail_streak: dict[str, int] = {}
         self.errors: list[str] = []
         self._unsupported_governors: set[tuple[str, str]] = set()
 
@@ -249,6 +256,13 @@ class FreqManager:
             gov_reqs = [c for c in relevant if c.governor]
             changes.extend(self._reconcile_freq(policy, st, freq_reqs))
             changes.extend(self._reconcile_governor(policy, st, gov_reqs))
+        # Forget cooldowns whose policy disappeared (hotplug/offline), so the
+        # dict cannot grow without bound on a long-running daemon.
+        live = {p.path for p in self.policies}
+        for path in [p for p in self._cooldown if p not in live]:
+            self._cooldown.pop(path, None)
+            self._fail_streak.pop(path, None)
+            self.degraded.discard(path)
         return changes
 
     def snapshot(self) -> list[dict]:
@@ -282,6 +296,12 @@ class FreqManager:
         return result
 
     def restore_all(self) -> None:
+        # On shutdown the daemon is leaving: a retry cooldown must not stop the
+        # final restore attempt, because there will be no later reconcile to
+        # retry it.  Clear the cooldowns so the original frequencies/governor
+        # are put back now (audit §16.1: "only logs/rate-limiting, never block
+        # the restore path").
+        self._cooldown.clear()
         for policy in self.policies:
             st = self.state[policy.path]
             if st.has_freq_state():
@@ -337,7 +357,7 @@ class FreqManager:
             )
             self.logger.info("%s", message)
             return [message]
-        if policy.path in self.degraded:
+        if self._cooling(policy.path):
             return []
         if st.orig_min is None:
             st.orig_min = current_min
@@ -347,6 +367,7 @@ class FreqManager:
         except OSError as exc:
             self._degrade(policy, exc)
             return []
+        self._recovered(policy)
         st.applied_min, st.applied_max = target_min, target_max
         message = (
             f"policy{policy.index}: scaling_min/max_freq {target_min}/{target_max} kHz "
@@ -385,7 +406,7 @@ class FreqManager:
             st.applied_min = st.applied_max = None
             st.orig_min = st.orig_max = None
             return []
-        if policy.path in self.degraded:
+        if self._cooling(policy.path):
             return []
         current_min = _read_int(os.path.join(policy.path, "scaling_min_freq"))
         current_max = _read_int(os.path.join(policy.path, "scaling_max_freq"))
@@ -467,7 +488,7 @@ class FreqManager:
                 "[dry-run] policy%s: would set scaling_governor %r", policy.index, wanted
             )
             return []
-        if policy.path in self.degraded:
+        if self._cooling(policy.path):
             return []
         if st.orig_governor is None:
             st.orig_governor = current
@@ -480,6 +501,7 @@ class FreqManager:
         except OSError as exc:
             self._degrade(policy, exc)
             return []
+        self._recovered(policy)
         st.applied_governor = wanted
         message = f"policy{policy.index}: scaling_governor {wanted}"
         self.logger.info("%s", message)
@@ -516,6 +538,7 @@ class FreqManager:
         except OSError as exc:
             self._degrade(policy, exc)
             return []
+        self._recovered(policy)
         message = f"policy{policy.index}: restored scaling_governor {st.orig_governor}"
         self.logger.info("%s", message)
         st.applied_governor = None
@@ -523,14 +546,39 @@ class FreqManager:
         return [message]
 
     # -- helpers -----------------------------------------------------------
+    def _cooling(self, path: str) -> bool:
+        """True while a failed policy is in its retry cooldown.
+
+        Cooling only skips *writes for the moment*; it never makes the policy
+        unmanaged, so a later reconcile retries and can recover on its own.
+        """
+        until = self._cooldown.get(path)
+        return until is not None and time.monotonic() < until
+
     def _degrade(self, policy: Policy, exc: OSError) -> None:
+        streak = self._fail_streak.get(policy.path, 0) + 1
+        self._fail_streak[policy.path] = streak
+        # Exponential backoff capped at 60 s, so a permanently failing knob is
+        # not hammered but a transient one is retried soon enough to restore.
+        backoff = min(60.0, 0.5 * (2 ** min(streak - 1, 7)))
+        self._cooldown[policy.path] = time.monotonic() + backoff
         if policy.path not in self.degraded:
             self.degraded.add(policy.path)
             self.logger.warning(
-                "policy%s: frequency writes failed (%s); degrading to read-only for this policy",
-                policy.index, exc,
+                "policy%s: frequency writes failed (%s); backing off %.1f s (retries continue, restore is not blocked)",
+                policy.index, exc, backoff,
             )
         self._record_error(f"policy{policy.index}: {exc}")
+
+    def _recovered(self, policy: Policy) -> None:
+        if policy.path in self.degraded:
+            self.degraded.discard(policy.path)
+            self.logger.info(
+                "policy%s: frequency writes are working again; left degraded state",
+                policy.index,
+            )
+        self._fail_streak.pop(policy.path, None)
+        self._cooldown.pop(policy.path, None)
 
     def _record_error(self, message: str) -> None:
         self.errors.append(message)

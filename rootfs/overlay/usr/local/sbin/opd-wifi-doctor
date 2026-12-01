@@ -22,6 +22,11 @@
 #   6. if a boot still fails, deletes that saved blob (so the next boot cannot
 #      restore a bad calibration through USE_BACKUP) and reboots, at most twice
 #      in a row; after that it leaves the machine alone to avoid a boot loop.
+#      The counter is written and read back before the reboot: if it cannot be
+#      persisted (read-only root, full disk) it refuses to reboot rather than
+#      loop forever.  A link that is associated but never gets IPv4 is a
+#      router/NetworkManager problem, not a bad RF boot, so it never deletes
+#      calibration or reboots either.
 #
 # Every decision is appended to /var/log/opd-wifi-doctor.log, and the
 # pre-recovery state goes to /var/log/wifi-boot-diag.log through
@@ -89,8 +94,13 @@ security_suspected() {
 	# 4-way handshake (reason 15 / WRONG_KEY).  Calibration/RF failures never
 	# get that far: they time out on the auth frames themselves.  Treat any
 	# handshake/key evidence as a credential or profile problem, not RF.
-	journalctl -b --no-pager 2>/dev/null |
-		grep -Eq '4WAY_HANDSHAKE_TIMEOUT|Reason: 15|4-Way Handshake failed|pre-shared key may be incorrect|reason=WRONG_KEY|psk mismatch'
+	#
+	# Restrict to the supplicant/NetworkManager journal streams: the old bare
+	# 'Reason: 15' also matched unrelated kernel/driver text (e.g. a register
+	# value), which could suppress a genuine recovery (audit §16.2).  'Reason:
+	# 15' must not match 'Reason: 150..', hence the trailing-boundary class.
+	journalctl -b -u wpa_supplicant -u NetworkManager --no-pager 2>/dev/null |
+		grep -Eq '4WAY_HANDSHAKE_TIMEOUT|Reason: 15([^0-9]|$)|4-Way Handshake failed|pre-shared key may be incorrect|reason=WRONG_KEY|psk mismatch'
 }
 
 activating() {
@@ -172,6 +182,26 @@ read_fails() {
 	echo "$n"
 }
 
+# Persist the fail counter and prove the write stuck.  A failed write used to
+# be swallowed by `|| true`; on a read-only or full root the counter could
+# never advance, so the same failing boot rebooted forever (audit §16.1).
+# Callers must refuse the hazardous action when this returns non-zero.
+write_fails() {
+	[ "$DRY" = 1 ] && return 0
+	mkdir -p "$STATE_DIR" 2>/dev/null || return 1
+	if ! { printf '%s\n' "$1" >"$FAILS" 2>>"$LOG"; } 2>/dev/null; then
+		log "cannot write fail counter $FAILS"
+		return 1
+	fi
+	sync 2>/dev/null || true
+	got=$(read_fails)
+	if [ "$got" != "$1" ]; then
+		log "fail counter readback '$got' != '$1' ($FAILS)"
+		return 1
+	fi
+	return 0
+}
+
 reset_fails() {
 	if [ "$DRY" = 1 ]; then
 		log "dry-run: would reset $FAILS to 0"
@@ -213,9 +243,15 @@ reboot_failed_boot() {
 		log "dry-run: would reboot after failed WiFi boot $n/$MAX_REBOOTS"
 		return 0
 	fi
+	# Persist the counter BEFORE rebooting and verify it stuck.  If it did not
+	# (read-only root, full disk), rebooting would re-enter this same code path
+	# with the counter still 0 and loop forever; refuse the reboot instead and
+	# leave the machine usable for diagnosis (audit §16.1).
+	if ! write_fails "$n"; then
+		log "REFUSING reboot: fail counter could not be persisted; staying up to avoid a boot loop"
+		return 0
+	fi
 	drop_cal
-	mkdir -p "$STATE_DIR" 2>/dev/null || true
-	echo "$n" >"$FAILS" 2>/dev/null || true
 	sync
 	log "rebooting after failed WiFi boot $n/$MAX_REBOOTS"
 	systemctl --no-block reboot >>"$LOG" 2>&1 || true
@@ -257,7 +293,11 @@ finish_healthy() {
 		SAVE_ARMED=1
 		return 0
 	fi
-	reboot_failed_boot "connected but no IPv4 after NetworkManager reconnect"
+	# Association is healthy; only DHCP failed.  That is a router/NM problem,
+	# not RF/calibration, so it must NOT delete the calibration cache nor
+	# reboot the device (audit §16.2: "no IPv4" was wrongly treated as a bad
+	# boot).  Leave the machine up for the user/NetworkManager to retry.
+	log "link is associated but DHCP did not complete; leaving the machine alone (no calibration change, no reboot)"
 	return 0
 }
 
@@ -300,24 +340,49 @@ do_reset() {
 	return 1
 }
 
+cloned_mac_get() {
+	nmcli -g 802-11-wireless.cloned-mac-address connection show "$CON" 2>/dev/null || true
+}
+
+cloned_mac_set() {
+	nmcli connection modify "$CON" 802-11-wireless.cloned-mac-address "$1" >>"$LOG" 2>&1
+}
+
 do_mac() {
 	newmac=$(od -An -N6 -tu1 /dev/urandom |
 		awk '{printf "02:%02x:%02x:%02x:%02x:%02x", $2, $3, $4, $5, $6}')
 	log "step 2: temporary cloned MAC $newmac"
 	if [ "$DRY" = 1 ]; then log "dry-run: would try cloned MAC"; return 1; fi
-	nmcli connection modify "$CON" 802-11-wireless.cloned-mac-address "$newmac" >>"$LOG" 2>&1 || {
+	# Save whatever the profile had (empty = use the hardware MAC, but a user
+	# may have pinned one).  The old code always reset it to empty, destroying
+	# a deliberately configured address (audit §16.2).
+	orig_mac=$(cloned_mac_get)
+	if ! cloned_mac_set "$newmac"; then
 		log "step 2: could not set cloned MAC"
 		return 1
-	}
+	fi
 	nmcli --wait 25 connection up "$CON" >>"$LOG" 2>&1 || true
-	if wait_connected 25; then
-		nmcli connection modify "$CON" 802-11-wireless.cloned-mac-address "" >>"$LOG" 2>&1 || true
-		log "step 2: connected with cloned MAC (AP-side state suspected); property restored"
+	connected_ok=0
+	wait_connected 25 && connected_ok=1
+	restore_mac "$orig_mac"
+	if [ "$connected_ok" = 1 ]; then
+		log "step 2: connected with cloned MAC (AP-side state suspected); original MAC setting restored"
 		return 0
 	fi
-	nmcli connection modify "$CON" 802-11-wireless.cloned-mac-address "" >>"$LOG" 2>&1 || true
-	log "step 2: still not connected with cloned MAC; property restored"
+	log "step 2: still not connected with cloned MAC; original MAC setting restored"
 	return 1
+}
+
+restore_mac() {
+	# $1: the value read before the experiment (may be empty).
+	if [ -z "$1" ]; then
+		cloned_mac_set "" || log "step 2: could not clear cloned MAC (manual fix: nmcli connection modify '$CON' 802-11-wireless.cloned-mac-address '')"
+		return 0
+	fi
+	if ! cloned_mac_set "$1"; then
+		log "step 2: could not restore cloned MAC '$1' (manual fix: nmcli connection modify '$CON' 802-11-wireless.cloned-mac-address '$1')"
+	fi
+	return 0
 }
 
 do_reload() {

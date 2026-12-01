@@ -194,7 +194,10 @@ systemd 单元使用 `Restart=on-failure`、`RestartPreventExitStatus=2`（配�
 - root：cgroup cpuset 与 cpufreq 均可写。
 - 非 root：cgroup 创建失败会回退到 `sched_setaffinity`（只能操作自己的进程）；频率
   写入 `EACCES` 时把对应 policy 标记为 degraded 并记录一次警告，继续运行。
-- 所有 syscall/文件操作错误都只影响对应进程或 policy，不终止守护进程。
+- degraded 只是**限速**：该 policy 暂时跳过写入并指数退避（0.5 s 起，最长 60 s），
+  之后的 reconcile 会继续重试；一旦写入成功自动清除 degraded。**退出时的
+  `restore_all` 不受 degraded 或退避影响**，一定会尝试把原值写回，避免守护退出后
+  CPU 频率被钉在规则值上（缺陷报告 §16.1）。
 
 ## 测试
 

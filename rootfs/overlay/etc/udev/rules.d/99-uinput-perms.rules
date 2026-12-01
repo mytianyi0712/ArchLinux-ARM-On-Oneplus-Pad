@@ -1,1 +1,4 @@
-KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660", RUN+="/bin/sh -c '/usr/bin/setfacl -b /dev/uinput; /usr/bin/chgrp input /dev/uinput; /usr/bin/chmod 660 /dev/uinput'"
+# Same policy as 60-uinput.rules: uinput is owned by the dedicated "uinput"
+# group, never by the broad "input" group.  Re-asserted here so a later rule
+# or a distro default cannot widen it back to input.
+KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="uinput", MODE="0660", RUN+="/bin/sh -c '/usr/bin/setfacl -b /dev/uinput; /usr/bin/chgrp uinput /dev/uinput; /usr/bin/chmod 660 /dev/uinput'"

@@ -7,6 +7,11 @@ Wants=NetworkManager.service
 Type=oneshot
 ExecStart=/usr/local/sbin/wifi-boot-diag
 Nice=10
+# The script intentionally sleeps 40 s, then samples again at 150 s.  With the
+# default 90 s oneshot timeout systemd killed it right before the second (the
+# interesting) sample, so the second dump never reached the log (audit §16.2).
+# 180 s leaves room for the 150 s sample plus a slow scan.
+TimeoutStartSec=180
 
 [Install]
 WantedBy=multi-user.target

@@ -3,9 +3,12 @@
 # Run from the initramfs before switch_root; safe to run at any time.
 say() { echo "opd-rootfix: $*"; }
 
-# 1. simpledrm card0 must be tagged master-of-seat, and the rule has to sort
-#    before 73-seat-late.rules (hence 71-).
-printf '%s\n' 'SUBSYSTEM=="drm", KERNEL=="card[0-9]*", TAG+="master-of-seat"' \
+# 1. The primary DRM card must be tagged master-of-seat, and the rule has to
+#    sort before 73-seat-late.rules (hence 71-).  Tag only card0: marking every
+#    card* as a seat-bearing device lets logind pick a device that is not the
+#    panel (or a future render-only card), which leaves the seat without a
+#    usable session on this single-panel machine.
+printf '%s\n' 'SUBSYSTEM=="drm", KERNEL=="card0", TAG+="master-of-seat"' \
   > /etc/udev/rules.d/71-opd-seat.rules
 rm -f /etc/udev/rules.d/99-opd-seat.rules
 
@@ -42,7 +45,7 @@ EOE
 grep -q '^XDG_SESSION_TYPE=' /etc/environment 2>/dev/null || {
   cat >> /etc/environment <<'EOE'
 XDG_SESSION_TYPE=wayland
-XDG_CURRENT_DESKTOP=GNOME
+XDG_CURRENT_DESKTOP=KDE
 GDK_BACKEND=wayland
 MOZ_ENABLE_WAYLAND=1
 EOE
@@ -52,18 +55,48 @@ EOE
 # 5. graphical default.  No automatic login: a display manager that logs a
 #    user in without a password turns anyone holding the tablet (or a USB
 #    dock) into that user, and this image used to do exactly that.
-mkdir -p /etc/systemd/system/graphical.target.wants /etc/gdm
+#
+#    The desktop is Plasma, so plasmalogin is preferred.  The old code linked
+#    display-manager.service straight at gdm.service; when gdm is not installed
+#    (the normal case on this image) that link dangles and the boot ends with no
+#    display manager at all -- a black screen that looks like a driver failure.
+#    Pick the first installed manager, and only rewrite the alias when it
+#    actually resolves to something that exists.
+mkdir -p /etc/systemd/system/graphical.target.wants
 ln -sf /usr/lib/systemd/system/graphical.target /etc/systemd/system/default.target
-ln -sf /usr/lib/systemd/system/gdm.service /etc/systemd/system/display-manager.service
-ln -sf /usr/lib/systemd/system/gdm.service /etc/systemd/system/graphical.target.wants/gdm.service
-# Rewrite only when the old drop-in is still there, so a user's own
-# custom.conf is not overwritten on every boot.
-if ! grep -q '^AutomaticLoginEnable=false' /etc/gdm/custom.conf 2>/dev/null; then
-  cat > /etc/gdm/custom.conf <<'EOG'
+
+dm_pick() {
+  for c in plasmalogin sddm gdm lightdm greetd ly; do
+    for d in /usr/lib/systemd/system /lib/systemd/system /etc/systemd/system; do
+      [ -e "$d/$c.service" ] && { echo "$d/$c.service"; return 0; }
+    done
+  done
+  return 1
+}
+DM_SVC=$(dm_pick)
+if [ -n "$DM_SVC" ]; then
+  ln -sf "$DM_SVC" /etc/systemd/system/display-manager.service
+  say "display-manager -> $DM_SVC"
+else
+  # Nothing installed: remove a stale/dangling alias instead of keeping one
+  # that systemd will fail to start on every boot.
+  if [ -L /etc/systemd/system/display-manager.service ] &&
+     [ ! -e /etc/systemd/system/display-manager.service ]; then
+    rm -f /etc/systemd/system/display-manager.service
+    say "display-manager: no manager installed, removed dangling link"
+  fi
+fi
+# gdm may still be present as the compatibility alias; keep automatic login off
+# in it as well (harmless when gdm is absent).
+if [ -d /etc/gdm ] || [ -n "$(command -v gdm 2>/dev/null)" ]; then
+  mkdir -p /etc/gdm
+  if ! grep -q '^AutomaticLoginEnable=false' /etc/gdm/custom.conf 2>/dev/null; then
+    cat > /etc/gdm/custom.conf <<'EOG'
 [daemon]
 AutomaticLoginEnable=false
 EOG
-  say "gdm: automatic login disabled"
+    say "gdm: automatic login disabled"
+  fi
 fi
 
 # 6. udev must not stay masked (it was masked in an early image).
@@ -102,6 +135,9 @@ fi
 
 # 9. Device nodes must not depend on udev alone, and the seat fixup has to run
 #    before the display manager.
+# NB: these are generated into /etc/systemd/system and read by systemd, which
+# expands $NAME in Exec lines.  The shell loop variable and the command
+# substitution must therefore be escaped as $$i / $$(...).
 cat > /etc/systemd/system/opd-drm-perm.service <<'EOS'
 [Unit]
 Description=Grant video group access to the DRM framebuffer
@@ -109,18 +145,18 @@ After=systemd-udevd.service
 Before=display-manager.service
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'i=0; while [ $i -lt 20 ] && [ ! -e /dev/dri/card0 ]; do sleep 0.5; i=$((i+1)); done; chgrp video /dev/dri/card0 /dev/fb0 2>/dev/null; chmod 660 /dev/dri/card0 /dev/fb0 2>/dev/null'
+ExecStart=/bin/sh -c 'i=0; while [ $$i -lt 20 ] && [ ! -e /dev/dri/card0 ]; do sleep 0.5; i=$$((i+1)); done; chgrp video /dev/dri/card0 /dev/fb0 2>/dev/null; chmod 660 /dev/dri/card0 /dev/fb0 2>/dev/null'
 [Install]
 WantedBy=graphical.target
 EOS
 cat > /etc/systemd/system/opd-seat-fix.service <<'EOS'
 [Unit]
-Description=Tag simpledrm card0 for logind seat0
+Description=Tag card0 for logind seat0
 After=systemd-udevd.service opd-drm-perm.service
 Before=display-manager.service
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'i=0; while [ $i -lt 40 ] && [ ! -e /dev/dri/card0 ]; do sleep 0.5; i=$((i+1)); done; udevadm trigger --subsystem-match=drm --action=change; sleep 1; [ "$(loginctl show-seat seat0 -p CanGraphical --value 2>/dev/null)" = yes ] || systemctl restart systemd-logind'
+ExecStart=/bin/sh -c 'i=0; while [ $$i -lt 40 ] && [ ! -e /dev/dri/card0 ]; do sleep 0.5; i=$$((i+1)); done; udevadm trigger --subsystem-match=drm --action=change; sleep 1; [ "$$(loginctl show-seat seat0 -p CanGraphical --value 2>/dev/null)" = yes ] || systemctl restart systemd-logind'
 [Install]
 WantedBy=graphical.target
 EOS
@@ -158,9 +194,14 @@ if ! grep -q '^mytianyi:' /etc/passwd; then
   fi
 fi
 # Only take ownership of files that are still root-owned, so re-running the
-# fixup cannot hand a user's own chown'd tree back to uid 1001.
-if [ -d /home/mytianyi ]; then
-  chown -R --from=0:0 1001:1001 /home/mytianyi 2>/dev/null || true
+# fixup cannot hand a user's own chown'd tree back to uid 1001.  Derive the
+# uid/gid from the account instead of hard-coding 1001: the audit found the
+# literal 1001:1001 here, and a distro or a re-created account can use another
+# id, which would leave the home directory owned by the wrong user.
+U_UID=$(id -u mytianyi 2>/dev/null || true)
+U_GID=$(id -g mytianyi 2>/dev/null || true)
+if [ -d /home/mytianyi ] && [ -n "$U_UID" ] && [ -n "$U_GID" ]; then
+  chown -R --from=0:0 "$U_UID:$U_GID" /home/mytianyi 2>/dev/null || true
   chmod 700 /home/mytianyi 2>/dev/null || true
 fi
 mkdir -p /etc/sudoers.d

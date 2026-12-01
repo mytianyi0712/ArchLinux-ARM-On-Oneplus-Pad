@@ -15,7 +15,7 @@ import platform
 from dataclasses import dataclass, field
 
 from .config import Rule
-from .procfs import ProcInfo
+from .procfs import ProcInfo, read_threads
 
 _IOPRIO_WHO_PROCESS = 1
 _IOPRIO_CLASS_SHIFT = 13
@@ -66,7 +66,11 @@ class ProcessState:
     """Original values captured before opd-sched modified a process."""
 
     nice_applied: int | None = None
-    nice_original: int | None = None
+    # Per-thread original nice.  On Linux setpriority(PRIO_PROCESS, tid) is a
+    # per-thread operation, so writing only the main thread (the old behaviour)
+    # left every other thread at the default and new threads inherited the
+    # default again (audit §16.2).
+    nice_original: dict[int, int] = field(default_factory=dict)
     ioprio_applied: int | None = None
     ioprio_original: dict[int, int] = field(default_factory=dict)
     sched_applied: int | None = None
@@ -74,6 +78,12 @@ class ProcessState:
     affinity_applied: tuple[int, ...] | None = None
     affinity_original: dict[int, frozenset[int]] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        # Accept the historical scalar form so external callers (and old
+        # serialised state) keep working.
+        if isinstance(self.nice_original, int):  # type: ignore[unreachable]
+            self.nice_original = {0: self.nice_original}  # type: ignore[dict-item]
 
     def touched(self) -> bool:
         return any(
@@ -96,28 +106,36 @@ def _tids(pid: int, info: ProcInfo | None) -> tuple[int, ...]:
     return (pid,)
 
 
-def _apply_nice(pid: int, rule: Rule, state: ProcessState, logger: logging.Logger, dry: bool) -> None:
+def _apply_nice(pid: int, tids: tuple[int, ...], rule: Rule, state: ProcessState, logger: logging.Logger, dry: bool) -> None:
     if rule.nice is None:
         return
-    try:
-        original = os.getpriority(os.PRIO_PROCESS, pid)
-    except OSError as exc:
-        state.errors.append(f"nice get failed for {pid}: {exc}")
-        logger.warning("cannot read nice of pid %s: %s", pid, exc)
-        return
-    if original == rule.nice:
-        return
-    if not dry:
+    # setpriority(PRIO_PROCESS, tid, nice) is per-thread on Linux: applying it
+    # only to pid left every worker thread (and every later-created thread,
+    # which inherits from its creator) untouched.  Walk the thread list.
+    applied = False
+    for tid in tids:
         try:
-            os.setpriority(os.PRIO_PROCESS, pid, rule.nice)
+            original = os.getpriority(os.PRIO_PROCESS, tid)
         except OSError as exc:
-            state.errors.append(f"nice set failed for {pid}: {exc}")
-            logger.warning(
-                "cannot set nice %s for pid %s: %s (degraded)", rule.nice, pid, exc
-            )
-            return
-    state.nice_applied = rule.nice
-    state.nice_original = original
+            state.errors.append(f"nice get failed for {tid}: {exc}")
+            logger.debug("cannot read nice of tid %s: %s", tid, exc)
+            continue
+        if original == rule.nice:
+            state.nice_original.setdefault(tid, original)
+            continue
+        if not dry:
+            try:
+                os.setpriority(os.PRIO_PROCESS, tid, rule.nice)
+            except OSError as exc:
+                state.errors.append(f"nice set failed for {tid}: {exc}")
+                logger.warning(
+                    "cannot set nice %s for tid %s: %s (degraded)", rule.nice, tid, exc
+                )
+                continue
+        state.nice_original.setdefault(tid, original)
+        applied = True
+    if applied:
+        state.nice_applied = rule.nice
 
 
 def _apply_ioprio(
@@ -235,7 +253,7 @@ def apply_process(
     """Apply all non-cgroup actions of *rule* to *pid*."""
     state = ProcessState()
     tids = _tids(pid, info)
-    _apply_nice(pid, rule, state, logger, dry_run)
+    _apply_nice(pid, tids, rule, state, logger, dry_run)
     _apply_ioprio(pid, tids, rule, state, logger, dry_run)
     _apply_sched(pid, tids, rule, state, logger, dry_run)
     if with_affinity and (affinity_cpus or rule.cpus):
@@ -252,6 +270,59 @@ def apply_process(
             f"cpus={rule.cpus_spec}",
         )
     return state
+
+
+def refresh_threads(
+    pid: int,
+    info: ProcInfo | None,
+    state: ProcessState,
+    logger: logging.Logger,
+    *,
+    dry_run: bool = False,
+) -> bool:
+    """Re-apply per-thread actions to threads created after the assignment.
+
+    A process that was taken over keeps spawning threads (and every new thread
+    starts with the creator's *current* nice/ioprio/sched, which is usually the
+    inherited default, not our rule value).  Without this, a long-running
+    managed process slowly drifts back to default scheduling (audit §16.2).
+    Returns True when at least one new thread was touched.
+    """
+    if not state.touched():
+        return False
+    current = read_threads(pid)
+    if not current:
+        return False
+    touched = False
+    new_tids = tuple(t for t in current if t not in state.affinity_original)
+    if state.nice_applied is not None:
+        for tid in new_tids:
+            if tid in state.nice_original:
+                continue
+            try:
+                original = os.getpriority(os.PRIO_PROCESS, tid)
+                if original != state.nice_applied and not dry_run:
+                    os.setpriority(os.PRIO_PROCESS, tid, state.nice_applied)
+                state.nice_original[tid] = original
+                touched = True
+            except OSError:
+                pass
+    if state.affinity_applied is not None:
+        desired = frozenset(state.affinity_applied)
+        for tid in new_tids:
+            if tid in state.affinity_original:
+                continue
+            try:
+                original = frozenset(os.sched_getaffinity(tid))
+                if original != desired and not dry_run:
+                    os.sched_setaffinity(tid, desired)
+                state.affinity_original[tid] = original
+                touched = True
+            except OSError:
+                pass
+    if touched:
+        _log_action(logger, f"pid {pid}: applied rule state to new threads")
+    return touched
 
 
 def _restore_ioprio(state: ProcessState, logger: logging.Logger, dry: bool) -> None:
@@ -315,13 +386,20 @@ def restore_process(
     dry_run: bool = False,
 ) -> None:
     """Undo the actions recorded in *state* (best effort)."""
-    if state.nice_applied is not None and state.nice_original is not None:
-        try:
-            current = os.getpriority(os.PRIO_PROCESS, pid)
-            if current == state.nice_applied and not dry_run:
-                os.setpriority(os.PRIO_PROCESS, pid, state.nice_original)
-        except OSError as exc:
-            logger.debug("cannot restore nice of pid %s: %s", pid, exc)
+    if state.nice_applied is not None:
+        for tid, original in state.nice_original.items():
+            try:
+                current = os.getpriority(os.PRIO_PROCESS, tid)
+            except OSError:
+                continue
+            if current != state.nice_applied:
+                continue
+            if dry_run:
+                continue
+            try:
+                os.setpriority(os.PRIO_PROCESS, tid, original)
+            except OSError as exc:
+                logger.debug("cannot restore nice of tid %s: %s", tid, exc)
     _restore_ioprio(state, logger, dry_run)
     _restore_sched(state, logger, dry_run)
     _restore_affinity(state, logger, dry_run)

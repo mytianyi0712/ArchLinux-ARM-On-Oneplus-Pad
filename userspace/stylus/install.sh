@@ -18,18 +18,41 @@ run_user() {
 }
 
 echo "== uinput"
+# uinput is a keystroke-injection device: only the pen daemon's account may
+# write it.  Use a dedicated group instead of the generic "input" group so a
+# random seated user cannot synthesise global key events.
+if ! getent group uinput >/dev/null 2>&1; then
+    groupadd --system uinput || true
+fi
+usermod -aG uinput "$USER_NAME" 2>/dev/null || true
 if ! lsmod | grep -q '^uinput'; then
-    install -D -m 644 "$APP_DIR/modules/uinput.ko" /lib/modules/$(uname -r)/extra/uinput.ko
-    depmod -a "$(uname -r)" 2>/dev/null || true
-    modprobe uinput
+    # uinput is CONFIG_INPUT_UINPUT=m in the shipped kernel config, so it is
+    # always modprobe-able.  The old code installed a bundled modules/uinput.ko,
+    # but *.ko is git-ignored: a clean checkout or a release tarball has no such
+    # file, and under `set -e` that `install` aborted the whole installation
+    # before any udev rule or user service was written (audit §2.6).  Do not
+    # ship a .ko from the userspace tree.
+    if ! modprobe uinput; then
+        echo "error: cannot load the uinput module" >&2
+        echo "  the running kernel needs CONFIG_INPUT_UINPUT=m" >&2
+        echo "  check: zcat /proc/config.gz | grep UINPUT   (or /boot/config-\$(uname -r))" >&2
+        echo "  then:  depmod -a \$(uname -r) && modprobe uinput" >&2
+        echo "  module: /lib/modules/\$(uname -r)/kernel/drivers/input/misc/uinput.ko*" >&2
+        exit 1
+    fi
+fi
+if [ ! -c /dev/uinput ]; then
+    echo "error: /dev/uinput is missing after modprobe uinput" >&2
+    echo "  install the kernel modules that match this kernel (depmod -a \$(uname -r))" >&2
+    exit 1
 fi
 printf 'uinput\n' > /etc/modules-load.d/uinput.conf
-printf 'KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660", RUN+="/bin/sh -c '\''/usr/bin/setfacl -b /dev/uinput; /usr/bin/chgrp input /dev/uinput; /usr/bin/chmod 660 /dev/uinput'\''"\n' \
+printf 'KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="uinput", MODE="0660", RUN+="/bin/sh -c '\''/usr/bin/setfacl -b /dev/uinput; /usr/bin/chgrp uinput /dev/uinput; /usr/bin/chmod 660 /dev/uinput'\''"\n' \
     > /etc/udev/rules.d/99-uinput-perms.rules
 udevadm control --reload-rules || true
 udevadm trigger --subsystem-match=misc --sysname-match=uinput || true
 sleep 1
-chgrp input /dev/uinput 2>/dev/null || true
+chgrp uinput /dev/uinput 2>/dev/null || true
 chmod 660 /dev/uinput 2>/dev/null || true
 setfacl -b /dev/uinput 2>/dev/null || true
 

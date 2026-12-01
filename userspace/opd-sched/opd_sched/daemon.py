@@ -14,6 +14,7 @@ from .config import Config, ConfigError, load_config
 from .connector import ProcConnector
 from .engine import Engine
 from .inotify import IN_ATTRIB, IN_DELETE_SELF, InotifyWatcher
+from .procfs import read_starttime
 from .util import atomic_write_text, get_logger, utc_now_iso
 
 STATE_FILENAME = "state.json"
@@ -28,6 +29,23 @@ def state_path(state_dir: str, override: str | None = None) -> str:
 
 def pid_path(state_dir: str, override: str | None = None) -> str:
     return override or os.environ.get("OPD_SCHED_PID") or os.path.join(state_dir, PID_FILENAME)
+
+
+def pid_file_path(state_dir: str, override: str | None = None) -> str:
+    """Resolve the pid file path, honouring an explicit override.
+
+    ``pid_path`` returns the override verbatim, which is right for
+    ``--pid-file`` but wrong for the directory-based lookup in
+    ``pid_owner``: passing the override twice would glue it onto itself.  This
+    helper returns the directory/id form so ``pid_owner`` can take the same
+    arguments as ``state_path``.
+    """
+    if override:
+        return override
+    env = os.environ.get("OPD_SCHED_PID")
+    if env:
+        return env
+    return os.path.join(state_dir, PID_FILENAME)
 
 
 def read_state_file(path: str) -> dict | None:
@@ -51,6 +69,33 @@ def process_alive(pid: int) -> bool:
     except OSError:
         return True
     return True
+
+
+def pid_owner(state_dir: str, override: str | None = None) -> tuple[int, int | None] | None:
+    """Return (pid, starttime) of the instance owning the pid file, or None.
+
+    The pid file alone cannot identify a process: after a reboot or a pid
+    wraparound the recorded number may belong to an unrelated process.  Record
+    the kernel starttime next to it and compare, so a stale file is treated as
+    free instead of making the daemon refuse to start forever.
+    """
+    path = pid_file_path(state_dir, override)
+    try:
+        text = open(path, "r", encoding="ascii").read().strip()
+    except OSError:
+        return None
+    parts = text.split()
+    if not parts or not parts[0].isdigit():
+        return None
+    pid = int(parts[0])
+    if not process_alive(pid):
+        return None
+    recorded = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
+    if recorded is not None:
+        current = read_starttime(pid)
+        if current is not None and current != recorded:
+            return None
+    return pid, recorded
 
 
 class SchedulerDaemon:
@@ -236,6 +281,41 @@ class SchedulerDaemon:
         self.logger.info("configuration reloaded (%d rules)", len(rules))
         return True
 
+    def _ensure_single_instance(self) -> bool:
+        """Refuse to start when another live daemon owns the pid file.
+
+        The old code wrote the pid file and never read it, so two instances
+        could manage the same processes and fight over the same counters
+        (audit §16.2).  A stale file (dead pid, or a pid reused by another
+        process with a different starttime) is removed and the start proceeds.
+        """
+        if not self.pid_file:
+            return True
+        owner = pid_owner(os.path.dirname(self.pid_file) or ".", self.pid_file)
+        if owner is None:
+            # Stale file (dead pid or reused pid with another starttime): clear
+            # it and start normally.
+            try:
+                os.unlink(self.pid_file)
+            except OSError:
+                pass
+            return True
+        pid, starttime = owner
+        self.logger.error(
+            "another opd-sched is already running (pid %s%s); not starting a second instance",
+            pid, f", starttime {starttime}" if starttime is not None else "",
+        )
+        return False
+
+    def _claim_pid_file(self) -> None:
+        if not self.pid_file:
+            return
+        start = read_starttime(os.getpid())
+        content = f"{os.getpid()}"
+        if start is not None:
+            content += f" {start}"
+        atomic_write_text(self.pid_file, content + "\n", mode=0o644)
+
     # -- main loop ---------------------------------------------------------
     def run(self) -> int:
         try:
@@ -249,6 +329,8 @@ class SchedulerDaemon:
         self_logger.info("opd-sched %s starting with %s", __version__, self.config_path)
 
         self._ensure_runtime_dir()
+        if not self._ensure_single_instance():
+            return 1
         self._setup_signals()
         self._setup_inotify()
         self._connector = ProcConnector(self.logger)
@@ -257,8 +339,7 @@ class SchedulerDaemon:
 
         self.engine = self._build_engine(config)
         try:
-            if self.pid_file:
-                atomic_write_text(self.pid_file, f"{os.getpid()}\n", mode=0o644)
+            self._claim_pid_file()
         except OSError as exc:
             self_logger.warning("cannot write pid file %s: %s", self.pid_file, exc)
         self._write_state(running=True)

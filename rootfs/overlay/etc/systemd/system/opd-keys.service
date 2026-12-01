@@ -1,6 +1,9 @@
 [Unit]
-Description=OPD2407 MT6363 power key (KEY_WAKEUP)
-After=systemd-udevd.service
+Description=OPD2407 legacy MT6363 key loader (superseded by mtk-spmi-keys)
+# /usr/local/bin/opd-keys-load is not shipped any more (the KEY_WAKEUP code is
+# now a module parameter, see userspace/powerkey/modprobe-mtk-spmi-keys.conf).
+# Guard the legacy unit so enabling it cannot fail the boot.
+ConditionPathExists=/usr/local/bin/opd-keys-load
 
 [Service]
 Type=oneshot

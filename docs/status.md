@@ -38,6 +38,7 @@
 | `output/images/boot-r221-thermal-a.img`（刷 `boot_a`） | `cb66dd5e2c5c3b191d0d1de7756dd1a93f40d36ecc7b7c4c1293bcf414cc42dc` |
 | `output/dtb/opd2407-r221.dtb` | `e2a7410493afb4d4442f4f12af2a3da1d98ba26640d17c0977fdbaf3e4b550c9` |
 | `output/modules/thermal/lvts_thermal.ko` | `a6154318901d8f47a5b91a94258d5f44a1b612554f93d03e1f7d9a2e28095b51` |
+| `output/kernel/Image`（构建产物，随基线重建） | 见 `output/SHA256SUMS`（`make check` 校验） |
 | `output/images/boot-r220-larb29.img`（回滚基线） | `7c030d2e0e3aa1de19ac77e61ffc50812bc3ab5b675c640b4341cf190885c354` |
 | `output/images/Image-r206` | `e45fc25f202df5cc085bb428d619951e6357a5fd7af95bc658a4c05a10326a34` |
 | `output/dtb/opd2407-r220.dtb` | `efec29b26694b9548d7bc268342be63fea6f35da1901235cd93feb14a5f36f30` |
@@ -66,7 +67,7 @@
 - **LVTS 加载顺序**：udev 按 OF modalias 在开机早期（约 9.5 s）自动加载 `lvts_thermal`，此时 GPUEB 还没给 MFG 域上电，GPU 域 probe 返回 `-EIO`；`opd-thermal.service`（`After=opd-gpu.service`，约 10.4 s）执行 `modprobe -r lvts_thermal; modprobe lvts_thermal` 后 30 个 LVTS 温区全部注册。冷启动已复验两次，无 `-EAGAIN`、无 oops。
 - **opd-sched 的接管边界**：`whitelist_only` 默认开启，只处理显式命中的进程；优先使用 cgroup v2 cpuset，失败回退 `sched_setaffinity`；per-policy 频率取所有命中规则的交集；proc connector 不可用时退化为 1 s 轮询，配置经 inotify 或 SIGHUP 热加载；退出或规则消失时恢复接管前的亲和性、nice 与频率。实测临时规则 `name="^opdspin$" cpus="0" nice=5` 后目标进程 `Cpus_allowed_list=0`、policy0 上限 1.4 GHz，SIGTERM 后恢复 `0-7`、nice 0、480000/2200000。
 - **Wi-Fi DMA 窗口限制**：connsys 预留的 DMA 窗口仅有 20 MiB，因此收发环深度与 TCP 队列上限需要收敛控制，避免大流量下耗尽窗口；驱动内已加入扫描完成超时（30 s）后的取消与复位自愈逻辑。
-- **触控固件重载**：面板每次 `prepare` 或复位都会清空 NT36532 内部 SRAM 固件，因此必须在每次显示模式设置（modeset）完成后由合并后的面板驱动重新下发固件。
+- **触控固件重载**：面板每次 `prepare` 或复位都会清空 NT36532 内部 SRAM 固件，因此必须在每次显示模式设置（modeset）完成后由合并后的面板驱动重新下发固件。触摸驱动只有一处现役源码（`03-display.patch` 的 `drivers/gpu/drm/panel/opd-touch-p1.c`）；`kernel/drivers/touch/` 的 r215 旧副本已停建，不得加载。
 - **PSCI 关机与充电唤醒**：系统的 `pm_power_off` 由 ATF PSCI 提供，并不依赖额外 PMIC 关机驱动；关机状态下只要检测到 VBUS 供电，PMIC 就会自动开机进入充电流程，这属于硬件预期行为。
 
 ---

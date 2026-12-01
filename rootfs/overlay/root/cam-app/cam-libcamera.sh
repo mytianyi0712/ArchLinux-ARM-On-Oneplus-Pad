@@ -15,6 +15,18 @@ CHECK_ONLY=0
 say() { echo "$*"; logger -t opd-camera "$*" 2>/dev/null || true; }
 fail() { say "ERROR: $*"; exit 1; }
 
+# panic_on_oops: a genuine oops must still panic (that is the whole point of
+# the sysctl; leaving it at 0 hides lockups and lets the box limp on in a
+# corrupt state).  During camera bring-up a known-bad register sequence can
+# oops on purpose while a developer is iterating, so allow *opting in* to
+# suppressing it for this one script run — never as a permanent setting, and
+# always restored on the way out.
+PANIC_SAVED=""
+restore_panic_on_oops() {
+	[ -n "$PANIC_SAVED" ] && printf '%s\n' "$PANIC_SAVED" > /proc/sys/kernel/panic_on_oops 2>/dev/null || true
+}
+trap restore_panic_on_oops EXIT
+
 loaded() { [ -d "/sys/module/$1" ]; }
 param() { cat "/sys/module/$1/parameters/$2" 2>/dev/null; }
 require_param() {
@@ -35,7 +47,13 @@ load_insmod() {
 }
 
 if [ "$CHECK_ONLY" -eq 0 ]; then
-	echo 0 > /proc/sys/kernel/panic_on_oops
+	if [ "${OPD_CAMERA_ALLOW_OOPS:-0}" = "1" ]; then
+		PANIC_SAVED=$(cat /proc/sys/kernel/panic_on_oops 2>/dev/null || true)
+		if [ -n "$PANIC_SAVED" ] && [ "$PANIC_SAVED" != "0" ]; then
+			say "WARNING: OPD_CAMERA_ALLOW_OOPS=1: suppressing panic_on_oops during bring-up (was $PANIC_SAVED, restored on exit)"
+			echo 0 > /proc/sys/kernel/panic_on_oops 2>/dev/null || true
+		fi
+	fi
 	[ -d /root/iommu-test ] || fail "/root/iommu-test missing"
 	cd /root/iommu-test || fail "cannot cd /root/iommu-test"
 
@@ -53,11 +71,10 @@ if [ "$CHECK_ONLY" -eq 0 ]; then
 	modprobe hi846 || fail "modprobe hi846 failed"
 	load_insmod mtk_seninf /root/cam-app/mtk-seninf.ko cammux_id=8 pix_mode=3 dt=0x2b
 	load_insmod mtk_camsv /root/cam-app/mtk-camsv.ko hw_steps=7 start_fail=0 slow=0 stop_hw=1 \
-		buf_skip=0 larb_phys=0x1a001000 packed=0
+		buf_skip=0 packed=0
 	load_insmod gt9779 /root/cam-app/gt9779.ko
 fi
 
-require_param hi846 allow_unsupported_link_freq Y
 require_param mtk_seninf cammux_id 8
 require_param mtk_seninf pix_mode 3
 require_param mtk_seninf dt 43

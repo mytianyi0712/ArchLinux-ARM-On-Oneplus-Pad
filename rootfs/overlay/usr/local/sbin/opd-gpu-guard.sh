@@ -5,10 +5,17 @@
 # only by opd-gpu-verify.sh after panthor has really bound and exposed a render
 # node.  A guard skip never clears the counter, so the protection stays sticky
 # until an operator inspects the failure and removes the counter by hand.
+#
+# The increment is verified by reading it back (audit §16.1).  The old code
+# ignored the write result, so on a read-only/full root the counter stayed at 0
+# and the guard never engaged: the device powered the GPU and hard-hung again
+# on every boot.
 set -u
 
 d=/var/lib/opd-gpu
-mkdir -p "$d"
+mkdir -p "$d" 2>/dev/null || true
+
+log() { logger -t opd-gpu "$*" 2>/dev/null || echo "opd-gpu: $*"; }
 
 n=$(cat "$d/boot-count" 2>/dev/null || echo 0)
 case "$n" in
@@ -16,12 +23,24 @@ case "$n" in
 esac
 
 if [ "$n" -ge 2 ]; then
-	logger -t opd-gpu "skipping GPU start: boot-count=$n; inspect the previous boots, then 'rm $d/boot-count' to retry"
+	log "skipping GPU start: boot-count=$n; inspect the previous boots, then 'rm $d/boot-count' to retry"
 	exit 1
 fi
 
 n=$((n + 1))
-printf '%s\n' "$n" > "$d/boot-count.tmp" && mv -f "$d/boot-count.tmp" "$d/boot-count"
-sync
-logger -t opd-gpu "GPU power-on attempt $n/2"
+if ! printf '%s\n' "$n" > "$d/boot-count.tmp" 2>/dev/null; then
+	log "REFUSING GPU start: cannot write attempt counter $d/boot-count.tmp; leaving the GPU off instead of risking a boot loop"
+	exit 1
+fi
+sync 2>/dev/null || true
+if ! mv -f "$d/boot-count.tmp" "$d/boot-count" 2>/dev/null; then
+	log "REFUSING GPU start: cannot install attempt counter $d/boot-count; leaving the GPU off"
+	exit 1
+fi
+back=$(cat "$d/boot-count" 2>/dev/null || echo unknown)
+if [ "$back" != "$n" ]; then
+	log "REFUSING GPU start: attempt counter read back '$back', expected '$n'"
+	exit 1
+fi
+log "GPU power-on attempt $n/2"
 exit 0

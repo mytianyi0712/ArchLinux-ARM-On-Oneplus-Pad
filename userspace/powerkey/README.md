@@ -55,6 +55,18 @@ AutoSuspendIdleTimeoutSec=0
 
 `Battery`、`LowBattery` 同理。
 
+### 空闲息屏（不依赖 DPMS）
+
+KDE 的 `TurnOffDisplayWhenIdle` 走 DPMS，会重新触发上面的触摸核死路径，所以
+`install.sh` 把它显式设为 `false`。为了避免"屏幕常亮空载数瓦"，守护进程自己
+带一个**空闲息屏**计时：`--idle-secs`（systemd 单元里 `OPD_POWERKEY_IDLE_SECS=90`）
+时间内完全没有按键/触摸时，直接写 `bl_power=1` 关背光；任意按键或触摸立即点亮。
+手动按电源键关掉的屏幕不会被计时器干扰（计时器只关"当前亮着"的屏幕）。
+
+调参：给 `opd-powerkey.service` 加 drop-in
+`Environment=OPD_POWERKEY_IDLE_SECS=<秒>`；设为 `0` 表示禁用空闲息屏
+（只保留手动电源键）。
+
 ## 安装
 
 ```bash

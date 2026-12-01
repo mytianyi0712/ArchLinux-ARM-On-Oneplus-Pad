@@ -34,7 +34,7 @@ sudo pacman -S android-tools git python clang lld llvm aarch64-linux-gnu-binutil
 ./scripts/backup-partitions.sh ~/opd2407-backup
 ```
 
-脚本会通过 `adb exec-out` 逐个读取分区并生成 `manifest.tsv` 记录大小与 SHA256（失败会自动重试 3 次，已完整备份的分区会自动跳过）。若希望同时备份约 12 GB 的 `super` 与 240 GB 的 `userdata` 以便日后无损还原完整 Android 系统，可加上 `--full` 参数：
+脚本会通过 `adb exec-out` 逐个读取分区并生成 `manifest.tsv` 记录大小与 SHA256（失败会自动重试 3 次，已完整备份的分区会校验 SHA256 后自动跳过）。**任何分区失败都会写入 manifest（状态为 `fail-*`）并以非零退出码结束**，不会再"失败仍 exit 0"；回滚前务必确认清单中没有非 `ok` 行。`--full` 会先检查备份盘剩余空间是否足够 `super + userdata`，不足则拒绝开始，避免备份到一半把盘写满。若希望同时备份约 12 GB 的 `super` 与 240 GB 的 `userdata` 以便日后无损还原完整 Android 系统，可加上 `--full` 参数：
 
 ```bash
 ./scripts/backup-partitions.sh ~/opd2407-backup --full
@@ -106,7 +106,12 @@ r221 的两个 boot 文件内核与 DTB 完全相同，只保留各自槽位原�
 fastboot reboot
 ```
 
-脚本会校验镜像大小是否为完整的 64 MiB（67,108,864 字节），并只写指定的 `boot_*` 分区，不碰 `misc`、`vbmeta` 与 `userdata`。当前设备的 `misc` 记录 slot=b，所以实际从 `boot_b` 启动；两槽的 `Image`/`DTB` 一致，切换到 a 槽同样带有热管理。
+脚本会校验镜像大小是否为完整的 64 MiB（67,108,864 字节），并校验内容：`ANDROID!`
+头、`0x700000` 处的 OPDL 描述表（magic/version/Image 与 DTB 范围）、arm64 `Image`
+的 `ARMd` 标记与 PE `0xaa64`、DTB 的 FDT magic 与 64 KiB 上限；任一不符直接拒绝，
+不会写入。槽位必须显式给 `a` 或 `b`；`--both` 只允许用于 r220 单镜像回滚
+（需 `OPD_ROLLBACK=1`），避免把一个槽的 UEFI FD 写到另一个槽。它只写指定的
+`boot_*` 分区，不碰 `misc`、`vbmeta` 与 `userdata`。当前设备的 `misc` 记录 slot=b，所以实际从 `boot_b` 启动；两槽的 `Image`/`DTB` 一致，切换到 a 槽同样带有热管理。
 
 进入系统后，可以通过 Linux 下的分区节点再次读取校验，确认两个槽位写入无误：
 
@@ -121,7 +126,9 @@ sha256sum /dev/disk/by-partlabel/boot_a /dev/disk/by-partlabel/boot_b
 3. 等待板载 UFS 完成枚举，按 `PARTNAME=userdata` 或 `LABEL=archroot` 查找根分区；
 4. 以 `nodiscard` 选项挂载 Btrfs 根文件系统并执行 `switch_root` 进入 systemd。
 
-若根分区尚未准备好或挂载失败，initramfs 会每隔 20 秒自动重试一次，并在屏幕和串口输出具体原因。
+根挂载失败时，initramfs **每秒重试一次、最长 120 次（约 2 分钟）**，总时长由 `OPD_ROOT_TIMEOUT`（默认 300 秒）封顶；此时会在屏幕和 `/dev/ttyGS0` 串口给出具体原因。超过重试/超时上限后进入**救援模式**：在 `tty0` 与（插上 USB 时）`ttyGS0` 各开一个 root shell，并在 `OPD_ROOT_TIMEOUT` 到期后 `reboot -f`，不会无限挂死。
+
+> 注意：早期文档描述的“用户态 repair 分块脚本 / `opd-repair.done` 标记”在当前发布版 `initramfs/init` 中**并不存在**（审计 §2.9）。现在只有上面这套“重试 + 救援 shell + 超时重启”机制；`/run/opd-rescue` 是本次进入救援的标记文件，供 `userspace/opd-ttygs0-shell.sh` 识别，不是修复完成标志。若需从旧文迁移修复流程，请直接改 `initramfs/init` 并重新走 `make initramfs` + 重编内核。
 
 ### 6.1 回滚到 r220
 

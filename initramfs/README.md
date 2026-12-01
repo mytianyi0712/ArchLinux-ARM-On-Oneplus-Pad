@@ -6,27 +6,27 @@
 
 1. **优先建立带内调试通道**：在探测和挂载存储设备前，先初始化 USB ACM 串口（`/dev/ttyGS0`）与 UMS 大容量存储 gadget。即便后续根文件系统损坏或挂载失败，主机侧依然能保留可靠的调试与救援通道。
 2. **清理残留 BCB 标志**：启动早期清除 `misc` 分区中残留的 `boot-recovery` 等标记，防止原厂 LK 误判并锁定设备进入 recovery 导致无法使用 fastboot。
-3. **适配异步 UFS 探测**：板载 UFS 控制器完成初始化的时间可能晚于 initramfs 启动，`find_root` 会按分段递增间隔重试查找 `PARTNAME=userdata`（或 `LABEL=archroot`）分区，必要时尝试兜底唤醒。
+3. **适配异步 UFS 探测**：板载 UFS 控制器完成初始化的时间可能晚于 initramfs 启动，`mount_root` 会**每秒重试一次、最长 `OPD_ROOT_TRIES=120` 次（约 2 分钟）**，总时长由 `OPD_ROOT_TIMEOUT=300` 秒封顶；期间按 `PARTNAME=userdata`、旧布局 `/dev/sd?87`、`LABEL=archroot` 三路依次尝试，并在需要时 rebind UFS 主机。
 4. **零外部依赖**：完全依赖静态 `busybox` 与 `/sys` 接口，不依赖完整的 `udev` 或外部动态库。
-5. **保留修复机会**：仅在确认根分区正常且关键修复逻辑执行成功后才标记完成状态，避免因中途出错导致后续无法再次触发修复。
+5. **失败不挂死**：根挂载超过重试/超时上限后进入**救援模式**——`tty0` 与串口各起一个 root shell，并在 `OPD_ROOT_TIMEOUT` 到期后 `reboot -f`；只读挂载且无法 remount rw 也走同一路径，不再带着只读根进 `switch_root` 然后 PID1 死亡。`/run/opd-rescue` 只是"本次进入救援"的标记，会被转发到新根的 `/run`，供 `opd-ttygs0-shell.sh` 识别（该脚本只有救援模式才给 root shell，正常启动只输出日志）。
+6. **镜像内容自检**：`scripts/flash-boot.sh` 在写设备前校验 Android/OPDL/Image/DTB 各 magic、OPDL 版本与 DTB 的 64 KiB 上限；UMS 的 8 GB btrfs 存储只有在 `mkfs.btrfs` 成功后才暴露给主机。
+
+> 早期设计里的“用户态 repair 分块脚本 + `opd-repair.done` 完成标记”在当前 `initramfs/init` 中**已不存在**（审计 §2.9 指出文档与实现脱节）；现在没有自动修复 rootfs 的逻辑，需要修复时用救援 shell 手工完成。
 
 ---
 
 ## 重新打包与编译
 
-如果修改了 `initramfs/init`，需要重新生成 `output/arch-initramfs.cpio` 并重新编译内核 `Image`（仅重新打包 `boot` 镜像不会更新已内嵌在 `Image` 里的 initramfs）：
+如果修改了 `initramfs/init`，用仓库脚本重建归档（它会校验归档内 `init` 与源码 sha256 一致），再重新编译内核 `Image`（仅重新打包 `boot` 镜像不会更新已内嵌在 `Image` 里的 initramfs）：
 
 ```bash
-mkdir -p /tmp/opd-initramfs/{bin,dev,proc,sys,tmp}
-cp initramfs/init /tmp/opd-initramfs/init
-cp /path/to/aarch64-static-busybox /tmp/opd-initramfs/bin/busybox
-( cd /tmp/opd-initramfs && find . -print0 | cpio --null -o -H newc ) > output/arch-initramfs.cpio
+./scripts/build-initramfs.sh            # 或 make initramfs；默认写 build/arch-initramfs.cpio
 ```
 
 在内核 `.config` 中需确保启用以下两项（`scripts/build-kernel.sh` 会自动更新路径）：
 
 ```text
-CONFIG_INITRAMFS_SOURCE="/绝对路径/output/arch-initramfs.cpio"
+CONFIG_INITRAMFS_SOURCE="/绝对路径/build/arch-initramfs.cpio"
 CONFIG_INITRAMFS_COMPRESSION_GZIP=y
 ```
 

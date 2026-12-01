@@ -7,11 +7,13 @@
 ```text
 rootfs/overlay/
 ├── etc/systemd/system/        OPD2407 专属 systemd 服务与 drop-in 覆盖
+├── etc/systemd/journald.conf.d/  journal 持久化（50-opd-persistent.conf）
 ├── etc/opd/                   opd-sched 默认配置（sched.toml）
 ├── etc/modprobe.d/            模块参数与黑名单（相机、触摸、背光、MT6375、VCP）
 ├── etc/modules-load.d/        开机按序加载的内核模块列表
 ├── etc/udev/rules.d/          seat、uinput 权限、UFS LUN 识别、DMA heap 规则
 ├── etc/sysctl.d/              Wi-Fi DMA 窗口及网络调优参数
+├── etc/ssh/sshd_config.d/     sshd 加固（仅密钥登录）
 ├── etc/environment            PAM 登录会话环境（含 LIBVA_DRIVER_NAME=v4l2）
 ├── etc/environment.d/         systemd 用户单元的 VA-API 驱动选择
 ├── etc/chromium-flags.conf    Chromium 的 Wayland/输入法/VCP 硬解 feature flags
@@ -27,7 +29,11 @@ rootfs/overlay/
 
 ```bash
 sudo rsync -aHAX rootfs/overlay/ root@<tablet-ip>:/
-ssh root@<tablet-ip> 'systemctl daemon-reload && systemctl enable --now opd-wifi.service opd-camera.service opd-thermal.service opd-sched.service'
+ssh root@<tablet-ip> 'systemctl daemon-reload && systemctl enable --now \
+  opd-journal-persist.service opd-health.service opd-crash-report.service \
+  opd-wifi.service opd-wifi-doctor.service opd-camera.service opd-thermal.service \
+  opd-sched.service opd-gpu.service opd-touch-bringup.service \
+  bt-boot-check.service wifi-boot-diag.service'
 ```
 
 `opd-sched.service` 的可执行文件不在覆盖层里，需要先用 `userspace/opd-sched/install.sh` 安装 `/usr/local/sbin/opd-sched` 与 `/usr/local/lib/opd-sched/`；覆盖层只提供 `/etc/opd/sched.toml` 默认配置（全部规则 `enabled=false`）与 unit。`lvts_thermal.ko` 同样不属于覆盖层，需按 [`docs/build.md`](../docs/build.md) 2.1 节安装到 `/lib/modules/7.3.4/extra/thermal/` 后执行 `depmod`，`opd-thermal.service` 才会生效。
@@ -42,19 +48,25 @@ VCP/VDEC 的二进制也不在覆盖层：`output/modules/vcp/*.ko` 装到 `/lib
 |---|---|
 | `opd-rootfix.sh` | 开机初期检查并修补基础系统环境（seat 配置、DRM 权限及登录管理器服务别名） |
 | `opd-gpu.service` | 加载 `opd_gpu_pwr`、启用 `profiling=2` 并等待 `panthor` 绑定完成 |
-| `opd-gpu-guard.sh` / `opd-gpu-verify.sh` | 上电前递增尝试计数，在 `panthor` 渲染节点就绪后清零，避免硬件异常时反复硬挂死 |
+| `opd-gpu-guard.sh` / `opd-gpu-verify.sh` | 上电前递增尝试计数并读回校验（写不进去就拒绝上电，避免只读根下无限重启）；`panthor` 渲染节点就绪后清零，主等待窗口 60 s，之后 15 min 内仍会补清计数，避免瞬时慢启动永久禁用 GPU |
 | `opd-thermal.service` | 在 `opd-gpu.service` 之后先 `modprobe -r lvts_thermal` 再 `modprobe lvts_thermal`，让 GPU 域在 MFG 上电后重新 probe；`ConditionPathExists` 指向 `/lib/modules/%v/extra/thermal/lvts_thermal.ko`，模块缺失时单元跳过 |
 | `opd-sched.service` | 运行 `/usr/local/sbin/opd-sched --config /etc/opd/sched.toml`；`ExecReload=kill -HUP`，`RestartPreventExitStatus=2` 避免配置错误引发重启循环，`RuntimeDirectory=opd-sched` |
 | `etc/opd/sched.toml` | `opd-sched` 的白名单配置：`whitelist_only=true`、未命中进程不改动，默认规则全部 `enabled=false`；频率上下限按 policy 取交集，亲和性优先走 cgroup v2 cpuset |
 | `opd-wifi.service` | 按依赖顺序加载 `mt76` / `mt7921soc` 并等待 `wlan0` 接口出现 |
 | `opd-wifi-doctor.service` | 开机后执行一次连接健康检查：认证无 ACK 时按 `chip_reset → 克隆 MAC → 重载模块` 恢复；健康连接后保存校准缓存，失败时删除缓存并最多连续重启 2 次；密码/4 次握手失败不删缓存、不重启（见 [`docs/wifi-calibration-cache.md`](../docs/wifi-calibration-cache.md)） |
-| `opd-wifi-rollback.sh` | 记录只读网络状态快照用于诊断 |
+| `opd-wifi-rollback.service` | 记录只读网络状态快照用于诊断（仅快照，不做模块回滚；`WantedBy=multi-user.target`） |
 | `bt-doctor` / `bt-boot-check.service` | 启动阶段对蓝牙控制器的只读自检（若用户主动关闭蓝牙则会尊重该状态） |
-| `opd-camera.service` | 在显示管理器启动前完成相机链路模块加载并核对 media graph |
+| `opd-camera.service` | 在显示管理器启动前完成相机链路模块加载并核对 media graph；`cam-libcamera.sh` 只有在 `OPD_CAMERA_ALLOW_OOPS=1` 时才临时关闭 `panic_on_oops`，退出时恢复 |
 | `opd-dock-role.service` / `opd-xhci-role.service` | 配合 USB-C 角色切换与 xHCI 状态的辅助脚本 |
-| `opd-drm-perm.service.d` / `opd-seat-fix.service.d` | 通过 drop-in 配合 udev 规则管理 DRM 设备权限，避免硬编码 `card0` |
+| `opd-drm-perm.service.d` / `opd-seat-fix.service.d` | 通过 drop-in 配合 udev 规则管理 DRM 设备权限，避免硬编码 `card0`（udev 规则只给 `card0` 打 `master-of-seat`） |
 | `systemd-backlight@backlight:opd-ktz8866.service.d` | 确保等待背光驱动加载完成后再恢复上次保存的屏幕亮度 |
-| `opd-touch.service` | 早期独立 NT36532 触摸驱动的守护服务；现触控已合并至面板驱动，默认保持禁用 |
+| `opd-touch-bringup.service` | 首次 modeset 前预热 NT36532 触摸固件（`Before=display-manager.service`），避免首屏触摸不可用 |
+| `opd-wifi-rollback.sh` | 只读网络状态快照脚本（由上面已启用的 unit 调用） |
+| `opd-touch.service` / `opd-power.service` / `opd-keys.service` | 早期独立 GNOME 时代 unit，对应脚本已移除，默认保持禁用；unit 内用 `ConditionPathExists` 防止误启用后启动失败 |
+| `opd-journal-persist.service` + `etc/systemd/journald.conf.d/50-opd-persistent.conf` | 让 journal 落盘（`/var/log/journal`），静默冻结/看门狗复位的证据不再随断电丢失（P0-8） |
+| `opd-crash-report.service` / `opd-crash-report` | 开机导出上一次启动的崩溃证据：`/sys/fs/pstore`、`expdb` 的 `wdt_status`/`LASTPC`、initramfs 的上一轮诊断，写入 `/var/log/opd-crash/`（只读，不清除源） |
+| `opd-health.service` / `opd-health` | 异常复位后的只读自检：btrfs 错误计数、0 字节库文件、pacman 数据库与残留锁；只报告不自动修复（P0-9） |
+| `etc/ssh/sshd_config.d/10-opd-hardening.conf` | sshd 只允许密钥登录（禁密码/键盘交互、禁 root 密码、禁 X11/agent 转发），配合桌面账号默认无口令的首次开机流程 |
 
 > 注：`opd-wifi-capture.service` 与 `opd-wifi-doctor.service.d/10-campaign.conf` 用于调试 Wi-Fi 偶发认证失败时采集现场日志。drop-in 只在采集服务确实运行时才跳过 doctor，遗留的 campaign 文件不会禁用 doctor。
 

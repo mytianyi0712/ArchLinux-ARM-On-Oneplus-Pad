@@ -1,1 +1,7 @@
-SUBSYSTEM=="drm", KERNEL=="card[0-9]*", TAG+="master-of-seat"
+# Tag only the primary DRM card as seat-bearing.
+#
+# The old rule matched card[0-9]*, so every DRM card (including a future
+# render-only node or a second display controller) advertised itself as
+# master-of-seat and logind could pick a device that never reaches the panel.
+# This tablet has exactly one primary card; tag card0 and leave the rest alone.
+SUBSYSTEM=="drm", KERNEL=="card0", TAG+="master-of-seat"

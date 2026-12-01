@@ -1,0 +1,108 @@
+#!/bin/sh
+# Read-only post-reset health check (audit P0-9).
+#
+# A non-clean reset of this device (watchdog, hard reset, power loss) has been
+# seen to leave btrfs state behind: a tree-log rollback of config files, and
+# 0-byte package libraries (libgtop/libphonenumber).  The GUI then comes up
+# half-broken with no clue why.
+#
+# This runs once at boot, looks for evidence of an unclean shutdown, and does
+# *only read-only* checks: it reports what is wrong and how to repair it, but
+# never deletes, reinstalls or writes into the root filesystem.  A boot-time
+# auto-repair is a new way to destroy a user's system, so it is deliberately
+# left to a human (see docs/troubleshooting.md).
+set -u
+
+LOG=/var/log/opd-health.log
+STATE=/var/lib/opd-health
+mkdir -p "$STATE" 2>/dev/null || true
+
+log() { echo "$(date -Is) $*" | tee -a "$LOG"; }
+
+# The initramfs marks a boot that needed the rescue path; a boot that starts
+# with a dirty btrfs is also evidence of an unclean reset.
+UNCLEAN=0
+if [ -e /run/opd-rescue ]; then
+	UNCLEAN=1
+	log "initramfs took the rescue path (root mount failed or read-only)"
+fi
+if command -v btrfs >/dev/null 2>&1; then
+	# `btrfs device stats` increments on I/O errors, not on resets.  The
+	# generation gap between the superblock and the last transaction is the
+	# cheap unclean-shutdown signal available from userspace.
+	dirty=$(btrfs inspect-internal dump-super -f /dev/disk/by-partlabel/userdata 2>/dev/null |
+		awk '/^generation/ {g=$2} /^chunk_root_generation/ {c=$2} END {print g-c}')
+	case "$dirty" in ''|*[!0-9]*) ;; *) [ "$dirty" -gt 1 ] && { UNCLEAN=1; log "btrfs generation gap $dirty (log replay needed)"; } ;; esac
+fi
+
+fail=0
+bad=0
+
+# ---- 1. btrfs error counters -------------------------------------------
+if command -v btrfs >/dev/null 2>&1; then
+	stats=$(btrfs device stats / 2>/dev/null)
+	if echo "$stats" | grep -Eq '(write_io_errs|read_io_errs|flush_io_errs|corruption_errs)[[:space:]]+[1-9]'; then
+		log "btrfs device stats show errors:"
+		echo "$stats" | grep -E '(io_errs|corruption_errs)[[:space:]]+[1-9]' | tee -a "$LOG"
+		fail=1
+	fi
+fi
+
+# ---- 2. empty files that the packaging expects to be non-empty ----------
+# A 0-byte .so or database file is the signature of a reset that lost writes.
+# Check a small, stable sample instead of the whole root (which would take
+# minutes on this storage and add nothing).
+for pat in /usr/lib/libgtop-2.0.so.11 /usr/lib/libgtop-2.0.so /usr/lib/libphonenumber.so; do
+	[ -e "$pat" ] || continue
+	if [ ! -s "$pat" ]; then
+		log "EMPTY: $pat (0 bytes) - reinstall the owning package"
+		bad=$((bad + 1))
+	fi
+done
+
+# ---- 3. package database pointers ---------------------------------------
+if [ -d /var/lib/pacman/local ]; then
+	broken=0
+	for d in /var/lib/pacman/local/*/; do
+		[ -d "$d" ] || continue
+		[ -s "$d/desc" ] || { broken=$((broken + 1)); }
+	done
+	if [ "$broken" -gt 0 ]; then
+		log "pacman database has $broken entries with a missing/empty desc; run 'pacman -Dk' and reinstall the affected packages"
+		fail=1
+	fi
+fi
+
+# ---- 4. hash sample of critical files ------------------------------------
+# A reset that lost writes can leave a file present but with wrong content.
+# There is no signed baseline on this device, so this is forensic only: it
+# records the sha256 of a small, stable set into the report so the operator can
+# compare against a known-good image.  Absence is not an error (not every unit
+# installs every file).
+{
+	for f in /etc/passwd /etc/shadow /etc/systemd/system/default.target \
+		 /usr/lib/os-release /etc/opd/sched.toml; do
+		[ -e "$f" ] || continue
+		sha256sum "$f" 2>/dev/null
+	done
+} > /tmp/opd-health-hashes.tmp 2>/dev/null || true
+if [ -s /tmp/opd-health-hashes.tmp ]; then
+	log "hash sample:"
+	cat /tmp/opd-health-hashes.tmp >> "$LOG" 2>/dev/null || true
+fi
+rm -f /tmp/opd-health-hashes.tmp
+
+# ---- 5. stale locks ------------------------------------------------------
+if [ -e /var/lib/pacman/db.lck ]; then
+	log "stale /var/lib/pacman/db.lck present; remove it if no pacman is running"
+	fail=1
+fi
+
+if [ "$UNCLEAN" = 1 ] || [ "$fail" = 1 ] || [ "$bad" -gt 0 ]; then
+	echo "$(date -Is) unclean=$UNCLEAN fail=$fail empty=$bad" >> "$STATE/last-report"
+	log "health check found issues (read-only report; nothing was changed)"
+	exit 0
+fi
+
+log "health check passed; no evidence of an unclean reset"
+exit 0

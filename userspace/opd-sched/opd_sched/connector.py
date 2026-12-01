@@ -4,6 +4,20 @@ The kernel only exposes this when built with CONFIG_CONNECTOR and
 CONFIG_PROC_EVENTS.  ``open`` therefore fails cleanly on kernels without it
 (the tablet's 7.3.4 kernel returns EPROTONOSUPPORT) and the daemon falls back
 to 1 s polling.
+
+Wire format (include/uapi/linux/connector.h + cn_proc.h):
+
+    struct nlmsghdr       16 bytes
+    struct cn_msg         20 bytes: cb_id{idx,val}, seq, ack, len, flags
+    struct proc_event     16 bytes header + union body
+        u32 what; u32 cpu; u64 timestamp_ns (8-byte aligned -> at offset 8)
+        event_data at offset 16
+
+The previous parser read the body at offset 12 (it modelled timestamp_ns as a
+u32 and ignored the 8-byte alignment padding) and used 0x4 for PROC_EVENT_EXIT,
+which is actually PROC_EVENT_UID; PROC_EVENT_EXIT is 0x80000000.  It worked only
+because CONFIG_CONNECTOR is off on this kernel and the polling path hid it
+(audit §16.2).
 """
 
 from __future__ import annotations
@@ -21,16 +35,27 @@ PROC_CN_MCAST_LISTEN = 1
 PROC_EVENT_NONE = 0x00000000
 PROC_EVENT_FORK = 0x00000001
 PROC_EVENT_EXEC = 0x00000002
-PROC_EVENT_EXIT = 0x00000004
+PROC_EVENT_UID = 0x00000004
+PROC_EVENT_GID = 0x00000040
+PROC_EVENT_SID = 0x00000080
+PROC_EVENT_PTRACE = 0x00000100
+PROC_EVENT_COMM = 0x00000200
+PROC_EVENT_NONZERO_EXIT = 0x20000000
+PROC_EVENT_COREDUMP = 0x40000000
+PROC_EVENT_EXIT = 0x80000000
 
 NLMSG_ERROR = 2
 NLMSG_DONE = 3
 NLM_F_REQUEST = 0x01
 
 _NLMSGHDR = struct.Struct("=IHHII")
-_CN_MSG = struct.Struct("=IIHHIH")
-_CN_MSG_SIZE = 20  # sizeof(struct cn_msg), 4-byte aligned
-_PROC_EVENT = struct.Struct("=III")
+# cb_id(idx,val) seq ack len flags -- exactly sizeof(struct cn_msg) == 20 bytes.
+_CN_MSG = struct.Struct("=IIIIHH")
+_CN_MSG_SIZE = _CN_MSG.size  # 20, no trailing padding
+# what, cpu, 8-byte-aligned timestamp_ns.  "=" disables alignment padding, so
+# the explicit u64 keeps the total at 16 bytes matching the kernel struct.
+_PROC_EVENT = struct.Struct("=IIQ")
+_BODY_OFFSET = _PROC_EVENT.size  # 16
 
 
 class ConnectorError(Exception):
@@ -60,7 +85,7 @@ class ProcEvent:
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return (
-            f"ProcEvent(kind={self.kind}, pid={self.pid}, tgid={self.tgid}, "
+            f"ProcEvent(kind={self.kind:#x}, pid={self.pid}, tgid={self.tgid}, "
             f"child=({self.child_pid},{self.child_tgid}))"
         )
 
@@ -101,13 +126,16 @@ class ProcConnector:
         return True
 
     def _subscribe(self, sock: socket.socket) -> None:
+        # proc_cn_mcast_ctl accepts either a bare enum (len 4) or a
+        # struct proc_input {mcast_op, event_type} (len 8).  Send the bare form,
+        # which the kernel maps to PROC_EVENT_ALL.
         payload = struct.pack("=I", PROC_CN_MCAST_LISTEN)
-        cn_msg = (
-            _CN_MSG.pack(CN_IDX_PROC, CN_VAL_PROC, 0, 0, 0, len(payload))
-            + b"\x00\x00"
-            + payload
+        cn_msg = _CN_MSG.pack(
+            CN_IDX_PROC, CN_VAL_PROC, 0, 0, len(payload), 0
+        ) + payload
+        header = _NLMSGHDR.pack(
+            _NLMSGHDR.size + len(cn_msg), NLMSG_DONE, NLM_F_REQUEST, 0, os.getpid()
         )
-        header = _NLMSGHDR.pack(16 + len(cn_msg), NLMSG_DONE, NLM_F_REQUEST, 0, os.getpid())
         sock.send(header + cn_msg)
 
     def parse(self, data: bytes) -> list[ProcEvent]:
@@ -125,27 +153,39 @@ class ProcConnector:
                         raise ConnectorError(f"netlink error {error}")
             else:
                 # Connector messages (including process events) use NLMSG_DONE.
-                events.extend(self._parse_connector(data, offset + _NLMSGHDR.size, offset + msg_len))
+                events.extend(
+                    self._parse_connector(
+                        data, offset + _NLMSGHDR.size, offset + msg_len
+                    )
+                )
             offset += (msg_len + 3) & ~3
         return events
 
     def _parse_connector(self, data: bytes, start: int, end: int) -> list[ProcEvent]:
-        if start + _CN_MSG.size > end:
+        if start + _CN_MSG_SIZE > end:
             return []
-        idx, val, _flags, _seq, _ack, payload_len = _CN_MSG.unpack_from(data, start)
+        idx, val, _seq, _ack, payload_len, _flags = _CN_MSG.unpack_from(data, start)
         if idx != CN_IDX_PROC or val != CN_VAL_PROC:
             return []
         payload_start = start + _CN_MSG_SIZE
         payload_end = min(payload_start + payload_len, end)
-        if payload_start + _PROC_EVENT.size > payload_end:
+        if payload_start + _BODY_OFFSET > payload_end:
             return []
-        _cpu, _timestamp, what = _PROC_EVENT.unpack_from(data, payload_start)
-        body = payload_start + _PROC_EVENT.size
+        what, _cpu, _timestamp = _PROC_EVENT.unpack_from(data, payload_start)
+        body = payload_start + _BODY_OFFSET
+        body_len = payload_end - body
         events: list[ProcEvent] = []
+
+        # `what` carries one event bit per message (the union has a single
+        # member per event), so test the specific bit instead of masking.
         if what & PROC_EVENT_EXEC:
+            if body_len < 8:
+                return []
             pid, tgid = struct.unpack_from("=II", data, body)
             events.append(ProcEvent(PROC_EVENT_EXEC, pid=pid, tgid=tgid))
         elif what & PROC_EVENT_FORK:
+            if body_len < 16:
+                return []
             parent_pid, parent_tgid, child_pid, child_tgid = struct.unpack_from(
                 "=IIII", data, body
             )
@@ -159,6 +199,11 @@ class ProcConnector:
                 )
             )
         elif what & PROC_EVENT_EXIT:
+            # exit_proc_event: process_pid, process_tgid, exit_code,
+            # exit_signal, parent_pid, parent_tgid (24 bytes).  We only need
+            # the first two fields, but require the full struct.
+            if body_len < 24:
+                return []
             pid, tgid = struct.unpack_from("=II", data, body)
             events.append(ProcEvent(PROC_EVENT_EXIT, pid=pid, tgid=tgid))
         return events

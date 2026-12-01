@@ -9,8 +9,12 @@ Type=oneshot
 # Read-only check.  --fix is reserved for a human: the boot path must never
 # restart bluetoothd, reset HCI or unload the driver just because no device is
 # nearby or the user powered the adapter off.
+# The 45 s settle delay plus the doctor's own (up to ~17 s of) hciconfig/
+# bluetoothctl timeouts must fit inside the unit's start timeout; a oneshot
+# defaults to 90 s (audit §16.2), which is too tight on a slow boot.
 ExecStart=/bin/sh -c 'sleep 45; exec /usr/local/sbin/bt-doctor'
 Nice=10
+TimeoutStartSec=180
 
 [Install]
 WantedBy=multi-user.target
