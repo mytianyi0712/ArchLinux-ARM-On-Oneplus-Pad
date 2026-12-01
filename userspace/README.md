@@ -46,6 +46,23 @@ stylus/
 
 手写笔侧键在内核与守护进程侧默认映射为 `KEY_F21`，并由守护进程按配置转换为组合键发送至 `uinput`。`extension/` 目录仅为早期 GNOME 环境遗留代码，在当前 KDE Plasma 桌面下只需使用 `oplus-pen-daemon.py` 与 GTK4 配置工具即可。
 
+## `powerkey/` — 电源键只开关背光
+
+短按 PMIC 电源键只翻转 KTZ8866 背光（`bl_power`），不休眠、不锁屏、不弹关机
+对话框，**也不使用 DPMS**：本机是 TDDI，DSI 一停触摸核就死，随后 IRQ 风暴会把
+整机硬复位。守护进程以 root 系统服务运行，独占 `mtk-spmi-keys` 输入设备，避免
+KWin/ksmserver 把 `KEY_POWER` 变成关机动作，并把同设备的其它按键经 uinput 转发：
+
+```bash
+# 设备上（root）
+./userspace/powerkey/install.sh
+```
+
+同时安装 `/etc/modprobe.d/opd-powerkey.conf`，把驱动参数设为
+`power_keycode=143`（`KEY_WAKEUP`；247 是 `KEY_RFKILL`，不能用），并把 KDE
+PowerDevil 的空闲息屏/自动休眠关掉（它默认走 DPMS，同样会触发 TDDI 复位）。
+详见 [`powerkey/README.md`](powerkey/README.md)。
+
 ---
 
 ## `tools/` — 诊断与辅助脚本

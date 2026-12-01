@@ -1,0 +1,14 @@
+[Unit]
+Description=OPD2407 power key -> backlight on/off (no suspend, no lock, no DPMS)
+Documentation=file:///usr/local/share/opd-powerkey/README.md
+After=systemd-udevd.service
+
+[Service]
+Type=simple
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/local/bin/opd-powerkey
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

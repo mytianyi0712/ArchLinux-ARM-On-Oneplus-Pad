@@ -52,7 +52,8 @@ f27ebe9fec92783daa7b63ca23765aadb7fe167358bbd86d443ca07ce3d06f62  ./modules/wifi
 d8319dc2f888e1515af2bc1b537bb1285e8a53efe0087cdabdb092ae010f962f  ./modules/wifi/spmi-mtk-pmif.ko
 a6154318901d8f47a5b91a94258d5f44a1b612554f93d03e1f7d9a2e28095b51  ./modules/thermal/lvts_thermal.ko
 122e2378182429fc9acbbcda324bd2b358ef9fb26eb2e4da014a34d7bf2ff560  ./README.md
-4733117efa4890525930e4be6532505737c4b431a2c5d5148cbbd4c8dd278c93  ./modules/vcp/mtk-vcp-vdec.ko
+9a3d2eace7fb9c466c6d19297fa0fe5a36c198c581abce3b93d3a97d37eb60ec  ./modules/vcp/mtk-vcp-vdec.ko
 701e108f8490a866ef4a32327e525d1b03e827299afb7918a49f135c58406e66  ./modules/vaapi/v4l2_drv_video.so
 eb5eaea88ffa69230d04309cea131b1b26bebc697160411167400378c369c20c  ./modules/vcp/mtk_vcp.ko
+d324904c5c6b2a6776bdf2d7b5dc24f3439429ffa98443efcd7e977999fd4aa1  ./modules/vcp/mtk-vcp-venc.ko
 1a6d8b838376b3613cb2a194b69e6413403b2ad7d90e4a1fe5caeb105407a271  ./images/boot-r223-iommu.img

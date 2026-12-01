@@ -1009,7 +1009,8 @@
 +static int power_keycode;
 +module_param(power_keycode, int, 0444);
 +MODULE_PARM_DESC(power_keycode,
-+		 "Override the first (power) keycode, 247 = KEY_WAKEUP (default: DT)");
++		 "Override the first (power) keycode, 143 = KEY_WAKEUP (default: DT). "
++		 "Do not use 247: that is KEY_RFKILL and soft-blocks radios.");
 +
 +struct mtk_keys_info {
 +	unsigned int keycode;
