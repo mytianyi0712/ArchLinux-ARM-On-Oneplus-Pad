@@ -81,7 +81,15 @@ reg_dump() {
 	for f in 0-04-regulator 0-05-regulator; do
 		[ -r "$REGDBG/$f/registers" ] || continue
 		echo "== $f"
-		grep -E '^1bf[7-9a-f]:|^1c0[0-2]:|^1c9[4-9a-f]:|^1ca[0-9a-f]:|^1cb[0-3]:' \
+		# The regulator regmaps add a 0x30 base, so debugfs shows the vendor
+		# address minus 0x30. These are the full vendor blocks, so the
+		# RC/HW0 op-mode bits show up too:
+		#   VRFIO18 0x1bd1-0x1bda -> 0x1ba1-0x1baa (SW_OP_EN 0x1bd4 -> 0x1ba4)
+		#   VANT18  0x1c27-0x1c30 -> 0x1bf7-0x1c00 (SW_OP_EN 0x1c2a -> 0x1bfa)
+		#   VCN33_1 0x1cc4-0x1ccd -> 0x1c94-0x1c9d (SW_OP_EN 0x1cc7 -> 0x1c97)
+		#   VCN33_2 0x1cd2-0x1cdb -> 0x1ca2-0x1cab (SW_OP_EN 0x1cd5 -> 0x1ca5)
+		#   VCN13   0x1d0b-0x1d1c -> 0x1cdb-0x1cec (SW_OP_EN 0x1d16 -> 0x1ce6)
+		grep -E '^1ba[1-9a]:|^1bf[7-9a-f]:|^1c0[0-2]:|^1c9[4-9a-d]:|^1ca[2-9ab]:|^1cd[b-f]:|^1ce[0-9a-c]:' \
 			"$REGDBG/$f/registers" 2>/dev/null
 	done
 }
@@ -92,10 +100,48 @@ regulators() {
 		n=$(cat "$r/name" 2>/dev/null)
 		case "$n" in
 		mt6368_vant18|mt6368_vcn33_1|mt6368_vcn33_2|mt6363_vrfio18|mt6363_vcn13)
-			echo "$n state=$(cat "$r/state" 2>/dev/null)"
+			echo "$n state=$(cat "$r/state" 2>/dev/null) status=$(cat "$r/status" 2>/dev/null) uV=$(cat "$r/microvolts" 2>/dev/null) min=$(cat "$r/min_microvolts" 2>/dev/null) max=$(cat "$r/max_microvolts" 2>/dev/null)"
 			;;
 		esac
 	done
+	echo "-- all enabled regulators"
+	for r in /sys/class/regulator/*/; do
+		n=$(cat "$r/name" 2>/dev/null)
+		[ -n "$n" ] || continue
+		[ "$(cat "$r/state" 2>/dev/null)" = enabled ] || continue
+		echo "$n uV=$(cat "$r/microvolts" 2>/dev/null)"
+	done
+}
+
+rt6160() {
+	local d bus
+	for d in /sys/bus/i2c/devices/*-0075; do
+		[ -e "$d" ] || continue
+		bus=$(basename "$d" | cut -d- -f1)
+		echo "-- rt6160 i2c-$bus"
+		cat "$d/name" 2>/dev/null
+		head -40 "$REGDBG/$bus-0075/registers" 2>/dev/null
+	done
+	# No driver bound is itself the answer: stock DTS gives consys no
+	# buckboost supply and the vendor driver skips it too.
+	ls -d /sys/bus/i2c/devices/*-0075 >/dev/null 2>&1 ||
+		echo "-- rt6160: no i2c device at 0x75"
+}
+
+gpio_mux() {
+	echo "-- gpio173-186 mux"
+	grep -E '^pin (17[3-9]|18[0-6]) ' /sys/kernel/debug/pinctrl/*/pinmux-pins 2>/dev/null
+}
+
+pcb_id() {
+	local p=/dev/disk/by-partlabel/proinfo
+	if [ ! -e "$p" ]; then
+		echo "-- proinfo: absent"
+		return
+	fi
+	echo "-- proinfo size=$(blockdev --getsize64 "$p" 2>/dev/null)"
+	dd if="$p" bs=4096 count=1 2>/dev/null | sha256sum
+	dd if="$p" bs=64 count=1 2>/dev/null | hexdump -C | head -4
 }
 
 snapshot() {
@@ -110,6 +156,17 @@ snapshot() {
 		regulators
 		echo "-- pmic"
 		reg_dump
+		rt6160
+		gpio_mux
+		pcb_id
+		echo "-- phy_cal"
+		dmesg 2>/dev/null |
+			grep -E "PHY action|calibration data|calibration cache|cal crc|firmware in memory|firmware running|FEM|connfem" |
+			tail -25
+		echo "-- watchdog"
+		dmesg 2>/dev/null |
+			grep -E "RX stalled|TX stalled|WF restart|no more WF|chip reset|while the WF part is off" |
+			tail -15
 		echo "-- nm"
 		timeout 10 nmcli -g GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS device show wlan0 2>&1
 		echo "-- link"
@@ -169,7 +226,7 @@ watch_kernel() {
 		*"wlan0: authenticated"*)
 			echo "$(date -Is) authenticated" >>"$DIR/timeline"
 			;;
-		*"TX stalled"*|*"restarting the WF"*|*"WF restart"*|*"scan stuck"*)
+		*"TX stalled"*|*"RX stalled"*|*"restarting the WF"*|*"WF restart"*|*"scan stuck"*)
 			echo "$(date -Is) fw ${line##*kernel: }" >>"$DIR/timeline"
 			snapshot fw-event
 			;;
@@ -196,6 +253,16 @@ prune
 	uname -a
 	echo "cmdline=$(cat /proc/cmdline)"
 	echo "connection=$CON"
+	echo "-- driver"
+	sha256sum "/lib/modules/$(uname -r)/extra/wifi/mt7921soc.ko" 2>/dev/null
+	echo "-- cal_cache"
+	ls -l /lib/firmware/mediatek/mt6897/opd-wifi-cal.bin 2>/dev/null
+	sha256sum /lib/firmware/mediatek/mt6897/opd-wifi-cal.bin 2>/dev/null
+	echo "-- module_params"
+	for p in /sys/module/mt7921soc/parameters/*; do
+		[ -e "$p" ] || continue
+		echo "$(basename "$p")=$(cat "$p" 2>/dev/null)"
+	done
 } >"$DIR/meta" 2>&1
 : >"$DIR/timeline"
 log "start"
