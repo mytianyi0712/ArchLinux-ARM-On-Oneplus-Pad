@@ -60,7 +60,7 @@
  	depends on ARCH_MEDIATEK || COMPILE_TEST
 --- a/drivers/clk/mediatek/Makefile
 +++ b/drivers/clk/mediatek/Makefile
-@@ -34,6 +34,12 @@
+@@ -34,6 +83,12 @@
  obj-$(CONFIG_COMMON_CLK_MT6797_MMSYS) += clk-mt6797-mm.o
  obj-$(CONFIG_COMMON_CLK_MT6797_VDECSYS) += clk-mt6797-vdec.o
  obj-$(CONFIG_COMMON_CLK_MT6797_VENCSYS) += clk-mt6797-venc.o
@@ -75,7 +75,7 @@
  obj-$(CONFIG_COMMON_CLK_MT2701_BDPSYS) += clk-mt2701-bdp.o
 --- a/drivers/clk/mediatek/clk-gate.c
 +++ b/drivers/clk/mediatek/clk-gate.c
-@@ -128,6 +128,50 @@
+@@ -128,6 +183,50 @@
  	mtk_cg_hwv_set_en(hw, false);
  }
  
@@ -126,7 +126,7 @@
  static int mtk_cg_enable_no_setclr(struct clk_hw *hw)
  {
  	mtk_cg_clr_bit_no_setclr(hw);
-@@ -155,7 +199,8 @@
+@@ -155,7 +254,8 @@
  static bool mtk_cg_uses_hwv(const struct clk_ops *ops)
  {
  	if (ops == &mtk_clk_gate_hwv_ops_setclr ||
@@ -136,7 +136,7 @@
  		return true;
  
  	return false;
-@@ -189,6 +234,31 @@
+@@ -189,6 +289,31 @@
  };
  EXPORT_SYMBOL_GPL(mtk_clk_gate_hwv_ops_setclr_inv);
  
@@ -170,7 +170,7 @@
  	.enable		= mtk_cg_enable_no_setclr,
 --- a/drivers/clk/mediatek/clk-gate.h
 +++ b/drivers/clk/mediatek/clk-gate.h
-@@ -21,6 +21,9 @@
+@@ -21,6 +146,9 @@
  extern const struct clk_ops mtk_clk_gate_ops_no_setclr_inv;
  extern const struct clk_ops mtk_clk_gate_hwv_ops_setclr;
  extern const struct clk_ops mtk_clk_gate_hwv_ops_setclr_inv;
@@ -182,7 +182,7 @@
  	u32 sta_ofs;
 --- a/drivers/clk/mediatek/clk-mt6897-apmixedsys.c
 +++ b/drivers/clk/mediatek/clk-mt6897-apmixedsys.c
-@@ -0,0 +1,213 @@
+@@ -0,0 +128,231 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2023 MediaTek Inc.
@@ -315,7 +315,25 @@
 +	PLL(CLK_APMIXED_MSDCPLL, "msdcpll", MSDCPLL_CON0, MSDCPLL_CON3, 0, 0,
 +	    MSDCPLL_CON1, 24, 0, 0, 0,
 +	    MSDCPLL_CON1, 0, 22),
-+	PLL_HWV(CLK_APMIXED_MMPLL, "mmpll", MMPLL_CON0, 0,
++	/*
++	 * MMPLL feeds the display pipeline (and the MDP/UFS shared path) but is
++	 * not PLL_AO, so an unprepare really votes it off.  UFS runtime
++	 * suspend has been seen to drop the last vote and take it down, and
++	 * the panel then comes back to a corrupt image.  Three things keep it
++	 * alive today and none of them is part of this driver:
++	 *
++	 *   1. opd-disp-clk holds a vote from its probe (a failure there only
++	 *      prints an error and the hold is gone);
++	 *   2. cmdline clk_ignore_unused keeps boot-time votes;
++	 *   3. the UFS freq table has min == max, so it never re-clocks and
++	 *      never propagates a lower rate.
++	 *
++	 * Any one of them going away reproduces the corruption.  PLL_AO makes
++	 * the clock core mark it CLK_IS_CRITICAL, which pins the vote in the
++	 * clock layer itself, exactly like mainpll/univpll/mpll/emipll above;
++	 * that is the fix, the three items above are the workaround.
++	 */
++	PLL_HWV(CLK_APMIXED_MMPLL, "mmpll", MMPLL_CON0, PLL_AO,
 +		MMPLL_CON1, 24, MMPLL_CON1, 0, 22, 2),
 +	PLL(CLK_APMIXED_ADSPPLL, "adsppll", ADSPPLL_CON0, ADSPPLL_CON3, 0, 0,
 +	    ADSPPLL_CON1, 24, 0, 0, 0,
@@ -398,7 +416,7 @@
 +MODULE_LICENSE("GPL");
 --- a/drivers/clk/mediatek/clk-mt6897-cam.c
 +++ b/drivers/clk/mediatek/clk-mt6897-cam.c
-@@ -0,0 +1,135 @@
+@@ -0,0 +359,135 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2023 MediaTek Inc.
@@ -535,35 +553,9 @@
 +MODULE_DESCRIPTION("MediaTek MT6897 camera clocks driver");
 +MODULE_LICENSE("GPL");
 \ 文件末尾没有换行符
---- a/drivers/clk/mediatek/clk-mt6897-cam.mod.c
-+++ b/drivers/clk/mediatek/clk-mt6897-cam.mod.c
-@@ -0,0 +1,23 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+#ifdef CONFIG_MODULE_UNLOAD
-+	.exit = cleanup_module,
-+#endif
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
-+MODULE_ALIAS("of:N*T*Cmediatek,mt6897-camsys");
-+MODULE_ALIAS("of:N*T*Cmediatek,mt6897-camsysC*");
-+MODULE_ALIAS("of:N*T*Cmediatek,mt6897-cam-vcore");
-+MODULE_ALIAS("of:N*T*Cmediatek,mt6897-cam-vcoreC*");
 --- a/drivers/clk/mediatek/clk-mt6897-mmsys.c
 +++ b/drivers/clk/mediatek/clk-mt6897-mmsys.c
-@@ -0,0 +1,428 @@
+@@ -0,0 +517,428 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2023 MediaTek Inc.
@@ -992,37 +984,9 @@
 +
 +MODULE_DESCRIPTION("MediaTek MT6897 mmsys clocks driver");
 +MODULE_LICENSE("GPL");
---- a/drivers/clk/mediatek/clk-mt6897-mmsys.mod.c
-+++ b/drivers/clk/mediatek/clk-mt6897-mmsys.mod.c
-@@ -0,0 +1,25 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+#ifdef CONFIG_MODULE_UNLOAD
-+	.exit = cleanup_module,
-+#endif
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
-+MODULE_ALIAS("of:N*T*Cmediatek,mt6897-mminfra");
-+MODULE_ALIAS("of:N*T*Cmediatek,mt6897-mminfraC*");
-+MODULE_ALIAS("platform:clk-mt6897-dispsys0");
-+MODULE_ALIAS("platform:clk-mt6897-dispsys1");
-+MODULE_ALIAS("platform:clk-mt6897-ovlsys0");
-+MODULE_ALIAS("platform:clk-mt6897-ovlsys1");
 --- a/drivers/clk/mediatek/clk-mt6897-peri_ao.c
 +++ b/drivers/clk/mediatek/clk-mt6897-peri_ao.c
-@@ -0,0 +1,138 @@
+@@ -0,0 +970,138 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2023 MediaTek Inc.
@@ -1163,7 +1127,7 @@
 +MODULE_LICENSE("GPL");
 --- a/drivers/clk/mediatek/clk-mt6897-topckgen.c
 +++ b/drivers/clk/mediatek/clk-mt6897-topckgen.c
-@@ -0,0 +1,1291 @@
+@@ -0,0 +1108,1291 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2023 MediaTek Inc.
@@ -2457,7 +2421,7 @@
 +MODULE_LICENSE("GPL");
 --- a/drivers/clk/mediatek/clk-mt6897-ufs.c
 +++ b/drivers/clk/mediatek/clk-mt6897-ufs.c
-@@ -0,0 +1,125 @@
+@@ -0,0 +2399,125 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2023 MediaTek Inc.
@@ -2585,7 +2549,7 @@
 +MODULE_LICENSE("GPL");
 --- a/drivers/clk/mediatek/clk-mt6897-vcodec.c
 +++ b/drivers/clk/mediatek/clk-mt6897-vcodec.c
-@@ -0,0 +1,125 @@
+@@ -0,0 +2524,125 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2023 MediaTek Inc.
@@ -2713,7 +2677,7 @@
 +MODULE_LICENSE("GPL");
 --- a/drivers/clk/mediatek/clk-mt6897-vlpckgen.c
 +++ b/drivers/clk/mediatek/clk-mt6897-vlpckgen.c
-@@ -0,0 +1,304 @@
+@@ -0,0 +2649,304 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2023 MediaTek Inc.
@@ -3018,207 +2982,9 @@
 +
 +MODULE_DESCRIPTION("MediaTek MT6897 VLP clock generator driver");
 +MODULE_LICENSE("GPL");
---- a/drivers/clk/mediatek/clk-mt8196-disp0.mod.c
-+++ b/drivers/clk/mediatek/clk-mt8196-disp0.mod.c
-@@ -0,0 +1,20 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+#ifdef CONFIG_MODULE_UNLOAD
-+	.exit = cleanup_module,
-+#endif
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
-+MODULE_ALIAS("platform:clk-mt8196-disp0");
---- a/drivers/clk/mediatek/clk-mt8196-disp1.mod.c
-+++ b/drivers/clk/mediatek/clk-mt8196-disp1.mod.c
-@@ -0,0 +1,20 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+#ifdef CONFIG_MODULE_UNLOAD
-+	.exit = cleanup_module,
-+#endif
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
-+MODULE_ALIAS("platform:clk-mt8196-disp1");
---- a/drivers/clk/mediatek/clk-mt8196-mfg.mod.c
-+++ b/drivers/clk/mediatek/clk-mt8196-mfg.mod.c
-@@ -0,0 +1,25 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+#ifdef CONFIG_MODULE_UNLOAD
-+	.exit = cleanup_module,
-+#endif
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
-+MODULE_ALIAS("of:N*T*Cmediatek,mt8196-mfgpll-pll-ctrl");
-+MODULE_ALIAS("of:N*T*Cmediatek,mt8196-mfgpll-pll-ctrlC*");
-+MODULE_ALIAS("of:N*T*Cmediatek,mt8196-mfgpll-sc0-pll-ctrl");
-+MODULE_ALIAS("of:N*T*Cmediatek,mt8196-mfgpll-sc0-pll-ctrlC*");
-+MODULE_ALIAS("of:N*T*Cmediatek,mt8196-mfgpll-sc1-pll-ctrl");
-+MODULE_ALIAS("of:N*T*Cmediatek,mt8196-mfgpll-sc1-pll-ctrlC*");
---- a/drivers/clk/mediatek/clk-mt8196-ovl0.mod.c
-+++ b/drivers/clk/mediatek/clk-mt8196-ovl0.mod.c
-@@ -0,0 +1,20 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+#ifdef CONFIG_MODULE_UNLOAD
-+	.exit = cleanup_module,
-+#endif
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
-+MODULE_ALIAS("platform:clk-mt8196-ovl0");
---- a/drivers/clk/mediatek/clk-mt8196-ovl1.mod.c
-+++ b/drivers/clk/mediatek/clk-mt8196-ovl1.mod.c
-@@ -0,0 +1,20 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+#ifdef CONFIG_MODULE_UNLOAD
-+	.exit = cleanup_module,
-+#endif
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
-+MODULE_ALIAS("platform:clk-mt8196-ovl1");
---- a/drivers/clk/mediatek/clk-mt8196-vdec.mod.c
-+++ b/drivers/clk/mediatek/clk-mt8196-vdec.mod.c
-@@ -0,0 +1,23 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+#ifdef CONFIG_MODULE_UNLOAD
-+	.exit = cleanup_module,
-+#endif
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
-+MODULE_ALIAS("of:N*T*Cmediatek,mt8196-vdecsys");
-+MODULE_ALIAS("of:N*T*Cmediatek,mt8196-vdecsysC*");
-+MODULE_ALIAS("of:N*T*Cmediatek,mt8196-vdecsys-soc");
-+MODULE_ALIAS("of:N*T*Cmediatek,mt8196-vdecsys-socC*");
---- a/drivers/clk/mediatek/clk-mt8196-vdisp_ao.mod.c
-+++ b/drivers/clk/mediatek/clk-mt8196-vdisp_ao.mod.c
-@@ -0,0 +1,21 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+#ifdef CONFIG_MODULE_UNLOAD
-+	.exit = cleanup_module,
-+#endif
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
-+MODULE_ALIAS("of:N*T*Cmediatek,mt8196-vdisp-ao");
-+MODULE_ALIAS("of:N*T*Cmediatek,mt8196-vdisp-aoC*");
---- a/drivers/clk/mediatek/clk-mt8196-venc.mod.c
-+++ b/drivers/clk/mediatek/clk-mt8196-venc.mod.c
-@@ -0,0 +1,25 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+#ifdef CONFIG_MODULE_UNLOAD
-+	.exit = cleanup_module,
-+#endif
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
-+MODULE_ALIAS("of:N*T*Cmediatek,mt8196-vencsys");
-+MODULE_ALIAS("of:N*T*Cmediatek,mt8196-vencsysC*");
-+MODULE_ALIAS("of:N*T*Cmediatek,mt8196-vencsys-c1");
-+MODULE_ALIAS("of:N*T*Cmediatek,mt8196-vencsys-c1C*");
-+MODULE_ALIAS("of:N*T*Cmediatek,mt8196-vencsys-c2");
-+MODULE_ALIAS("of:N*T*Cmediatek,mt8196-vencsys-c2C*");
 --- a/drivers/clk/mediatek/clk-mtk.c
 +++ b/drivers/clk/mediatek/clk-mtk.c
-@@ -634,6 +634,13 @@
+@@ -634,6 +3761,13 @@
  	struct clk_hw_onecell_data *clk_data = platform_get_drvdata(pdev);
  	const struct mtk_clk_desc *mcd = device_get_match_data(&pdev->dev);
  
@@ -3234,7 +3000,7 @@
  		mtk_clk_unregister_gates(mcd->clks, mcd->num_clks, clk_data);
 --- a/drivers/clk/mediatek/clk-mtk.h
 +++ b/drivers/clk/mediatek/clk-mtk.h
-@@ -20,7 +20,7 @@
+@@ -20,7 +3154,7 @@
  
  #define MHZ (1000 * 1000)
  
@@ -3245,7 +3011,7 @@
  
 --- a/drivers/clk/mediatek/clk-mux.c
 +++ b/drivers/clk/mediatek/clk-mux.c
-@@ -122,18 +122,26 @@
+@@ -122,18 +3256,26 @@
  	return (val & BIT(mux->data->gate_shift)) == 0;
  }
  
@@ -3277,7 +3043,7 @@
  	if (ret)
  		return ret;
  
-@@ -144,6 +152,25 @@
+@@ -144,6 +3286,25 @@
  	return ret;
  }
  
@@ -3303,7 +3069,7 @@
  static void mtk_clk_mux_hwv_disable(struct clk_hw *hw)
  {
  	struct mtk_clk_mux *mux = to_mtk_clk_mux(hw);
-@@ -228,7 +255,8 @@
+@@ -228,7 +3389,8 @@
  
  static bool mtk_clk_mux_uses_hwv(const struct clk_ops *ops)
  {
@@ -3313,7 +3079,7 @@
  		return true;
  
  	return false;
-@@ -271,6 +299,16 @@
+@@ -271,6 +3433,16 @@
  };
  EXPORT_SYMBOL_GPL(mtk_mux_gate_hwv_fenc_clr_set_upd_ops);
  
@@ -3332,7 +3098,7 @@
  					   struct regmap *regmap,
 --- a/drivers/clk/mediatek/clk-mux.h
 +++ b/drivers/clk/mediatek/clk-mux.h
-@@ -85,6 +85,7 @@
+@@ -85,6 +3257,7 @@
  extern const struct clk_ops mtk_mux_gate_clr_set_upd_ops;
  extern const struct clk_ops mtk_mux_gate_fenc_clr_set_upd_ops;
  extern const struct clk_ops mtk_mux_gate_hwv_fenc_clr_set_upd_ops;
@@ -3340,7 +3106,7 @@
  
  #define MUX_GATE_CLR_SET_UPD_FLAGS(_id, _name, _parents, _mux_ofs,	\
  			_mux_set_ofs, _mux_clr_ofs, _shift, _width,	\
-@@ -168,6 +169,42 @@
+@@ -168,6 +3341,42 @@
  				_shift, _width, _gate, _upd_ofs, _upd,			\
  				_fenc_sta_mon_ofs, _fenc, 0)
  
@@ -3385,7 +3151,7 @@
  			_shift, _width, _gate, _upd_ofs, _upd,			\
 --- a/drivers/clk/mediatek/clk-pll.c
 +++ b/drivers/clk/mediatek/clk-pll.c
-@@ -9,11 +9,14 @@
+@@ -9,11 +3218,14 @@
  #include <linux/delay.h>
  #include <linux/err.h>
  #include <linux/io.h>
@@ -3400,7 +3166,7 @@
  #include "clk-pll.h"
  
  #define MHZ			(1000 * 1000)
-@@ -28,6 +31,11 @@
+@@ -28,6 +3240,14 @@
  
  #define AUDPLL_TUNER_EN		BIT(31)
  
@@ -3409,10 +3175,13 @@
 +#define MTK_WAIT_HWV_PLL_VOTE_US	200
 +#define MTK_WAIT_HWV_PLL_DONE_US	100000
 +
++/* Unprepare cannot fail the vote back, so count what went wrong instead */
++static unsigned long pll_hwv_unprepare_failures;
++
  /* default 7 bits integer, can be overridden with pcwibits. */
  #define INTEGER_BITS		7
  
-@@ -304,6 +312,87 @@
+@@ -304,6 +3524,120 @@
  	writel(BIT(pll->data->pll_en_bit), pll->en_clr_addr);
  }
  
@@ -3440,6 +3209,16 @@
 +					MTK_WAIT_HWV_PLL_VOTE_US);
 +}
 +
++/*
++ * tvdpll and imgpll deliberately stay off the PLL_AO list: unlike univpll
++ * (which the voter cannot re-power after a sleep) and mmpll (see
++ * apmixedsys), their last consumer is the camera stack, and shutting them
++ * down with it is what saves power.  The price is that a voter that fails
++ * to take the *last* release can leave zero votes and no way back; that is
++ * the same class as the unprepare failure counted above, and converting them
++ * to PLL_AO would instead pin two more always-on PLLs.  Revisit only with
++ * measured camera-idle power; until then the counter is the evidence.
++ */
 +static bool mtk_pll_hwv_is_on(struct mtk_clk_pll *pll)
 +{
 +	const struct mtk_pll_data *data = pll->data;
@@ -3465,6 +3244,15 @@
 +	return (done & mask) && !(pending & mask);
 +}
 +
++/*
++ * How many times mtk_pll_hwv_unprepare() retries a vote that the voter did not
++ * acknowledge.  A stuck voter cannot be recovered from here (it would need a
++ * reset of the voter itself), so this only smooths over a transient one; the
++ * important part is that a failure is now counted and reported instead of
++ * being a single pr_warn nobody reads.
++ */
++#define MTK_HWV_UNPREPARE_RETRIES	3
++
 +static int mtk_pll_hwv_prepare(struct clk_hw *hw)
 +{
 +	struct mtk_clk_pll *pll = to_mtk_clk_pll(hw);
@@ -3483,24 +3271,38 @@
 +{
 +	struct mtk_clk_pll *pll = to_mtk_clk_pll(hw);
 +	bool off;
-+	int ret;
++	int ret = 0, i;
 +
-+	ret = mtk_pll_hwv_vote(pll, false);
-+	if (!ret) {
++	for (i = 0; i < MTK_HWV_UNPREPARE_RETRIES; i++) {
++		ret = mtk_pll_hwv_vote(pll, false);
++		if (ret)
++			continue;
 +		/* Give the voter time to take the request before trusting done */
 +		fsleep(100);
 +		ret = read_poll_timeout(mtk_pll_hwv_is_off, off, off, 1,
 +					MTK_WAIT_HWV_PLL_DONE_US, false, pll);
++		if (!ret)
++			return;
 +	}
-+	if (ret)
-+		pr_warn("%s: hardware voter did not release the PLL: %d\n",
-+			clk_hw_get_name(hw), ret);
++
++	/*
++	 * .unprepare() returns void, so this cannot be rolled back: the caller
++	 * has already dropped its vote.  A failed one leaves the PLL up (harmless
++	 * for power, but the vote bookkeeping and the next prepare disagree) or,
++	 * worse, leaves it powered down while consumers think it is on.  Make it
++	 * impossible to miss and countable, and keep the retry above bounded so a
++	 * wedged voter does not stall a suspend path forever.
++	 */
++	pll_hwv_unprepare_failures++;
++	pr_err_ratelimited("%s: hardware voter did not release the PLL after %u tries: %d (total failures: %lu)\n",
++			   clk_hw_get_name(hw), MTK_HWV_UNPREPARE_RETRIES, ret,
++			   pll_hwv_unprepare_failures);
 +}
 +
  const struct clk_ops mtk_pll_ops = {
  	.is_prepared	= mtk_pll_is_prepared,
  	.prepare	= mtk_pll_prepare,
-@@ -323,6 +412,20 @@
+@@ -323,6 +3657,20 @@
  };
  EXPORT_SYMBOL_GPL(mtk_pll_fenc_clr_set_ops);
  
@@ -3521,7 +3323,7 @@
  struct clk_hw *mtk_clk_register_pll_ops(struct mtk_clk_pll *pll,
  					const struct mtk_pll_data *data,
  					void __iomem *base,
-@@ -377,19 +480,25 @@
+@@ -377,19 +3725,25 @@
  	return &pll->hw;
  }
  
@@ -3550,7 +3352,7 @@
  
  	hw = mtk_clk_register_pll_ops(pll, data, base, pll_ops);
  	if (IS_ERR(hw))
-@@ -398,6 +507,13 @@
+@@ -398,6 +3752,13 @@
  	return hw;
  }
  
@@ -3564,7 +3366,7 @@
  void mtk_clk_unregister_pll(struct clk_hw *hw)
  {
  	struct mtk_clk_pll *pll;
-@@ -416,6 +532,7 @@
+@@ -416,6 +3777,7 @@
  			  struct clk_hw_onecell_data *clk_data)
  {
  	void __iomem *base;
@@ -3572,7 +3374,7 @@
  	int i;
  	struct clk_hw *hw;
  
-@@ -425,6 +542,14 @@
+@@ -425,6 +3787,14 @@
  		return -EINVAL;
  	}
  
@@ -3587,7 +3389,7 @@
  	for (i = 0; i < num_plls; i++) {
  		const struct mtk_pll_data *pll = &plls[i];
  
-@@ -434,7 +559,7 @@
+@@ -434,7 +3804,7 @@
  			continue;
  		}
  
@@ -3598,7 +3400,7 @@
  			pr_err("Failed to register clk %s: %pe\n", pll->name,
 --- a/drivers/clk/mediatek/clk-pll.h
 +++ b/drivers/clk/mediatek/clk-pll.h
-@@ -11,6 +11,7 @@
+@@ -11,6 +3381,7 @@
  #include <linux/types.h>
  
  struct device;
@@ -3606,7 +3408,7 @@
  
  struct mtk_pll_div_table {
  	u32 div;
-@@ -52,6 +53,13 @@
+@@ -52,6 +3423,13 @@
  	u8 pll_en_bit; /* Assume 0, indicates BIT(0) by default */
  	u8 pcw_chg_bit;
  	u8 fenc_sta_bit;
@@ -3620,7 +3422,7 @@
  };
  
  /*
-@@ -75,6 +83,7 @@
+@@ -75,6 +3453,7 @@
  	void __iomem	*en_set_addr;
  	void __iomem	*en_clr_addr;
  	void __iomem	*fenc_addr;
@@ -3628,7 +3430,7 @@
  	const struct mtk_pll_data *data;
  };
  
-@@ -86,6 +95,7 @@
+@@ -86,7 +3465,8 @@
  
  extern const struct clk_ops mtk_pll_ops;
  extern const struct clk_ops mtk_pll_fenc_clr_set_ops;

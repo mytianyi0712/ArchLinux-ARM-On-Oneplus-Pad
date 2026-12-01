@@ -39,7 +39,7 @@
  	return lvts_data->ops->lvts_temp_to_raw(temperature, lvts_data->temp_factor);
  }
  
-@@ -338,6 +353,56 @@
+@@ -338,6 +353,76 @@
  	return div_s64((s64)temp_factor << 14, raw_temp);
  }
  
@@ -53,21 +53,41 @@
 + *
 + * count_r == 0 falls back to the 14698 default.  A raw value of 0 or 0xffff
 + * is not a measurement and is reported back as -EAGAIN.
++ *
++ * The reverse normalization has a pole: raw grows without bound as
++ * temperature approaches (golden_temp * 500 - a), and a raw value of 1
++ * converts to a *huge* positive number.  The caller hands whatever it reads
++ * straight to the thermal core, where a bogus 3.6e9 m°C trips the 119 °C
++ * critical zone and powers the tablet off on the spot (the emergency
++ * poweroff delay is 0).  So the check is made here, once: raw must be in
++ * [LVTS_RAW_MIN, LVTS_RAW_MAX] (that excludes the 0/0xffff sentinels and any
++ * single-bit glitch on the low end) and count_r is capped at the range the
++ * vendor documents.  The result is also banded, which catches the pole.
 + */
++#define LVTS_MT6897_CAL_DEFAULT		14698
++#define LVTS_MT6897_CAL_MAX		0x1FFFF
++#define LVTS_RAW_MIN			0x100
++#define LVTS_RAW_MAX			0xFFF0
++#define LVTS_TEMP_MIN			(-40000)
++#define LVTS_TEMP_MAX			150000
++
 +static int lvts_raw_to_temp_mt6897(u32 raw_temp, u32 calibration)
 +{
 +	s64 a;
 +	int temp;
 +
 +	raw_temp &= 0xFFFF;
-+	if (!raw_temp || raw_temp == 0xFFFF)
++	if (raw_temp < LVTS_RAW_MIN || raw_temp > LVTS_RAW_MAX)
 +		return -EAGAIN;
 +
-+	if (!calibration)
-+		calibration = 14698;
++	if (!calibration || calibration > LVTS_MT6897_CAL_MAX)
++		calibration = LVTS_MT6897_CAL_DEFAULT;
 +
-+	a = -55720 + (s64)280000 * calibration / 14698;
++	a = -55720 + (s64)280000 * calibration / LVTS_MT6897_CAL_DEFAULT;
 +	temp = div_s64(a << 14, (s32)raw_temp) + golden_temp * 500 - a;
++
++	if (temp < LVTS_TEMP_MIN || temp > LVTS_TEMP_MAX)
++		return -EAGAIN;
 +
 +	return temp;
 +}
@@ -76,10 +96,10 @@
 +{
 +	s64 a, denom, raw_temp;
 +
-+	if (!calibration)
-+		calibration = 14698;
++	if (!calibration || calibration > LVTS_MT6897_CAL_MAX)
++		calibration = LVTS_MT6897_CAL_DEFAULT;
 +
-+	a = -55720 + (s64)280000 * calibration / 14698;
++	a = -55720 + (s64)280000 * calibration / LVTS_MT6897_CAL_DEFAULT;
 +	denom = temperature - golden_temp * 500 + a;
 +	if (!denom)
 +		return 0;
@@ -96,7 +116,7 @@
  static int lvts_get_temp(struct thermal_zone_device *tz, int *temp)
  {
  	struct lvts_sensor *lvts_sensor = thermal_zone_device_priv(tz);
-@@ -373,9 +438,32 @@
+@@ -373,9 +458,34 @@
  	 * functionning temperature and directly jump to a system
  	 * shutdown.
  	 */
@@ -108,11 +128,13 @@
 +		/*
 +		 * On MT6897 the valid bit may be momentarily clear while the
 +		 * bootloader-configured filtered measurement is running.  Keep
-+		 * the raw value if it looks like a real measurement.
++		 * the raw value if it looks like a real measurement, but never
++		 * strength of a sentinel or of a raw outside the band:
++		 * that is the glitch the valid-bit check exists to filter.
 +		 */
 +		if (!lvts_data->accept_raw_on_timeout)
 +			return -EAGAIN;
-+		if (!raw || raw == 0xFFFF)
++		if (raw < LVTS_RAW_MIN || raw > LVTS_RAW_MAX)
 +			return -EAGAIN;
 +	}
 +
@@ -131,7 +153,7 @@
  	*temp = lvts_raw_to_temp(value, lvts_data);
  
  	return 0;
-@@ -398,6 +486,10 @@
+@@ -398,6 +508,10 @@
  	u32 value = 0;
  	int i;
  
@@ -142,7 +164,7 @@
  	value = readl(LVTS_MONINT(lvts_ctrl->base));
  
  	lvts_for_each_valid_sensor(i, lvts_ctrl) {
-@@ -445,9 +537,10 @@
+@@ -445,9 +559,10 @@
  						   sensors[lvts_sensor->id]);
  	const struct lvts_data *lvts_data = lvts_ctrl->lvts_data;
  	void __iomem *base = lvts_sensor->base;
@@ -155,7 +177,7 @@
  	bool should_update_thresh;
  
  	lvts_sensor->low_thresh = low;
-@@ -949,13 +1042,25 @@
+@@ -949,13 +1064,25 @@
  	/*
  	 * Create the calibration bytes stream from efuse data
  	 */
@@ -187,7 +209,7 @@
  
  	lvts_ctrl = devm_kzalloc(dev, size, GFP_KERNEL);
  	if (!lvts_ctrl)
-@@ -971,12 +1076,14 @@
+@@ -971,12 +1098,14 @@
  		if (ret)
  			return ret;
  
@@ -208,7 +230,7 @@
  
  		/*
  		 * The mode the ctrl will use to read the temperature
-@@ -991,7 +1098,8 @@
+@@ -991,7 +1120,8 @@
  	/*
  	 * We no longer need the efuse bytes stream, let's free it
  	 */
@@ -218,7 +240,7 @@
  
  	lvts_td->lvts_ctrl = lvts_ctrl;
  	lvts_td->num_lvts_ctrl = lvts_data->num_lvts_ctrl;
-@@ -1154,6 +1262,24 @@
+@@ -1154,6 +1284,24 @@
  	};
  
  	/*
@@ -243,7 +265,7 @@
  	 * LVTS_EDATA0X : Efuse calibration reference value for sensor X
  	 *
  	 * Bits:
-@@ -1263,8 +1389,10 @@
+@@ -1263,8 +1411,10 @@
  	 *       9 - 0  : Period unit
  	 *
  	 */
@@ -256,7 +278,7 @@
  
  	/*
  	 * LVTS_MONCTL2 : Filtering and sensor interval
-@@ -1276,10 +1404,12 @@
+@@ -1276,10 +1426,12 @@
  	 *       9-0  : Interval unit in PERIOD_UNIT between each sensor
  	 *
  	 */
@@ -272,7 +294,7 @@
  }
  
  static int lvts_ctrl_start(struct device *dev, struct lvts_ctrl *lvts_ctrl)
-@@ -1458,7 +1588,7 @@
+@@ -1458,7 +1610,7 @@
  	if (!lvts_data)
  		return -ENODEV;
  
@@ -281,7 +303,7 @@
  	if (IS_ERR(lvts_td->clk))
  		return dev_err_probe(dev, PTR_ERR(lvts_td->clk), "Failed to retrieve clock\n");
  
-@@ -1487,9 +1617,20 @@
+@@ -1487,9 +1639,20 @@
  	if (IS_ERR(lvts_td->reset))
  		return dev_err_probe(dev, PTR_ERR(lvts_td->reset), "Failed to get reset control\n");
  
@@ -304,7 +326,7 @@
  
  	golden_temp_offset = lvts_data->temp_offset;
  
-@@ -1501,10 +1642,12 @@
+@@ -1501,10 +1664,12 @@
  	 * At this point the LVTS is initialized and enabled. We can
  	 * safely enable the interrupt.
  	 */
@@ -321,7 +343,7 @@
  
  	platform_set_drvdata(pdev, lvts_td);
  
-@@ -1518,8 +1661,16 @@
+@@ -1518,8 +1683,16 @@
  
  	lvts_td = platform_get_drvdata(pdev);
  
@@ -339,7 +361,55 @@
  }
  
  static const struct lvts_ctrl_data mt7987_lvts_ap_data_ctrl[] = {
-@@ -2018,6 +2169,107 @@
+@@ -1568,13 +1741,23 @@
+ 	lvts_td = dev_get_drvdata(dev);
+ 
+ 	for (i = 0; i < lvts_td->num_lvts_ctrl; i++) {
++		/*
++		 * Same rule as lvts_remove(): on MT6897 the bootloader owns the
++		 * LVTS and the MCUs keep using it while the AP sleeps, so an AP
++		 * suspend must not disable the monitor or its clock.  Otherwise
++		 * the first system sleep silently turns off the thermal
++		 * protection the MCUs rely on.
++		 */
++		if (lvts_td->lvts_ctrl[i].lvts_data->skip_efuse)
++			continue;
+ 		lvts_ctrl_monitor_enable(dev, &lvts_td->lvts_ctrl[i], false);
+ 		usleep_range(100, 200);
+ 		lvts_ctrl_set_enable(&lvts_td->lvts_ctrl[i], false);
+ 	}
+ 
+-	clk_disable_unprepare(lvts_td->clk);
++	if (!lvts_td->lvts_ctrl[0].lvts_data->skip_efuse)
++		clk_disable_unprepare(lvts_td->clk);
+ 
+ 	return 0;
+ }
+ 
+@@ -1575,15 +1758,19 @@
+ 	lvts_td = dev_get_drvdata(dev);
+ 
+-	ret = clk_prepare_enable(lvts_td->clk);
+-	if (ret)
+-		return ret;
++	if (!lvts_td->lvts_ctrl[0].lvts_data->skip_efuse) {
++		ret = clk_prepare_enable(lvts_td->clk);
++		if (ret)
++			return ret;
++	}
+ 
+ 	for (i = 0; i < lvts_td->num_lvts_ctrl; i++) {
++		if (lvts_td->lvts_ctrl[i].lvts_data->skip_efuse)
++			continue;
+ 		lvts_ctrl_set_enable(&lvts_td->lvts_ctrl[i], true);
+ 		usleep_range(100, 200);
+ 		lvts_ctrl_monitor_enable(dev, &lvts_td->lvts_ctrl[i], true);
+ 	}
+ 
+ 	return 0;
+ }
+ 
+@@ -2018,6 +2205,107 @@
  	}
  };
  
@@ -447,7 +517,7 @@
  static const struct lvts_platform_ops lvts_platform_ops_mt7988 = {
  	.lvts_raw_to_temp = lvts_raw_to_temp_mt7988,
  	.lvts_temp_to_raw = lvts_temp_to_raw_mt7988,
-@@ -2028,6 +2280,11 @@
+@@ -2028,6 +2316,11 @@
  	.lvts_temp_to_raw = lvts_temp_to_raw_mt8196,
  };
  
@@ -459,7 +529,7 @@
  static const struct lvts_data mt7987_lvts_ap_data = {
  	.lvts_ctrl	= mt7987_lvts_ap_data_ctrl,
  	.num_lvts_ctrl	= ARRAY_SIZE(mt7987_lvts_ap_data_ctrl),
-@@ -2184,7 +2441,50 @@
+@@ -2184,8 +2477,51 @@
  	.ops = &lvts_platform_ops_mt8196,
  };
  

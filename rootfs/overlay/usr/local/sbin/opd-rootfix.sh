@@ -49,16 +49,22 @@ EOE
   say "environment: wayland"
 }
 
-# 5. graphical default + GDM autologin.
+# 5. graphical default.  No automatic login: a display manager that logs a
+#    user in without a password turns anyone holding the tablet (or a USB
+#    dock) into that user, and this image used to do exactly that.
 mkdir -p /etc/systemd/system/graphical.target.wants /etc/gdm
 ln -sf /usr/lib/systemd/system/graphical.target /etc/systemd/system/default.target
 ln -sf /usr/lib/systemd/system/gdm.service /etc/systemd/system/display-manager.service
 ln -sf /usr/lib/systemd/system/gdm.service /etc/systemd/system/graphical.target.wants/gdm.service
-grep -q '^AutomaticLogin=mytianyi' /etc/gdm/custom.conf 2>/dev/null || cat > /etc/gdm/custom.conf <<'EOG'
+# Rewrite only when the old drop-in is still there, so a user's own
+# custom.conf is not overwritten on every boot.
+if ! grep -q '^AutomaticLoginEnable=false' /etc/gdm/custom.conf 2>/dev/null; then
+  cat > /etc/gdm/custom.conf <<'EOG'
 [daemon]
-AutomaticLoginEnable=True
-AutomaticLogin=mytianyi
+AutomaticLoginEnable=false
 EOG
+  say "gdm: automatic login disabled"
+fi
 
 # 6. udev must not stay masked (it was masked in an early image).
 rm -f /etc/systemd/system/systemd-udevd.service
@@ -131,17 +137,67 @@ rm -f /etc/systemd/system/multi-user.target.wants/opd-serial.service \
       /etc/systemd/system/multi-user.target.wants/opd-diag.service \
       /etc/systemd/system/opd-diag.service
 
-# 11. Developer account (password 071212) and its home directory.
+# 11. Desktop account and its home directory.
+#
+# No password is set here.  A hardcoded password shipped in a public repo
+# (and baked into the kernel initramfs) is a root-equivalent credential for
+# everyone who can clone the repo, so the account is created locked and the
+# user sets a password on first login.  `passwd` prompts on the console/TTY;
+# on a fresh install the account has no usable password until that happens,
+# which is the intended fail-closed state (SSH key login still works if a key
+# is provisioned through the normal Arch flow).
 if ! grep -q '^mytianyi:' /etc/passwd; then
-  useradd -m -G wheel,video,audio,input,render -s /bin/bash mytianyi && \
-    echo 'mytianyi:071212' | chpasswd
-  say "created mytianyi"
+  if useradd -m -G wheel,video,audio,input,render -s /bin/bash mytianyi; then
+    # Lock the password field explicitly: `useradd` without -p leaves "!" on
+    # most setups, but do not rely on the distro default.
+    usermod -p '!' mytianyi 2>/dev/null || true
+    say "created mytianyi (password locked; set it with 'passwd mytianyi')"
+    if ! grep -qs '^mytianyi:' /etc/shadow; then
+      echo 'mytianyi:!:::::::' >> /etc/shadow
+    fi
+  fi
 fi
-chown -R 1001:1001 /home/mytianyi 2>/dev/null || true
-chmod 700 /home/mytianyi 2>/dev/null || true
+# Only take ownership of files that are still root-owned, so re-running the
+# fixup cannot hand a user's own chown'd tree back to uid 1001.
+if [ -d /home/mytianyi ]; then
+  chown -R --from=0:0 1001:1001 /home/mytianyi 2>/dev/null || true
+  chmod 700 /home/mytianyi 2>/dev/null || true
+fi
 mkdir -p /etc/sudoers.d
+# wheel keeps full sudo, but the group now contains exactly one account whose
+# password is not published anywhere.
 echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/10-wheel
 chmod 440 /etc/sudoers.d/10-wheel
+
+# 11b. First-boot password prompt.  Runs every boot but acts only while the
+#      account password is still locked, so it is idempotent and disappears
+#      as soon as the operator sets one.  The notice goes to /etc/issue
+#      (agetty prints it above the login prompt on tty1 and ttyS0) instead of
+#      an interactive unit, because a blocking prompt in early boot is a new
+#      way to wedge the device.
+cat > /usr/local/sbin/opd-firstboot-passwd <<'EOF'
+#!/bin/sh
+# Set the desktop account password.  Run from the local console after logging
+# in as root, or over SSH with a provisioned key.
+set -e
+user="${1:-mytianyi}"
+id "$user" >/dev/null 2>&1 || { echo "no such user: $user" >&2; exit 2; }
+exec passwd "$user"
+EOF
+chmod 755 /usr/local/sbin/opd-firstboot-passwd
+if awk -F: '$1=="mytianyi"{print $2}' /etc/shadow 2>/dev/null | grep -q '^!'; then
+  cat > /etc/issue <<'EOI'
+
+OPD2407: the desktop account "mytianyi" has no password yet.
+         Log in as root on this console and run:  opd-firstboot-passwd
+         (then reboot or log in graphically as "mytianyi").
+
+EOI
+else
+  # Password already set by the operator: drop the stale notice, but leave a
+  # file the operator may have customised alone.
+  grep -q 'OPD2407: the desktop account' /etc/issue 2>/dev/null && rm -f /etc/issue
+fi
 
 # 12. the flashed image is 12 GiB inside a 240 GB partition: grow to max.
 if command -v btrfs >/dev/null 2>&1; then

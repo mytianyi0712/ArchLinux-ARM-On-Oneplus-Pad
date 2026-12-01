@@ -34,36 +34,6 @@
  obj-$(CONFIG_MTK_IOMMU_V1) += mtk_iommu_v1.o
  obj-$(CONFIG_OMAP_IOMMU) += omap-iommu.o
  obj-$(CONFIG_OMAP_IOMMU_DEBUG) += omap-iommu-debug.o
---- a/drivers/iommu/apple-dart.mod.c
-+++ b/drivers/iommu/apple-dart.mod.c
-@@ -0,0 +1,27 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+#ifdef CONFIG_MODULE_UNLOAD
-+	.exit = cleanup_module,
-+#endif
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
-+MODULE_ALIAS("of:N*T*Capple,t8103-dart");
-+MODULE_ALIAS("of:N*T*Capple,t8103-dartC*");
-+MODULE_ALIAS("of:N*T*Capple,t8103-usb4-dart");
-+MODULE_ALIAS("of:N*T*Capple,t8103-usb4-dartC*");
-+MODULE_ALIAS("of:N*T*Capple,t8110-dart");
-+MODULE_ALIAS("of:N*T*Capple,t8110-dartC*");
-+MODULE_ALIAS("of:N*T*Capple,t6000-dart");
-+MODULE_ALIAS("of:N*T*Capple,t6000-dartC*");
 --- a/drivers/iommu/mtk_iommu.c
 +++ b/drivers/iommu/mtk_iommu.c
 @@ -61,6 +61,8 @@
@@ -108,7 +78,7 @@
  	data->share_dom = dom;
  
  update_iova_region:
-+	dev_info(data->dev, "dbg: finalise dom=%px region=%u ttbr=%#x shared=%d\n",
++	dev_info(data->dev, "dbg: finalise dom=%pK region=%u ttbr=%#x shared=%d\n",
 +		 dom, region_id, dom->cfg.arm_v7s_cfg.ttbr, !!share_dom);
  	/* Update the iova region for this domain */
  	region = data->plat_data->iova_region + region_id;
@@ -215,7 +185,7 @@
  MODULE_DEVICE_TABLE(of, mtk_iommu_of_ids);
 --- a/drivers/iommu/mtk_iommu_mt6895.c
 +++ b/drivers/iommu/mtk_iommu_mt6895.c
-@@ -0,0 +1,3846 @@
+@@ -0,0 +1,3964 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2015-2016 MediaTek Inc.
@@ -231,23 +201,19 @@
 +#include <linux/dma-direct.h>
 +#include "dma-iommu.h"
 +#include <linux/err.h>
-+#include <linux/fs.h>
 +
 +/*
-+ * OPD2407 bring-up breadcrumb: persist the current step to disk before the
-+ * risky operation so a hard hang still leaves evidence.
++ * OPD2407 bring-up breadcrumb: name the risky step just before it runs, so a
++ * hard hang still leaves its last line in the log and, with ramoops, in
++ * pstore.  This used to filp_open()/vfs_fsync() a fixed file under /root:
++ * that is blocking filesystem IO from probe and attach (attach still holds
++ * init_mutexs[tab_id]), it fails silently when the path is missing or the
++ * root is read-only, and it does not survive the bus hang it was written for.
++ * Dynamic debug turns the sequence back on: dyndbg="func xbc +p".
 + */
 +static void xbc(const char *msg)
 +{
-+	struct file *f = filp_open("/root/iommu-test/bc.log",
-+				   O_WRONLY | O_CREAT | O_APPEND, 0600);
-+
-+	if (!IS_ERR(f)) {
-+		kernel_write(f, msg, strlen(msg), &f->f_pos);
-+		vfs_fsync(f, 0);
-+		filp_close(f, NULL);
-+	}
-+	pr_info("XAGA-BC: %s", msg);
++	pr_debug("XAGA-BC: %s", msg);
 +}
 +#include <linux/interrupt.h>
 +#include <linux/io.h>
@@ -497,7 +463,16 @@
 +EXPORT_SYMBOL_GPL(mtk_iommu_mt6895_fault_hook);
 +
 +static bool pd_sta[MM_IOMMU_NUM];
-+static spinlock_t tlb_locks[MM_IOMMU_NUM];
++/*
++ * One lock for pd_sta, shared by the genpd notifier and by every reader of
++ * the array.  This used to be tlb_locks[MM_IOMMU_NUM], filled in probe with
++ * `tlb_locks[i] = data->tlb_lock`: that copies the lock, so the notifier
++ * serialised against a lock nobody else took, while the TLB flush paths took
++ * the original.  The domain could then go down between the pd_sta check and
++ * the MMU register write (or the check could pass while the flush was
++ * skipped), and CONFIG_DEBUG_SPINLOCK warns about the copy.
++ */
++static DEFINE_SPINLOCK(pd_sta_lock);
 +static struct notifier_block mtk_pd_notifiers[MM_IOMMU_NUM];
 +static bool hypmmu_type2_en;
 +static struct mutex init_mutexs[PGTBALE_NUM];
@@ -633,7 +608,7 @@
 +		return SMC_IOMMU_FAIL;
 +	}
 +
-+	pr_info("XAGA-IOMMU-SEC: bk_init type=%u id=%u cmd=0x%lx ret=0\n",
++	pr_debug("XAGA-IOMMU-SEC: bk_init type=%u id=%u cmd=0x%lx ret=0\n",
 +		type, id, cmd);
 +	return SMC_IOMMU_SUCCESS;
 +}
@@ -657,7 +632,7 @@
 +		return SMC_IOMMU_FAIL;
 +	}
 +
-+	pr_info("XAGA-IOMMU-SEC: bk_irq_en type=%u id=%u en=%lu cmd=0x%lx ret=0\n",
++	pr_debug("XAGA-IOMMU-SEC: bk_irq_en type=%u id=%u en=%lu cmd=0x%lx ret=0\n",
 +		type, id, en, cmd);
 +	return SMC_IOMMU_SUCCESS;
 +}
@@ -1116,17 +1091,25 @@
 +static __maybe_unused bool mtk_iommu_power_get(struct mtk_iommu_data *data)
 +{
 +	bool has_pm = !!data->dev->pm_domain;
++	bool ret = true;
++	unsigned long flags;
 +
 +	if (has_pm && !MTK_IOMMU_HAS_FLAG(data->plat_data, IOMMU_CLK_AO_EN)) {
-+		if ((data->plat_data->iommu_type == MM_IOMMU &&
-+			pd_sta[data->plat_data->iommu_id] == POWER_OFF_STA) ||
-+			(data->plat_data->iommu_type != MM_IOMMU &&
-+			pm_runtime_get_if_in_use(data->dev) <= 0)) {
-+			return false;
++		if (data->plat_data->iommu_type == MM_IOMMU) {
++			/* Read pd_sta under the lock the notifier takes, so the
++			 * power check and the caller's register access cannot
++			 * straddle a power-off notification.
++			 */
++			spin_lock_irqsave(&pd_sta_lock, flags);
++			if (pd_sta[data->plat_data->iommu_id] == POWER_OFF_STA)
++				ret = false;
++			spin_unlock_irqrestore(&pd_sta_lock, flags);
++		} else if (pm_runtime_get_if_in_use(data->dev) <= 0) {
++			ret = false;
 +		}
 +	}
 +
-+	return true;
++	return ret;
 +}
 +
 +/**
@@ -1174,14 +1157,22 @@
 +static inline void mtk_iommu_isr_setup(struct mtk_iommu_data *data, unsigned long enable)
 +{
 +	bool has_pm = !!data->dev->pm_domain;
++	unsigned long flags;
 +
 +	pr_info("%s, iommu:(%d,%d), enable:%d\n", __func__,
 +		data->plat_data->iommu_type, data->plat_data->iommu_id, enable);
 +	if (has_pm && !MTK_IOMMU_HAS_FLAG(data->plat_data, IOMMU_CLK_AO_EN)) {
-+		if ((data->plat_data->iommu_type == MM_IOMMU &&
-+			pd_sta[data->plat_data->iommu_id] == POWER_OFF_STA) ||
-+			(data->plat_data->iommu_type != MM_IOMMU &&
-+			pm_runtime_get_if_in_use(data->dev) <= 0)) {
++		if (data->plat_data->iommu_type == MM_IOMMU) {
++			bool off;
++
++			spin_lock_irqsave(&pd_sta_lock, flags);
++			off = pd_sta[data->plat_data->iommu_id] == POWER_OFF_STA;
++			spin_unlock_irqrestore(&pd_sta_lock, flags);
++			if (off) {
++				pr_info("%s, power off:%s\n", __func__, dev_name(data->dev));
++				return;
++			}
++		} else if (pm_runtime_get_if_in_use(data->dev) <= 0) {
 +			pr_info("%s, power off:%s\n", __func__, dev_name(data->dev));
 +			return;
 +		}
@@ -1276,21 +1267,26 @@
 +/* Notice!!: Before use it, must be ensure mtcmos is on */
 +static void mtk_iommu_tlb_flush_all(struct mtk_iommu_data *data)
 +{
++	unsigned long flags;
 +	int iommu_ids = 0;
 +	struct list_head *head = data->hw_list;
 +
 +	for_each_m4u(data, head) {
 +		bool has_pm = !!data->dev->pm_domain;
++		bool off;
 +
 +		if (has_pm && !MTK_IOMMU_HAS_FLAG(data->plat_data, IOMMU_CLK_AO_EN)) {
-+			if ((data->plat_data->iommu_type == MM_IOMMU &&
-+				pd_sta[data->plat_data->iommu_id] == POWER_OFF_STA) ||
-+				(data->plat_data->iommu_type != MM_IOMMU &&
-+				pm_runtime_get_if_in_use(data->dev) <= 0)) {
-+				if (data->plat_data->iommu_type == MM_IOMMU)
++			if (data->plat_data->iommu_type == MM_IOMMU) {
++				spin_lock_irqsave(&pd_sta_lock, flags);
++				off = pd_sta[data->plat_data->iommu_id] == POWER_OFF_STA;
++				spin_unlock_irqrestore(&pd_sta_lock, flags);
++				if (off) {
 +					dev_warn_ratelimited(data->dev,
 +						"MM TLB flush all skipped, id %d powered off\n",
 +						data->plat_data->iommu_id);
++					continue;
++				}
++			} else if (pm_runtime_get_if_in_use(data->dev) <= 0) {
 +				continue;
 +			}
 +		}
@@ -1298,6 +1294,13 @@
 +		iommu_ids |= MTK_IOMMU_ID_FLAG(data->plat_data->iommu_type,
 +						data->plat_data->iommu_id);
 +
++		/*
++		 * The invalidate/CPE_DONE register group is shared with the
++		 * range flush, which holds data->tlb_lock around it.  Taking the
++		 * same lock here keeps one side from clearing CPE_DONE under
++		 * the other (false timeout or false done).
++		 */
++		spin_lock_irqsave(&data->tlb_lock, flags);
 +		writel_relaxed(F_INVLD_EN1 | F_INVLD_EN0,
 +			       data->base + data->plat_data->inv_sel_reg);
 +
@@ -1327,6 +1330,7 @@
 +			writel_relaxed(0, data->base + REG_MMU_CPE_DONE);
 +		}
 +skip_polling:
++		spin_unlock_irqrestore(&data->tlb_lock, flags);
 +		if (has_pm && !MTK_IOMMU_HAS_FLAG(data->plat_data, IOMMU_CLK_AO_EN) &&
 +			data->plat_data->iommu_type != MM_IOMMU)
 +			pm_runtime_put(data->dev);
@@ -1352,14 +1356,21 @@
 +
 +		spin_lock_irqsave(&data->tlb_lock, flags);
 +		if (has_pm && !MTK_IOMMU_HAS_FLAG(data->plat_data, IOMMU_CLK_AO_EN)) {
-+			if ((data->plat_data->iommu_type == MM_IOMMU &&
-+				pd_sta[data->plat_data->iommu_id] == POWER_OFF_STA) ||
-+				(data->plat_data->iommu_type != MM_IOMMU &&
-+				pm_runtime_get_if_in_use(data->dev) <= 0)) {
-+				if (data->plat_data->iommu_type == MM_IOMMU)
++			if (data->plat_data->iommu_type == MM_IOMMU) {
++				bool off;
++
++				spin_lock(&pd_sta_lock);
++				off = pd_sta[data->plat_data->iommu_id] ==
++					POWER_OFF_STA;
++				spin_unlock(&pd_sta_lock);
++				if (off) {
 +					dev_warn_ratelimited(data->dev,
 +						"MM TLB range flush skipped, id %d powered off\n",
 +						data->plat_data->iommu_id);
++					spin_unlock_irqrestore(&data->tlb_lock, flags);
++					continue;
++				}
++			} else if (pm_runtime_get_if_in_use(data->dev) <= 0) {
 +				spin_unlock_irqrestore(&data->tlb_lock, flags);
 +				continue;
 +			}
@@ -1395,7 +1406,13 @@
 +			 * could keep writing through the unmapped range.  Force the
 +			 * full flush on every platform as a fallback.
 +			 */
++			/*
++			 * flush_all takes data->tlb_lock itself, so drop it for
++			 * the fallback rather than deadlocking on ourselves.
++			 */
++			spin_unlock_irqrestore(&data->tlb_lock, flags);
 +			mtk_iommu_tlb_flush_all(data);
++			spin_lock_irqsave(&data->tlb_lock, flags);
 +		}
 +		/* Clear the CPE status */
 +		writel_relaxed(0, data->base + REG_MMU_CPE_DONE);
@@ -1792,7 +1809,7 @@
 +
 +				if (cl < MTK_LARB_NR_MAX) {
 +					lm = &data->larb_imu[cl];
-+					pr_info("XAGA-IOMMU-LARB: comm=%u sub=%u port=%u dev=%s mmu=0x%08x port_en=%d bank=%u\n",
++					pr_debug("XAGA-IOMMU-LARB: comm=%u sub=%u port=%u dev=%s mmu=0x%08x port_en=%d bank=%u\n",
 +						cl, sc, pt,
 +						lm->dev ? dev_name(lm->dev) : "(none)",
 +						lm->mmu,
@@ -1907,7 +1924,7 @@
 +
 +	if (data->plat_data->iommu_type != MM_IOMMU ||
 +	    MTK_IOMMU_HAS_FLAG(data->plat_data, SKIP_CFG_PORT)) {
-+		pr_info("XAGA-DOWN IOMMU config dev=%s enable=%d SKIP_CFG_PORT=%d type=%d ids[0]=0x%x larb=%d port=%d dom=%d\n",
++		pr_debug("XAGA-DOWN IOMMU config dev=%s enable=%d SKIP_CFG_PORT=%d type=%d ids[0]=0x%x larb=%d port=%d dom=%d\n",
 +			dev_name(dev), enable,
 +			MTK_IOMMU_HAS_FLAG(data->plat_data, SKIP_CFG_PORT),
 +			data->plat_data->iommu_type, fwspec->ids[0],
@@ -1925,7 +1942,7 @@
 +		region = data->plat_data->iova_region + domid;
 +		larb_mmu->bank[portid] = upper_32_bits(region->iova_base);
 +
-+		pr_info("XAGA-IOMMU: config %s iommu_dev:%s user_dev:%s larb:%d port:%d dom:%d bank:%d mmu:0x%x->0x%x\n",
++		pr_debug("XAGA-IOMMU: config %s iommu_dev:%s user_dev:%s larb:%d port:%d dom:%d bank:%d mmu:0x%x->0x%x\n",
 +			enable ? "enable" : "disable", dev_name(data->dev), dev_name(dev),
 +			larbid, portid, domid, larb_mmu->bank[portid],
 +			larb_mmu->mmu,
@@ -2080,7 +2097,7 @@
 +
 +
 +	xbc("A01 attach\n");
-+	pr_info("XAGA-DOWN IOMMU attach dev=%s iommu_id=%d type=%d tab=%d domid=%d ids[0]=0x%x larb=%d port=%d dma_range=%px\n",
++	pr_debug("XAGA-DOWN IOMMU attach dev=%s iommu_id=%d type=%d tab=%d domid=%d ids[0]=0x%x larb=%d port=%d dma_range=%pK\n",
 +		dev_name(dev), data->plat_data->iommu_id, data->plat_data->iommu_type,
 +		tab_id, domid, fwspec->ids[0], MTK_M4U_TO_LARB(fwspec->ids[0]),
 +		MTK_M4U_TO_PORT(fwspec->ids[0]), dev->dma_range_map);
@@ -2124,7 +2141,7 @@
 +		xbc("A03 write-ttbr\n");
 +		writel(dom->cfg.arm_v7s_cfg.ttbr & MMU_PT_ADDR_MASK,
 +		       data->base + REG_MMU_PT_BASE_ADDR);
-+		pr_info("XAGA-IOMMU: %s, iommu_dev:%s(%d,%d), user_dev:%s, pgtable:0x%lx -- 0x%x -- 0x%x, tab_id:%d\n",
++		pr_debug("XAGA-IOMMU: %s, iommu_dev:%s(%d,%d), user_dev:%s, pgtable:0x%lx -- 0x%x -- 0x%x, tab_id:%d\n",
 +			__func__, dev_name(data->dev), data->plat_data->iommu_type,
 +			data->plat_data->iommu_id, dev_name(dev), (unsigned long)dom->cfg.arm_v7s_cfg.ttbr,
 +			dom->cfg.arm_v7s_cfg.ttbr, readl_relaxed(data->base + REG_MMU_PT_BASE_ADDR),
@@ -2390,7 +2407,7 @@
 +	int i;
 +
 +	xbc("H01 hw-init\n");
-+	pr_info("XAGA-IOMMU: hw_init iommu_dev:%s type:%d id:%d base:0x%px\n",
++	pr_debug("XAGA-IOMMU: hw_init iommu_dev:%s type:%d id:%d base:%pK\n",
 +		dev_name(data->dev), data->plat_data->iommu_type,
 +		data->plat_data->iommu_id, data->base);
 +
@@ -2511,14 +2528,18 @@
 +{
 +	unsigned long lock_flags;
 +
-+	spin_lock_irqsave(&tlb_locks[nb->priority], lock_flags);
++	/* nb->priority is the iommu_id, see mtk_iommu_probe(). */
++	if (nb->priority >= MM_IOMMU_NUM)
++		return NOTIFY_DONE;
++
++	spin_lock_irqsave(&pd_sta_lock, lock_flags);
 +
 +	if (flags == GENPD_NOTIFY_ON)
 +		pd_sta[nb->priority] = POWER_ON_STA;
 +	else if (flags == GENPD_NOTIFY_PRE_OFF)
 +		pd_sta[nb->priority] = POWER_OFF_STA;
 +
-+	spin_unlock_irqrestore(&tlb_locks[nb->priority], lock_flags);
++	spin_unlock_irqrestore(&pd_sta_lock, lock_flags);
 +
 +	return NOTIFY_OK;
 +}
@@ -3233,12 +3254,16 @@
 +		 * and unmap then keep stale translations, and a device can keep
 +		 * writing through an IOVA that was unmapped and freed.
 +		 */
++		unsigned long pd_flags;
++
++		spin_lock_irqsave(&pd_sta_lock, pd_flags);
 +		if (MTK_IOMMU_HAS_FLAG(data->plat_data, SAME_SUBSYS)) {
 +			pd_sta[DISP_IOMMU] = POWER_ON_STA;
 +			pd_sta[MDP_IOMMU] = POWER_ON_STA;
 +		} else {
 +			pd_sta[data->plat_data->iommu_id] = POWER_ON_STA;
 +		}
++		spin_unlock_irqrestore(&pd_sta_lock, pd_flags);
 +		dev_info(dev,
 +			 "runtime PM on, pd_sta seeded (type %d id %d)\n",
 +			 data->plat_data->iommu_type,
@@ -3264,7 +3289,7 @@
 +	xbc("P12 iommu-register\n");
 +	ret = iommu_device_register(&data->iommu, &mtk_iommu_ops, dev);
 +	if (ret)
-+		goto out_list_del;
++		goto out_sysfs_remove;
 +
 +	xbc("P13 component-add\n");
 +	if (data->plat_data->iommu_type == MM_IOMMU &&
@@ -3272,7 +3297,7 @@
 +		ret = component_master_add_with_match(dev, &mtk_iommu_com_ops,
 +						      match);
 +		if (ret)
-+			goto out_list_del;
++			goto out_device_unregister;
 +	}
 +
 +	/* register the notifier for power domain just for mm_iommu */
@@ -3284,6 +3309,9 @@
 +
 +		/* defaut power on,if larbs has the node "init-power-on" */
 +		if (disp_power_on) {
++			unsigned long pd_flags;
++
++			spin_lock_irqsave(&pd_sta_lock, pd_flags);
 +			if (MTK_IOMMU_HAS_FLAG(data->plat_data, SAME_SUBSYS)) {
 +				pd_sta[DISP_IOMMU] = POWER_ON_STA;
 +				pd_sta[MDP_IOMMU] = POWER_ON_STA;
@@ -3292,11 +3320,11 @@
 +			} else {
 +				pd_sta[iommu_id] = POWER_ON_STA;
 +			}
++			spin_unlock_irqrestore(&pd_sta_lock, pd_flags);
 +		}
 +
 +		xbc("P14 genpd-notifier\n");
 +		r = dev_pm_genpd_add_notifier(dev, &mtk_pd_notifiers[iommu_id]);
-+		tlb_locks[iommu_id] = data->tlb_lock;
 +		pr_info("%s add_notifier dev:%s, disp_power_on:%d, iommu:%d\n",
 +			__func__, dev_name(dev), disp_power_on, iommu_id);
 +		if (r)
@@ -3311,13 +3339,26 @@
 +	return ret;
 +
 +
-+out_list_del:
-+	list_del(&data->list);
++	/*
++	 * Unwind in reverse order of acquisition.  The labels are entered at
++	 * the step that failed, never above it: an earlier version sent the
++	 * sysfs_add failure to a label that first called
++	 * iommu_device_unregister() on a device that had never been registered,
++	 * which does device_del()/list_del() on uninitialised lists and oopses.
++	 * component_master_add_with_match() failure needs no explicit match
++	 * free: the match and the of_node references it holds are devres
++	 * managed and released when the failed probe drops its resources.
++	 */
++out_device_unregister:
 +	iommu_device_unregister(&data->iommu);
 +out_sysfs_remove:
 +	iommu_device_sysfs_remove(&data->iommu);
++out_list_del:
++	list_del(&data->list);
 +out_link_remove:
-+	device_link_remove(data->smicomm_dev, dev);
++	/* smicomm_dev is unset on the PERI/APU skip_smi path */
++	if (data->smicomm_dev)
++		device_link_remove(data->smicomm_dev, dev);
 +out_runtime_disable:
 +	pm_runtime_disable(dev);
 +	return ret;
@@ -4336,36 +4377,6 @@
 +#endif
 +
 +#endif
---- a/drivers/iommu/mtk_iommu_mt6895.mod.c
-+++ b/drivers/iommu/mtk_iommu_mt6895.mod.c
-@@ -0,0 +1,27 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+#ifdef CONFIG_MODULE_UNLOAD
-+	.exit = cleanup_module,
-+#endif
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+KSYMTAB_DATA(mtk_iommu_mt6895_fault_hook, "");
-+SYMBOL_FLAGS(mtk_iommu_mt6895_fault_hook, 0x01);
-+KSYMTAB_FUNC(mtee_iova_to_phys, "");
-+SYMBOL_FLAGS(mtee_iova_to_phys, 0x01);
-+KSYMTAB_FUNC(dev_is_normal_region, "");
-+SYMBOL_FLAGS(dev_is_normal_region, 0x01);
-+KSYMTAB_FUNC(mtk_iommu_dbg_hang_detect, "");
-+SYMBOL_FLAGS(mtk_iommu_dbg_hang_detect, 0x01);
-+
-+MODULE_INFO(depends, "");
-+
 --- a/drivers/memory/mtk-smi.c
 +++ b/drivers/memory/mtk-smi.c
 @@ -33,6 +33,7 @@
@@ -4482,7 +4493,7 @@
  	{}
  };
  MODULE_DEVICE_TABLE(of, mtk_smi_common_of_ids);
-@@ -936,13 +1008,12 @@
+@@ -936,14 +1008,13 @@
  	if (ret)
  		return ret;
  

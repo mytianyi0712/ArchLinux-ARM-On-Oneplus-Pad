@@ -52,26 +52,46 @@
 #include "regs/mtk_cam-seninf-csi0-dphy.h"
 
 #define SENINF_NUM_CLKS	6
-#define SENINF_PAD_SINK	0
-#define SENINF_PAD_SRC	1
-#define SENINF_NUM_PADS	2
 
-/* Port 2 register layout, see vendor mtk_cam_seninf_init_iomem(). */
-#define SENINF5_IF		0x4200
-#define SENINF5_CSI2		0x4a00
-#define PORT2_CSI_RX_ANA	0x10000
-#define PORT2_CSI_RX_ANAB	0x11000
-#define PORT2_DPHY_TOP		0x12000
-#define PORT2_MAC_TOP		0x14000
-#define PORT2_MAC_CSI		0x15000
-#define SENINF_MUX1		0x0d00
+/*
+ * DT graph port layout:
+ *
+ *   port 0 = rear sensor  (CSI port 2)
+ *   port 1 = front sensor (CSI port 0)
+ *   port 2 = CAMSV_B (id 1, cam-mux 8)
+ *   port 3 = CAMSV_C (id 2, cam-mux 16)
+ *
+ * The simple libcamera pipeline follows every source pad of a subdev when
+ * the subdev does not implement the (still experimental) V4L2 streams
+ * routing API.  Two cameras behind one 4-pad entity would therefore both
+ * resolve to the first source pad.  Instead each port is exposed as its own
+ * two-pad subdev, so the breadth-first search can only reach the CAMSV that
+ * belongs to the sensor it started from.
+ */
+#define SENINF_DT_PORT_SINK_REAR	0
+#define SENINF_DT_PORT_SINK_FRONT	1
+#define SENINF_DT_PORT_SRC_REAR		2
+#define SENINF_DT_PORT_SRC_FRONT	3
+#define SENINF_DT_NUM_PORTS		4
+#define SENINF_NUM_PORTS		2
+
+/* Media pads of one per-port subdev. */
+#define SENINF_PORT_PAD_SINK	0
+#define SENINF_PORT_PAD_SRC	1
+#define SENINF_PORT_NUM_PADS	2
+
+/* SENINF register windows, see vendor mtk_cam_seninf_init_iomem(). */
+#define SENINF_IF_STRIDE	0x1000
+#define SENINF_IF_BASE		0x0200	/* SENINF index 0 (SENINF_1) */
+#define SENINF_CSI2_BASE	0x0a00
+#define SENINF_MUX_BASE		0x0d00	/* mux 0 (SENINF_MUX1) */
+#define SENINF_MUX_STRIDE	0x1000
 #define SENINF_CAMMUX0		0x17000
 #define CAM_MUX_GCSR		0x17f00
 
 /*
- * The SENINF cam-mux that feeds the CAMSV we are bound to: cam-mux k lives at
- * 0x17000 + 0x40 * k.  CAMSV_A (camsv1) is cam-mux 0, CAMSV_B (camsv2) is 8
- * (vendor DT: mediatek,cammux-id = <8>).
+ * Legacy module parameter, kept so the r215 boot script (which passes
+ * cammux_id=8) still loads.  The cam-mux is now selected per route.
  */
 static int cammux_id;
 module_param(cammux_id, int, 0644);
@@ -111,27 +131,54 @@ MODULE_PARM_DESC(cammux_id, "SENINF cam-mux feeding the bound CAMSV (0 = camsv1,
 	writel((val), (u32 __iomem *)((char __iomem *)(base) + (reg))); \
 } while (0)
 
+/**
+ * struct mtk_seninf_port - one CSI receiver port of the SENINF block
+ *
+ * The two camera ports differ only in their register windows and in the
+ * crossbar resources (SENINF instance, mux block, cam-mux) they use.  All
+ * of the programming sequences are shared.
+ */
+struct mtk_seninf;
+
+struct mtk_seninf_port {
+	struct mtk_seninf *parent;
+	const char *name;
+	unsigned int csi_port;	/* CSI port number: 0 (front), 2 (rear) */
+	unsigned int dt_sink;	/* DT graph port of the sensor endpoint */
+	unsigned int dt_src;	/* DT graph port of the CAMSV endpoint */
+	unsigned int seninf_idx;	/* SENINF_1 = 0, SENINF_5 = 4 */
+	unsigned int mux_idx;	/* SENINF_MUXn index, 0-based */
+	unsigned int cammux;	/* cam-mux block, 0 (CAMSV_A) / 8 (CAMSV_B) */
+	u32 mux_vr;		/* mux_vr seen by the cam-mux src selector */
+
+	void __iomem *if_ctrl;
+	void __iomem *if_csi2;
+	void __iomem *csi_rx_ana;
+	void __iomem *csi_rx_anab;	/* second PHY half, AFIFO flush */
+	void __iomem *dphy_top;
+	void __iomem *mac_top;
+	void __iomem *mac_csi;
+
+	struct device_node *sensor_np;
+	struct i2c_client *sensor_client;
+	struct v4l2_subdev *sensor_sd;
+	struct v4l2_mbus_framefmt fmt;
+	bool streaming;
+
+	/* One media entity per port; pads: 0 = sink, 1 = source. */
+	struct v4l2_subdev sd;
+	struct media_pad pads[SENINF_PORT_NUM_PADS];
+};
+
 struct mtk_seninf {
 	struct device *dev;
 	void __iomem *base;
 	void __iomem *ana;
-	void __iomem *if_ctrl;		/* SENINF5 */
-	void __iomem *if_csi2;		/* SENINF5 CSI2 */
-	void __iomem *csi_rx_ana;	/* port 2 CDPHY */
-	void __iomem *csi_rx_anab;	/* port 2B, only for AFIFO flush */
-	void __iomem *dphy_top;		/* port 2 DPHY */
-	void __iomem *mac_top;
-	void __iomem *mac_csi;
-	void __iomem *cam_mux_gcsr;
-	u32 cammux;			/* SENINF_CAMMUX0 + 0x40 * cammux_id */
+	struct mtk_seninf_port ports[SENINF_NUM_PORTS];
 	struct clk_bulk_data clks[SENINF_NUM_CLKS];
 	int irq;
 	struct dentry *debugfs;
-	struct device_node *sensor_np;
-	struct i2c_client *sensor_client;
-	struct v4l2_subdev *sensor_sd;
 	struct device *pd[2];		/* cam-main, csi-rx (attached by id) */
-	bool streaming;
 	u32 last_irq;
 	u32 last_rcv;
 	u32 last_frames;
@@ -143,13 +190,10 @@ struct mtk_seninf {
 	char dbg_buf[8192];
 	size_t dbg_len;
 
-	/* media controller graph, shared with the sensor and CAMSV */
+	/* media controller graph, shared with the sensors and CAMSVs */
 	struct media_device media_dev;
 	struct v4l2_device v4l2_dev;
-	struct v4l2_subdev subdev;
-	struct media_pad pads[SENINF_NUM_PADS];
 	struct v4l2_async_notifier notifier;
-	struct v4l2_mbus_framefmt fmt;
 };
 
 static const char *const mtk_seninf_clk_names[SENINF_NUM_CLKS] = {
@@ -263,28 +307,28 @@ static void mtk_port2_phyA_cal_one(void __iomem *base)
 	SENINF_BITS(base, CDPHY_RX_ANA_8, RG_CSI0_RESERVE, 0x400);
 }
 
-static void mtk_port2_phyA_cal(struct mtk_seninf *priv)
+static void mtk_port2_phyA_cal(struct mtk_seninf_port *p)
 {
-	/* Port 2 is a 4D1C port: both PHY halves take part. */
-	mtk_port2_phyA_cal_one(priv->csi_rx_ana);
-	mtk_port2_phyA_cal_one(priv->csi_rx_anab);
+	/* Every camera port is a 4D1C port: both PHY halves take part. */
+	mtk_port2_phyA_cal_one(p->csi_rx_ana);
+	mtk_port2_phyA_cal_one(p->csi_rx_anab);
 
 	/*
 	 * Vendor csirx_phyA_setting() programs the async-FIFO dummy-valid
 	 * generator on the A half only, from the computed data rate
 	 * (< 4 Gbps, multi-lane case).
 	 */
-	SENINF_BITS(priv->csi_rx_ana, CDPHY_RX_ANA_SETTING_1,
+	SENINF_BITS(p->csi_rx_ana, CDPHY_RX_ANA_SETTING_1,
 		    RG_CSI0_ASYNC_OPTION, 0x4);
-	SENINF_BITS(priv->csi_rx_ana, CDPHY_RX_ANA_SETTING_1,
+	SENINF_BITS(p->csi_rx_ana, CDPHY_RX_ANA_SETTING_1,
 		    RG_AFIFO_DUMMY_VALID_NUM, 0x3);
-	SENINF_BITS(priv->csi_rx_ana, CDPHY_RX_ANA_SETTING_1,
+	SENINF_BITS(p->csi_rx_ana, CDPHY_RX_ANA_SETTING_1,
 		    RG_AFIFO_DUMMY_VALID_EN, 0x1);
-	SENINF_BITS(priv->csi_rx_ana, CDPHY_RX_ANA_SETTING_1,
+	SENINF_BITS(p->csi_rx_ana, CDPHY_RX_ANA_SETTING_1,
 		    RG_AFIFO_DUMMY_VALID_PREPARE_NUM, 0x4);
-	SENINF_BITS(priv->csi_rx_ana, CDPHY_RX_ANA_SETTING_1,
+	SENINF_BITS(p->csi_rx_ana, CDPHY_RX_ANA_SETTING_1,
 		    AFIFO_DUMMY_VALID_GAP_NUM, 0x4);
-	SENINF_BITS(priv->csi_rx_ana, CDPHY_RX_ANA_SETTING_0,
+	SENINF_BITS(p->csi_rx_ana, CDPHY_RX_ANA_SETTING_0,
 		    CSR_ASYNC_FIFO_GATING_SEL, 0x2);
 }
 
@@ -316,15 +360,15 @@ static void mtk_port2_phy_power_one(void __iomem *base, bool en)
 	udelay(1);
 }
 
-static void mtk_port2_phy_power(struct mtk_seninf *priv, bool en)
+static void mtk_port2_phy_power(struct mtk_seninf_port *p, bool en)
 {
-	mtk_port2_phy_power_one(priv->csi_rx_ana, en);
-	mtk_port2_phy_power_one(priv->csi_rx_anab, en);
+	mtk_port2_phy_power_one(p->csi_rx_ana, en);
+	mtk_port2_phy_power_one(p->csi_rx_anab, en);
 }
 
-static void mtk_port2_dphy_params(struct mtk_seninf *priv)
+static void mtk_port2_dphy_params(struct mtk_seninf_port *p)
 {
-	void __iomem *base = priv->dphy_top;
+	void __iomem *base = p->dphy_top;
 	/* HI846 vendor csi_param: settle 0x1a, clk settle 0x9, trail 0x10. */
 	const u32 settle_dt = 0x1a;
 	const u32 settle_ck = 0x9;
@@ -405,11 +449,11 @@ static void mtk_port2_dphy_params(struct mtk_seninf *priv)
 		    RG_DPHY_RX_LC1_HS_PREPARE_EN, 0x1);
 }
 
-static void mtk_port2_mac_top(struct mtk_seninf *priv)
+static void mtk_port2_mac_top(struct mtk_seninf_port *p)
 {
-	void __iomem *base = priv->mac_top;
+	void __iomem *base = p->mac_top;
 
-	/* port 2 is not a split port */
+	/* Neither camera port is a split port. */
 	SENINF_BITS(base, CSIRX_MAC_TOP_CTRL, RG_8PIX_SHARE_16PIX_DATA,
 		    top_share16 ? 1 : 0);
 	SENINF_BITS(base, CSIRX_MAC_TOP_PHY_CTRL_CSI0,
@@ -420,14 +464,14 @@ static void mtk_port2_mac_top(struct mtk_seninf *priv)
 		    RG_PHY_SENINF_MUX0_CPHY_MODE, 0);
 }
 
-static void mtk_port2_mac_csi(struct mtk_seninf *priv)
+static void mtk_port2_mac_csi(struct mtk_seninf_port *p)
 {
-	void __iomem *base = priv->mac_csi;
+	void __iomem *base = p->mac_csi;
 	u32 dt0_before = SENINF_REG(base, CSIRX_MAC_CSI2_DT0);
 	u32 dt2_before = SENINF_REG(base, CSIRX_MAC_CSI2_DT2);
 
-	dev_info(priv->dev, "mac_csi before: dt0=0x%08x dt2=0x%08x\n",
-		 dt0_before, dt2_before);
+	dev_info(p->parent->dev, "%s mac_csi before: dt0=0x%08x dt2=0x%08x\n",
+		 p->name, dt0_before, dt2_before);
 
 	SENINF_BITS(base, CSIRX_MAC_CSI2_OPT, RG_CSI2_CPHY_SEL, 0);
 	SENINF_BITS(base, CSIRX_MAC_CSI2_EN, CSI2_LANE0_EN, 1);
@@ -489,16 +533,21 @@ static void mtk_port2_mac_csi(struct mtk_seninf *priv)
 	SENINF_SET(base, CSIRX_MAC_CSI2_SIZE_CHK_EXP0, 0);
 }
 
-static void mtk_port2_seninf_ctrl(struct mtk_seninf *priv)
+static void mtk_port2_seninf_ctrl(struct mtk_seninf_port *p)
 {
+	struct mtk_seninf *priv = p->parent;
 	u32 val;
 
-	/* TOP_CTRL2 bit 2: port 2 AFIFO pop split */
+	/*
+	 * Vendor mtk_cam_seninf_set_seninf_top_ctrl2(): bit N belongs to CSI
+	 * port N.  It splits the AFIFO pop from 1T to 2T.
+	 */
 	val = SENINF_REG(priv->base, SENINF_TOP_CTRL2);
-	SENINF_SET(priv->base, SENINF_TOP_CTRL2, val | BIT(2));
+	SENINF_SET(priv->base, SENINF_TOP_CTRL2,
+		   val | BIT(p->csi_port));
 
-	SENINF_BITS(priv->if_ctrl, SENINF_CSI2_CTRL, RG_SENINF_CSI2_EN, 1);
-	SENINF_BITS(priv->if_ctrl, SENINF_CTRL, SENINF_EN, 1);
+	SENINF_BITS(p->if_ctrl, SENINF_CSI2_CTRL, RG_SENINF_CSI2_EN, 1);
+	SENINF_BITS(p->if_ctrl, SENINF_CTRL, SENINF_EN, 1);
 }
 
 /*
@@ -506,9 +555,9 @@ static void mtk_port2_seninf_ctrl(struct mtk_seninf *priv)
  * routed into channel group 0.  Without this the SENINF block never
  * forwards the packets that the CSI2 MAC already receives.
  */
-static void mtk_port2_vc_ctrl(struct mtk_seninf *priv)
+static void mtk_port2_vc_ctrl(struct mtk_seninf_port *p)
 {
-	void __iomem *base = priv->if_csi2;
+	void __iomem *base = p->if_csi2;
 
 	SENINF_SET(base, SENINF_CSI2_S0_DI_CTRL, 0);
 	SENINF_SET(base, SENINF_CSI2_S1_DI_CTRL, 0);
@@ -526,13 +575,31 @@ static void mtk_port2_vc_ctrl(struct mtk_seninf *priv)
 }
 
 /*
- * MUX1: SENINF5 (index 4) -> mux_vr 0, pixel mode 3 (8-pixel/10-bit).
+ * Point top-level mux n at SENINF instance p->seninf_idx.  SENINF_TOP_MUX_CTRL_0
+ * holds four 5-bit source selectors, one per mux, at 8-bit stride.
+ */
+static void mtk_port2_top_mux(struct mtk_seninf_port *p)
+{
+	struct mtk_seninf *priv = p->parent;
+	u32 shift = p->mux_idx * 8;
+	u32 val;
+
+	val = SENINF_REG(priv->base, SENINF_TOP_MUX_CTRL_0);
+	val &= ~(0x1f << shift);
+	val |= (p->seninf_idx & 0x1f) << shift;
+	SENINF_SET(priv->base, SENINF_TOP_MUX_CTRL_0, val);
+}
+
+/*
+ * SENINF mux block -> mux_vr, pixel mode 3 (8-pixel/10-bit).
  * Mirrors vendor mtk_cam_seninf_mux() + _set_mux_ctrl() + _set_top_mux_ctrl()
  * + _set_mux_vc_split_all() for a single VC.
  */
-static void mtk_port2_mux1(struct mtk_seninf *priv)
+static void mtk_port2_mux1(struct mtk_seninf_port *p)
 {
-	void __iomem *mux = priv->base + SENINF_MUX1;
+	struct mtk_seninf *priv = p->parent;
+	void __iomem *mux = priv->base + SENINF_MUX_BASE +
+			    SENINF_MUX_STRIDE * p->mux_idx;
 	u32 tmp;
 
 	SENINF_BITS(mux, SENINF_MUX_CTRL_1, RG_SENINF_MUX_SRC_SEL,
@@ -552,16 +619,16 @@ static void mtk_port2_mux1(struct mtk_seninf *priv)
 	SENINF_BITS(mux, SENINF_MUX_VC_SEL0, RG_SENINF_MUX_B0_VC_SEL, 0);
 	SENINF_BITS(mux, SENINF_MUX_VC_SEL0, RG_SENINF_MUX_B0_VC_REF_EN, 1);
 
-	/* Top-level mux select: MUX1 source = SENINF5. */
-	SENINF_BITS(priv->base, SENINF_TOP_MUX_CTRL_0,
-		    RG_SENINF_MUX1_SRC_SEL, 4);
+	mtk_port2_top_mux(p);
 
 	SENINF_BITS(mux, SENINF_MUX_CTRL_0, SENINF_MUX_EN, 1);
 }
 
-static void mtk_port2_cammux0_page(struct mtk_seninf *priv, bool inner)
+static void mtk_port2_cammux0_page(struct mtk_seninf_port *p, bool inner)
 {
-	void __iomem *pcsr = priv->base + priv->cammux;
+	struct mtk_seninf *priv = p->parent;
+	void __iomem *pcsr = priv->base + SENINF_CAMMUX0 +
+			     0x40 * p->cammux;
 	void __iomem *gcsr = priv->base + CAM_MUX_GCSR;
 
 	/* inner = page 0, outer = page 1 */
@@ -589,24 +656,24 @@ static void mtk_port2_cammux0_page(struct mtk_seninf *priv, bool inner)
 	SENINF_BITS(pcsr, SENINF_CAM_MUX_PCSR_TAG_DT_SEL,
 		    RG_SENINF_CAM_MUX_TAG_DT_SEL_4N_0_EN, 1);
 
-	/* Source = mux_vr 0, expected 1280x720, pixel mode 3. */
+	/* Source = this mux's mux_vr, expected frame size, pixel mode 3. */
 	SENINF_BITS(pcsr, SENINF_CAM_MUX_PCSR_CTRL,
-		    RG_SENINF_CAM_MUX_PCSR_SRC_SEL, 0);
+		    RG_SENINF_CAM_MUX_PCSR_SRC_SEL, p->mux_vr);
 	SENINF_BITS(pcsr, SENINF_CAM_MUX_PCSR_CTRL,
-		    CAM_MUX_PCSR_NEXT_SRC_SEL, 0);
+		    CAM_MUX_PCSR_NEXT_SRC_SEL, p->mux_vr);
 	SENINF_BITS(pcsr, SENINF_CAM_MUX_PCSR_CTRL,
 		    RG_SENINF_CAM_MUX_PCSR_CHK_PIX_MODE, (u32)pix_mode);
 	SENINF_SET(pcsr, SENINF_CAM_MUX_PCSR_CHK_CTL,
-		   (priv->fmt.height << 16) | priv->fmt.width);
+		   (p->fmt.height << 16) | p->fmt.width);
 
 	SENINF_BITS(pcsr, SENINF_CAM_MUX_PCSR_CTRL,
 		    RG_SENINF_CAM_MUX_PCSR_EN, 1);
 }
 
-static void mtk_port2_cammux0(struct mtk_seninf *priv)
+static void mtk_port2_cammux0(struct mtk_seninf_port *p)
 {
-	mtk_port2_cammux0_page(priv, false);
-	mtk_port2_cammux0_page(priv, true);
+	mtk_port2_cammux0_page(p, false);
+	mtk_port2_cammux0_page(p, true);
 }
 
 static void mtk_port2_phyA_lane_one(void __iomem *base, bool is_b)
@@ -631,18 +698,18 @@ static void mtk_port2_phyA_lane_one(void __iomem *base, bool is_b)
 		    is_b ? 0 : 1);
 }
 
-static void mtk_port2_phyA_lane(struct mtk_seninf *priv)
+static void mtk_port2_phyA_lane(struct mtk_seninf_port *p)
 {
-	mtk_port2_phyA_lane_one(priv->csi_rx_ana, false);
-	mtk_port2_phyA_lane_one(priv->csi_rx_anab, true);
+	mtk_port2_phyA_lane_one(p->csi_rx_ana, false);
+	mtk_port2_phyA_lane_one(p->csi_rx_anab, true);
 
 	/* Vendor csirx_phyA_setting() powers both PHY halves here. */
-	mtk_port2_phy_power(priv, true);
+	mtk_port2_phy_power(p, true);
 }
 
-static void mtk_port2_dphy_lanes(struct mtk_seninf *priv)
+static void mtk_port2_dphy_lanes(struct mtk_seninf_port *p)
 {
-	void __iomem *base = priv->dphy_top;
+	void __iomem *base = p->dphy_top;
 
 	SENINF_BITS(base, DPHY_RX_LANE_EN, DPHY_RX_LC0_EN, 1);
 	SENINF_BITS(base, DPHY_RX_LANE_EN, DPHY_RX_LC1_EN, 0);
@@ -658,13 +725,13 @@ static void mtk_port2_dphy_lanes(struct mtk_seninf *priv)
 	SENINF_BITS(base, DPHY_RX_LANE_SELECT, RG_DPHY_RX_LD2_SEL, 0);
 	SENINF_BITS(base, DPHY_RX_LANE_SELECT, RG_DPHY_RX_LD3_SEL, 4);
 
-	SENINF_BITS(priv->csi_rx_ana, CDPHY_RX_ASYM_AFIFO_CTRL_0,
+	SENINF_BITS(p->csi_rx_ana, CDPHY_RX_ASYM_AFIFO_CTRL_0,
 		    L0_AFIFO_FLUSH_EN, 0x1);
-	SENINF_BITS(priv->csi_rx_ana, CDPHY_RX_ASYM_AFIFO_CTRL_0,
+	SENINF_BITS(p->csi_rx_ana, CDPHY_RX_ASYM_AFIFO_CTRL_0,
 		    L1_AFIFO_FLUSH_EN, 0x1);
-	SENINF_BITS(priv->csi_rx_anab, CDPHY_RX_ASYM_AFIFO_CTRL_0,
+	SENINF_BITS(p->csi_rx_anab, CDPHY_RX_ASYM_AFIFO_CTRL_0,
 		    L0_AFIFO_FLUSH_EN, 0x1);
-	SENINF_BITS(priv->csi_rx_anab, CDPHY_RX_ASYM_AFIFO_CTRL_0,
+	SENINF_BITS(p->csi_rx_anab, CDPHY_RX_ASYM_AFIFO_CTRL_0,
 		    L1_AFIFO_FLUSH_EN, 0x1);
 
 	SENINF_BITS(base, DPHY_RX_LANE_SELECT, DPHY_RX_CK_DATA_MUX_EN, 1);
@@ -674,17 +741,17 @@ static void mtk_port2_dphy_lanes(struct mtk_seninf *priv)
 	SENINF_SET(base, DPHY_RX_IRQ_EN, 0xf);
 }
 
-static void mtk_port2_reset(struct mtk_seninf *priv)
+static void mtk_port2_reset(struct mtk_seninf_port *p)
 {
-	SENINF_BITS(priv->if_ctrl, SENINF_CSI2_CTRL, SENINF_CSI2_SW_RST, 1);
+	SENINF_BITS(p->if_ctrl, SENINF_CSI2_CTRL, SENINF_CSI2_SW_RST, 1);
 	udelay(1);
-	SENINF_BITS(priv->if_ctrl, SENINF_CSI2_CTRL, SENINF_CSI2_SW_RST, 0);
-	SENINF_BITS(priv->mac_top, CSIRX_MAC_TOP_CTRL, SENINF_TOP_SW_RST, 1);
+	SENINF_BITS(p->if_ctrl, SENINF_CSI2_CTRL, SENINF_CSI2_SW_RST, 0);
+	SENINF_BITS(p->mac_top, CSIRX_MAC_TOP_CTRL, SENINF_TOP_SW_RST, 1);
 	udelay(1);
-	SENINF_BITS(priv->mac_top, CSIRX_MAC_TOP_CTRL, SENINF_TOP_SW_RST, 0);
+	SENINF_BITS(p->mac_top, CSIRX_MAC_TOP_CTRL, SENINF_TOP_SW_RST, 0);
 }
 
-static int mtk_seninf_sensor_stream(struct mtk_seninf *priv, int on)
+static int mtk_seninf_sensor_stream(struct mtk_seninf_port *p, int on)
 {
 	struct v4l2_subdev_format fmt = {
 		.which = V4L2_SUBDEV_FORMAT_ACTIVE,
@@ -693,26 +760,26 @@ static int mtk_seninf_sensor_stream(struct mtk_seninf *priv, int on)
 	struct v4l2_subdev *sd;
 	int ret;
 
-	if (!priv->sensor_np)
+	if (!p->sensor_np)
 		return -ENODEV;
 
 	if (on)
-		fmt.format = priv->fmt;
+		fmt.format = p->fmt;
 
-	if (priv->sensor_sd) {
-		sd = priv->sensor_sd;
+	if (p->sensor_sd) {
+		sd = p->sensor_sd;
 	} else {
-		if (!priv->sensor_client) {
+		if (!p->sensor_client) {
 			struct device *d;
 
 			d = bus_find_device_by_of_node(&i2c_bus_type,
-						       priv->sensor_np);
+						       p->sensor_np);
 			if (!d)
 				return -EPROBE_DEFER;
-			priv->sensor_client = to_i2c_client(d);
+			p->sensor_client = to_i2c_client(d);
 		}
 
-		sd = i2c_get_clientdata(priv->sensor_client);
+		sd = i2c_get_clientdata(p->sensor_client);
 		if (!sd)
 			return -ENODEV;
 	}
@@ -722,48 +789,59 @@ static int mtk_seninf_sensor_stream(struct mtk_seninf *priv, int on)
 		if (ret)
 			return ret;
 		/* The sensor may have clamped the size to a supported mode. */
-		priv->fmt = fmt.format;
-		dev_info(priv->dev, "sensor format %ux%u code 0x%x\n",
-			 fmt.format.width, fmt.format.height, fmt.format.code);
+		p->fmt = fmt.format;
+		dev_info(p->parent->dev, "%s sensor format %ux%u code 0x%x\n",
+			 p->name, fmt.format.width, fmt.format.height,
+			 fmt.format.code);
 	}
 
 	return v4l2_subdev_call(sd, video, s_stream, on);
 }
 
-static void mtk_port2_dump_route(struct mtk_seninf *priv, const char *tag)
+static void mtk_port2_dump_route(struct mtk_seninf_port *p, const char *tag)
 {
-	u32 mux0 = SENINF_REG(priv->base, SENINF_MUX1 + SENINF_MUX_CTRL_0);
-	u32 mux1 = SENINF_REG(priv->base, SENINF_MUX1 + SENINF_MUX_CTRL_1);
+	struct mtk_seninf *priv = p->parent;
+	void __iomem *mux = priv->base + SENINF_MUX_BASE +
+			    SENINF_MUX_STRIDE * p->mux_idx;
+	void __iomem *pcsr = priv->base + SENINF_CAMMUX0 + 0x40 * p->cammux;
+	u32 mux0 = SENINF_REG(mux, SENINF_MUX_CTRL_0);
+	u32 mux1 = SENINF_REG(mux, SENINF_MUX_CTRL_1);
 	u32 top = SENINF_REG(priv->base, SENINF_TOP_MUX_CTRL_0);
-	u32 cam = SENINF_REG(priv->base, priv->cammux + SENINF_CAM_MUX_PCSR_CTRL);
-	u32 camopt = SENINF_REG(priv->base, priv->cammux + SENINF_CAM_MUX_PCSR_OPT);
+	u32 cam = SENINF_REG(pcsr, SENINF_CAM_MUX_PCSR_CTRL);
+	u32 camopt = SENINF_REG(pcsr, SENINF_CAM_MUX_PCSR_OPT);
 
-	dev_info(priv->dev, "route[%s]: mux0=0x%08x mux1=0x%08x top=0x%08x cam=0x%08x opt=0x%08x dt0=0x%08x dt2=0x%08x\n",
-		 tag, mux0, mux1, top, cam, camopt,
-		 SENINF_REG(priv->mac_csi, CSIRX_MAC_CSI2_DT0),
-		 SENINF_REG(priv->mac_csi, CSIRX_MAC_CSI2_DT2));
+	dev_info(priv->dev,
+		 "%s route[%s]: mux%u 0x%08x/0x%08x top=0x%08x cam=0x%08x opt=0x%08x dt0=0x%08x dt2=0x%08x\n",
+		 p->name, tag, p->mux_idx, mux0, mux1, top, cam, camopt,
+		 SENINF_REG(p->mac_csi, CSIRX_MAC_CSI2_DT0),
+		 SENINF_REG(p->mac_csi, CSIRX_MAC_CSI2_DT2));
 }
 
-static void mtk_port2_sample(struct mtk_seninf *priv)
+static void mtk_port2_sample(struct mtk_seninf_port *p)
 {
-	void __iomem *mux = priv->base + SENINF_MUX1;
-	void __iomem *pcsr = priv->base + priv->cammux;
+	struct mtk_seninf *priv = p->parent;
+	void __iomem *mux = priv->base + SENINF_MUX_BASE +
+			    SENINF_MUX_STRIDE * p->mux_idx;
+	void __iomem *pcsr = priv->base + SENINF_CAMMUX0 + 0x40 * p->cammux;
 
-	priv->last_irq = SENINF_REG(priv->mac_csi, CSIRX_MAC_CSI2_IRQ_STATUS);
-	priv->last_rcv = SENINF_REG(priv->mac_csi, CSIRX_MAC_CSI2_SIZE_CHK_RCV0);
-	priv->last_frames = SENINF_REG(priv->mac_csi, CSIRX_MAC_CSI2_LINE_FRAME_NUM);
+	priv->last_irq = SENINF_REG(p->mac_csi, CSIRX_MAC_CSI2_IRQ_STATUS);
+	priv->last_rcv = SENINF_REG(p->mac_csi, CSIRX_MAC_CSI2_SIZE_CHK_RCV0);
+	priv->last_frames = SENINF_REG(p->mac_csi,
+				       CSIRX_MAC_CSI2_LINE_FRAME_NUM);
 	priv->last_mux_size = SENINF_REG(mux, SENINF_MUX_SIZE);
 	priv->last_mux_pixcnt = SENINF_REG(mux, SENINF_MUX_PIX_CNT);
 	priv->last_mux_irq = SENINF_REG(mux, SENINF_MUX_IRQ_STATUS);
 	priv->last_cam0_res = SENINF_REG(pcsr, SENINF_CAM_MUX_PCSR_CHK_RES);
-	priv->last_cam0_err = SENINF_REG(pcsr, SENINF_CAM_MUX_PCSR_CHK_ERR_RES);
+	priv->last_cam0_err = SENINF_REG(pcsr,
+					 SENINF_CAM_MUX_PCSR_CHK_ERR_RES);
 }
 
-static int mtk_seninf_port2_start(struct mtk_seninf *priv)
+static int mtk_seninf_port2_start(struct mtk_seninf_port *p)
 {
+	struct mtk_seninf *priv = p->parent;
 	int ret;
 
-	if (priv->streaming)
+	if (p->streaming)
 		return 0;
 
 	ret = pm_runtime_get_sync(priv->dev);
@@ -772,63 +850,67 @@ static int mtk_seninf_port2_start(struct mtk_seninf *priv)
 		return ret;
 	}
 
-	mtk_port2_reset(priv);
-	mtk_port2_phyA_cal(priv);
-	mtk_port2_dphy_params(priv);
-	mtk_port2_mac_top(priv);
-	mtk_port2_mac_csi(priv);
-	mtk_port2_vc_ctrl(priv);
-	mtk_port2_seninf_ctrl(priv);
-	mtk_port2_phyA_lane(priv);
-	mtk_port2_dphy_lanes(priv);
-	mtk_port2_mux1(priv);
-	mtk_port2_cammux0(priv);
-	mtk_port2_dump_route(priv, "after-config");
+	mtk_port2_reset(p);
+	mtk_port2_phyA_cal(p);
+	mtk_port2_dphy_params(p);
+	mtk_port2_mac_top(p);
+	mtk_port2_mac_csi(p);
+	mtk_port2_vc_ctrl(p);
+	mtk_port2_seninf_ctrl(p);
+	mtk_port2_phyA_lane(p);
+	mtk_port2_dphy_lanes(p);
+	mtk_port2_mux1(p);
+	mtk_port2_cammux0(p);
+	mtk_port2_dump_route(p, "after-config");
 
 	/* Clear stale MAC status before the sensor starts. */
-	SENINF_SET(priv->mac_csi, CSIRX_MAC_CSI2_IRQ_STATUS, 0xffffffff);
+	SENINF_SET(p->mac_csi, CSIRX_MAC_CSI2_IRQ_STATUS, 0xffffffff);
 
-	ret = mtk_seninf_sensor_stream(priv, 1);
+	ret = mtk_seninf_sensor_stream(p, 1);
 	if (ret) {
-		dev_err(priv->dev, "sensor stream on failed: %d\n", ret);
-		mtk_port2_phy_power(priv, false);
-		SENINF_SET(priv->if_csi2, SENINF_CSI2_EN, 0);
+		dev_err(priv->dev, "%s sensor stream on failed: %d\n",
+			p->name, ret);
+		mtk_port2_phy_power(p, false);
+		SENINF_SET(p->if_csi2, SENINF_CSI2_EN, 0);
 		pm_runtime_put_sync(priv->dev);
 		return ret;
 	}
 
 	msleep(300);
-	mtk_port2_dump_route(priv, "after-stream");
-	mtk_port2_sample(priv);
+	mtk_port2_dump_route(p, "after-stream");
+	mtk_port2_sample(p);
 	dev_info(priv->dev,
-		 "port2 sample1: irq=0x%08x mux=0x%08x pix=0x%08x mxirq=0x%08x cam=0x%08x/%08x\n",
-		 priv->last_irq, priv->last_mux_size, priv->last_mux_pixcnt,
-		 priv->last_mux_irq, priv->last_cam0_res, priv->last_cam0_err);
+		 "%s sample1: irq=0x%08x mux=0x%08x pix=0x%08x mxirq=0x%08x cam=0x%08x/%08x\n",
+		 p->name, priv->last_irq, priv->last_mux_size,
+		 priv->last_mux_pixcnt, priv->last_mux_irq,
+		 priv->last_cam0_res, priv->last_cam0_err);
 
 	msleep(300);
-	mtk_port2_dump_route(priv, "final");
-	mtk_port2_sample(priv);
-	priv->streaming = true;
+	mtk_port2_dump_route(p, "final");
+	mtk_port2_sample(p);
+	p->streaming = true;
 
 	dev_info(priv->dev,
-		 "port2 up: irq=0x%08x mux=0x%08x (h=%u v=%u) pix=0x%08x mxirq=0x%08x cam=0x%08x/%08x frames=0x%08x\n",
-		 priv->last_irq, priv->last_mux_size,
+		 "%s up: irq=0x%08x mux=0x%08x (h=%u v=%u) pix=0x%08x mxirq=0x%08x cam=0x%08x/%08x frames=0x%08x\n",
+		 p->name, priv->last_irq, priv->last_mux_size,
 		 priv->last_mux_size & 0xffff, priv->last_mux_size >> 16,
 		 priv->last_mux_pixcnt, priv->last_mux_irq,
 		 priv->last_cam0_res, priv->last_cam0_err, priv->last_frames);
 	return 0;
 }
 
-static int mtk_seninf_port2_stop(struct mtk_seninf *priv)
+static int mtk_seninf_port2_stop(struct mtk_seninf_port *p)
 {
-	if (!priv->streaming)
+	struct mtk_seninf *priv = p->parent;
+
+	if (!p->streaming)
 		return 0;
 
-	mtk_seninf_sensor_stream(priv, 0);
-	mtk_port2_phy_power(priv, false);
-	SENINF_SET(priv->if_csi2, SENINF_CSI2_EN, 0);
-	SENINF_SET(priv->mac_csi, CSIRX_MAC_CSI2_IRQ_STATUS, 0xffffffff);
-	priv->streaming = false;
+	mtk_seninf_sensor_stream(p, 0);
+	mtk_port2_phy_power(p, false);
+	SENINF_SET(p->if_csi2, SENINF_CSI2_EN, 0);
+	SENINF_SET(p->mac_csi, CSIRX_MAC_CSI2_IRQ_STATUS, 0xffffffff);
+	p->streaming = false;
 	pm_runtime_put_sync(priv->dev);
 	return 0;
 }
@@ -843,49 +925,24 @@ struct mtk_seninf_async_subdev {
 static int mtk_seninf_init_state(struct v4l2_subdev *sd,
 				 struct v4l2_subdev_state *state)
 {
-	struct v4l2_subdev_route route = {
-		.sink_pad = SENINF_PAD_SINK,
-		.sink_stream = 0,
-		.source_pad = SENINF_PAD_SRC,
-		.source_stream = 0,
-		.flags = V4L2_SUBDEV_ROUTE_FL_ACTIVE,
-	};
-	struct v4l2_subdev_krouting routing = {
-		.len_routes = 1,
-		.num_routes = 1,
-		.routes = &route,
-	};
+	struct v4l2_mbus_framefmt *fmt;
+	unsigned int pad;
 
-	/*
-	 * v4l2_subdev_set_routing_with_fmt() also creates the per-stream
-	 * format entries for a V4L2_SUBDEV_FL_STREAMS sub-device, so the
-	 * formats must not be touched before it has run.
-	 */
-	return v4l2_subdev_set_routing_with_fmt(sd, state, &routing,
-						&mtk_seninf_default_fmt);
-}
+	for (pad = 0; pad < SENINF_PORT_NUM_PADS; pad++) {
+		fmt = v4l2_subdev_state_get_format(state, pad, 0);
+		if (!fmt)
+			return -EINVAL;
+		*fmt = mtk_seninf_default_fmt;
+	}
 
-static int mtk_seninf_set_routing(struct v4l2_subdev *sd,
-				  struct v4l2_subdev_state *state,
-				  enum v4l2_subdev_format_whence which,
-				  struct v4l2_subdev_krouting *routing)
-{
-	int ret;
-
-	ret = v4l2_subdev_routing_validate(sd, routing,
-					   V4L2_SUBDEV_ROUTING_ONLY_1_TO_1);
-	if (ret)
-		return ret;
-
-	return v4l2_subdev_set_routing_with_fmt(sd, state, routing,
-						&mtk_seninf_default_fmt);
+	return 0;
 }
 
 static int mtk_seninf_enum_mbus_code(struct v4l2_subdev *sd,
 				     struct v4l2_subdev_state *state,
 				     struct v4l2_subdev_mbus_code_enum *code)
 {
-	if (code->index || code->pad >= SENINF_NUM_PADS)
+	if (code->index || code->pad >= SENINF_PORT_NUM_PADS)
 		return -EINVAL;
 
 	code->code = MEDIA_BUS_FMT_SGRBG10_1X10;
@@ -901,7 +958,8 @@ static int mtk_seninf_enum_frame_size(struct v4l2_subdev *sd,
 		{ .width = 1632, .height = 1224 },
 	};
 
-	if (fse->index >= ARRAY_SIZE(sizes) || fse->pad >= SENINF_NUM_PADS)
+	if (fse->index >= ARRAY_SIZE(sizes) ||
+	    fse->pad >= SENINF_PORT_NUM_PADS)
 		return -EINVAL;
 	if (fse->code != MEDIA_BUS_FMT_SGRBG10_1X10)
 		return -EINVAL;
@@ -913,14 +971,29 @@ static int mtk_seninf_enum_frame_size(struct v4l2_subdev *sd,
 	return 0;
 }
 
+/* Return the port behind a DT graph port number. */
+static struct mtk_seninf_port *mtk_seninf_port_by_dt_port(struct mtk_seninf *priv,
+							  u32 port)
+{
+	unsigned int i;
+
+	for (i = 0; i < SENINF_NUM_PORTS; i++) {
+		if (port == priv->ports[i].dt_sink ||
+		    port == priv->ports[i].dt_src)
+			return &priv->ports[i];
+	}
+	return NULL;
+}
+
 static int mtk_seninf_set_fmt(struct v4l2_subdev *sd,
 			      struct v4l2_subdev_state *state,
 			      struct v4l2_subdev_format *fmt)
 {
-	struct mtk_seninf *priv = v4l2_get_subdevdata(sd);
+	struct mtk_seninf_port *p = v4l2_get_subdevdata(sd);
 	struct v4l2_mbus_framefmt *format, *other;
+	u32 other_pad;
 
-	if (fmt->pad >= SENINF_NUM_PADS)
+	if (fmt->pad >= SENINF_PORT_NUM_PADS)
 		return -EINVAL;
 
 	if (fmt->format.code != MEDIA_BUS_FMT_SGRBG10_1X10)
@@ -936,15 +1009,15 @@ static int mtk_seninf_set_fmt(struct v4l2_subdev *sd,
 		return -EINVAL;
 	*format = fmt->format;
 
-	/* SENINF is a bridge: both pads always carry the same format. */
-	other = v4l2_subdev_state_get_format(state,
-					     fmt->pad == SENINF_PAD_SINK ?
-					     SENINF_PAD_SRC : SENINF_PAD_SINK, 0);
+	/* SENINF is a bridge: both pads of this route carry one format. */
+	other_pad = fmt->pad == SENINF_PORT_PAD_SINK ?
+		    SENINF_PORT_PAD_SRC : SENINF_PORT_PAD_SINK;
+	other = v4l2_subdev_state_get_format(state, other_pad, 0);
 	if (other)
 		*other = fmt->format;
 
 	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE)
-		priv->fmt = fmt->format;
+		p->fmt = fmt->format;
 
 	return 0;
 }
@@ -953,24 +1026,24 @@ static int mtk_seninf_enable_streams(struct v4l2_subdev *sd,
 				     struct v4l2_subdev_state *state,
 				     u32 pad, u64 streams_mask)
 {
-	struct mtk_seninf *priv = v4l2_get_subdevdata(sd);
+	struct mtk_seninf_port *p = v4l2_get_subdevdata(sd);
 
-	if (pad != SENINF_PAD_SRC)
+	if (pad != SENINF_PORT_PAD_SRC)
 		return -EINVAL;
 
-	return mtk_seninf_port2_start(priv);
+	return mtk_seninf_port2_start(p);
 }
 
 static int mtk_seninf_disable_streams(struct v4l2_subdev *sd,
 				      struct v4l2_subdev_state *state,
 				      u32 pad, u64 streams_mask)
 {
-	struct mtk_seninf *priv = v4l2_get_subdevdata(sd);
+	struct mtk_seninf_port *p = v4l2_get_subdevdata(sd);
 
-	if (pad != SENINF_PAD_SRC)
+	if (pad != SENINF_PORT_PAD_SRC)
 		return -EINVAL;
 
-	return mtk_seninf_port2_stop(priv);
+	return mtk_seninf_port2_stop(p);
 }
 
 static const struct v4l2_subdev_pad_ops mtk_seninf_pad_ops = {
@@ -978,7 +1051,6 @@ static const struct v4l2_subdev_pad_ops mtk_seninf_pad_ops = {
 	.enum_frame_size = mtk_seninf_enum_frame_size,
 	.get_fmt = v4l2_subdev_get_fmt,
 	.set_fmt = mtk_seninf_set_fmt,
-	.set_routing = mtk_seninf_set_routing,
 	.enable_streams = mtk_seninf_enable_streams,
 	.disable_streams = mtk_seninf_disable_streams,
 	.link_validate = v4l2_subdev_link_validate_default,
@@ -992,8 +1064,25 @@ static const struct v4l2_subdev_internal_ops mtk_seninf_internal_ops = {
 	.init_state = mtk_seninf_init_state,
 };
 
+static int mtk_seninf_get_fwnode_pad(struct media_entity *entity,
+				     struct fwnode_endpoint *endpoint)
+{
+	struct v4l2_subdev *sd = media_entity_to_v4l2_subdev(entity);
+	struct mtk_seninf_port *p = v4l2_get_subdevdata(sd);
+
+	if (endpoint->id)
+		return -ENXIO;
+
+	if (endpoint->port == p->dt_sink)
+		return SENINF_PORT_PAD_SINK;
+	if (endpoint->port == p->dt_src)
+		return SENINF_PORT_PAD_SRC;
+
+	return -ENXIO;
+}
+
 static const struct media_entity_operations mtk_seninf_media_ops = {
-	.get_fwnode_pad = v4l2_subdev_get_fwnode_pad_1_to_1,
+	.get_fwnode_pad = mtk_seninf_get_fwnode_pad,
 	.link_validate = v4l2_subdev_link_validate,
 };
 
@@ -1030,26 +1119,32 @@ static int mtk_seninf_notifier_bound(struct v4l2_async_notifier *notifier,
 					       notifier);
 	struct mtk_seninf_async_subdev *asd =
 		container_of(asc, struct mtk_seninf_async_subdev, asc);
+	struct mtk_seninf_port *p = mtk_seninf_port_by_dt_port(priv, asd->port);
 	int ret;
 
-	dev_info(priv->dev, "%s bound to SENINF port %u\n",
-		 sd->entity.name, asd->port);
+	if (!p) {
+		dev_err(priv->dev, "no port for SENINF DT port %u\n", asd->port);
+		return -EINVAL;
+	}
 
-	if (asd->port == SENINF_PAD_SINK) {
-		priv->sensor_sd = sd;
-		ret = v4l2_create_fwnode_links_to_pad(sd,
-						      &priv->pads[SENINF_PAD_SINK],
-						      MEDIA_LNK_FL_IMMUTABLE |
-						      MEDIA_LNK_FL_ENABLED);
+	dev_info(priv->dev, "%s bound to SENINF %s DT port %u\n",
+		 sd->entity.name, p->name, asd->port);
+
+	if (asd->port == p->dt_sink) {
+		p->sensor_sd = sd;
+		ret = media_create_pad_link(&sd->entity, 0, &p->sd.entity,
+					    SENINF_PORT_PAD_SINK,
+					    MEDIA_LNK_FL_IMMUTABLE |
+					    MEDIA_LNK_FL_ENABLED);
 	} else {
-		ret = v4l2_create_fwnode_links_to_pad(&priv->subdev,
-						      &sd->entity.pads[0],
-						      MEDIA_LNK_FL_IMMUTABLE |
-						      MEDIA_LNK_FL_ENABLED);
+		ret = media_create_pad_link(&p->sd.entity, SENINF_PORT_PAD_SRC,
+					    &sd->entity, 0,
+					    MEDIA_LNK_FL_IMMUTABLE |
+					    MEDIA_LNK_FL_ENABLED);
 	}
 
 	if (ret)
-		dev_err(priv->dev, "failed to link %s on port %u: %d\n",
+		dev_err(priv->dev, "failed to link %s on pad %u: %d\n",
 			sd->entity.name, asd->port, ret);
 	return ret;
 }
@@ -1069,17 +1164,17 @@ static const struct v4l2_async_notifier_operations mtk_seninf_async_ops = {
 
 static int mtk_seninf_async_register(struct mtk_seninf *priv)
 {
+	unsigned int i;
 	int ret;
 
 	v4l2_async_nf_init(&priv->notifier, &priv->v4l2_dev);
 	priv->notifier.ops = &mtk_seninf_async_ops;
 
-	ret = mtk_seninf_parse_endpoint(priv, SENINF_PAD_SINK);
-	if (ret)
-		goto err_cleanup;
-	ret = mtk_seninf_parse_endpoint(priv, SENINF_PAD_SRC);
-	if (ret)
-		goto err_cleanup;
+	for (i = 0; i < SENINF_DT_NUM_PORTS; i++) {
+		ret = mtk_seninf_parse_endpoint(priv, i);
+		if (ret)
+			goto err_cleanup;
+	}
 
 	ret = v4l2_async_nf_register(&priv->notifier);
 	if (ret)
@@ -1094,42 +1189,68 @@ err_cleanup:
 
 static int mtk_seninf_subdev_init(struct mtk_seninf *priv)
 {
-	struct v4l2_subdev *sd = &priv->subdev;
+	unsigned int i;
 	int ret;
 
-	priv->pads[SENINF_PAD_SINK].flags = MEDIA_PAD_FL_SINK;
-	priv->pads[SENINF_PAD_SRC].flags = MEDIA_PAD_FL_SOURCE;
+	for (i = 0; i < SENINF_NUM_PORTS; i++) {
+		struct mtk_seninf_port *p = &priv->ports[i];
+		struct v4l2_subdev *sd = &p->sd;
 
-	ret = media_entity_pads_init(&sd->entity, SENINF_NUM_PADS, priv->pads);
-	if (ret)
-		return ret;
+		p->pads[SENINF_PORT_PAD_SINK].flags = MEDIA_PAD_FL_SINK;
+		p->pads[SENINF_PORT_PAD_SRC].flags = MEDIA_PAD_FL_SOURCE;
 
-	v4l2_subdev_init(sd, &mtk_seninf_subdev_ops);
-	sd->internal_ops = &mtk_seninf_internal_ops;
-	sd->dev = priv->dev;
-	sd->fwnode = dev_fwnode(priv->dev);
-	sd->entity.function = MEDIA_ENT_F_VID_IF_BRIDGE;
-	sd->entity.ops = &mtk_seninf_media_ops;
-	sd->flags |= V4L2_SUBDEV_FL_HAS_DEVNODE | V4L2_SUBDEV_FL_HAS_EVENTS |
-		     V4L2_SUBDEV_FL_STREAMS;
-	strscpy(sd->name, dev_name(priv->dev), sizeof(sd->name));
-	v4l2_set_subdevdata(sd, priv);
+		ret = media_entity_pads_init(&sd->entity, SENINF_PORT_NUM_PADS,
+					     p->pads);
+		if (ret)
+			goto err_cleanup;
 
-	ret = v4l2_device_register_subdev(&priv->v4l2_dev, sd);
-	if (ret)
-		goto err_entity;
+		v4l2_subdev_init(sd, &mtk_seninf_subdev_ops);
+		sd->internal_ops = &mtk_seninf_internal_ops;
+		sd->dev = priv->dev;
+		sd->fwnode = dev_fwnode(priv->dev);
+		sd->entity.function = MEDIA_ENT_F_VID_IF_BRIDGE;
+		sd->entity.ops = &mtk_seninf_media_ops;
+		sd->flags |= V4L2_SUBDEV_FL_HAS_DEVNODE |
+			     V4L2_SUBDEV_FL_HAS_EVENTS;
+		snprintf(sd->name, sizeof(sd->name), "%s.%s",
+			 dev_name(priv->dev), p->name);
+		v4l2_set_subdevdata(sd, p);
 
-	ret = v4l2_subdev_init_finalize(sd);
-	if (ret)
-		goto err_subdev;
+		ret = v4l2_subdev_init_finalize(sd);
+		if (ret)
+			goto err_cleanup;
+
+		ret = v4l2_device_register_subdev(&priv->v4l2_dev, sd);
+		if (ret) {
+			v4l2_subdev_cleanup(sd);
+			media_entity_cleanup(&sd->entity);
+			goto err_cleanup;
+		}
+	}
 
 	return 0;
 
-err_subdev:
-	v4l2_device_unregister_subdev(sd);
-err_entity:
-	media_entity_cleanup(&sd->entity);
+err_cleanup:
+	while (i--) {
+		struct v4l2_subdev *sd = &priv->ports[i].sd;
+
+		v4l2_device_unregister_subdev(sd);
+		v4l2_subdev_cleanup(sd);
+		media_entity_cleanup(&sd->entity);
+	}
 	return ret;
+}
+
+static void mtk_seninf_subdevs_cleanup(struct mtk_seninf *priv)
+{
+	unsigned int i;
+
+	for (i = 0; i < SENINF_NUM_PORTS; i++) {
+		struct v4l2_subdev *sd = &priv->ports[i].sd;
+
+		v4l2_subdev_cleanup(sd);
+		media_entity_cleanup(&sd->entity);
+	}
 }
 
 static void mtk_seninf_media_release(void *data)
@@ -1139,8 +1260,7 @@ static void mtk_seninf_media_release(void *data)
 	v4l2_async_nf_unregister(&priv->notifier);
 	v4l2_async_nf_cleanup(&priv->notifier);
 	v4l2_device_unregister(&priv->v4l2_dev);
-	v4l2_subdev_cleanup(&priv->subdev);
-	media_entity_cleanup(&priv->subdev.entity);
+	mtk_seninf_subdevs_cleanup(priv);
 	media_device_unregister(&priv->media_dev);
 	media_device_cleanup(&priv->media_dev);
 }
@@ -1178,8 +1298,7 @@ err_notifier:
 	v4l2_async_nf_cleanup(&priv->notifier);
 err_subdev:
 	v4l2_device_unregister(&priv->v4l2_dev);
-	v4l2_subdev_cleanup(&priv->subdev);
-	media_entity_cleanup(&priv->subdev.entity);
+	mtk_seninf_subdevs_cleanup(priv);
 err_v4l2:
 err_media:
 	media_device_cleanup(&priv->media_dev);
@@ -1193,11 +1312,13 @@ err_media:
  */
 static int mtk_seninf_testmodel_start(struct mtk_seninf *priv)
 {
-	void __iomem *mux = priv->base + SENINF_MUX1;
-	void __iomem *tg = priv->if_ctrl;
+	struct mtk_seninf_port *p = &priv->ports[0];
+	void __iomem *mux = priv->base + SENINF_MUX_BASE +
+			    SENINF_MUX_STRIDE * p->mux_idx;
+	void __iomem *tg = p->if_ctrl;
 	int ret;
 
-	if (priv->streaming)
+	if (p->streaming)
 		return -EBUSY;
 
 	ret = pm_runtime_get_sync(priv->dev);
@@ -1206,17 +1327,17 @@ static int mtk_seninf_testmodel_start(struct mtk_seninf *priv)
 		return ret;
 	}
 
-	mtk_port2_reset(priv);
-	mtk_port2_seninf_ctrl(priv);
-	mtk_port2_mux1(priv);
+	mtk_port2_reset(p);
+	mtk_port2_seninf_ctrl(p);
+	mtk_port2_mux1(p);
 	SENINF_BITS(mux, SENINF_MUX_CTRL_1, RG_SENINF_MUX_SRC_SEL,
 		    0x1 /* TEST_MODEL | VC_CH_GROUP_0 */);
-	mtk_port2_cammux0(priv);
+	mtk_port2_cammux0(p);
 
 	/* Same order/values as vendor mtk_cam_seninf_set_test_model(). */
-	SENINF_BITS(priv->if_ctrl, SENINF_TESTMDL_CTRL,
+	SENINF_BITS(p->if_ctrl, SENINF_TESTMDL_CTRL,
 		    RG_SENINF_TESTMDL_EN, 1);
-	SENINF_BITS(priv->if_ctrl, SENINF_CTRL, SENINF_EN, 1);
+	SENINF_BITS(p->if_ctrl, SENINF_CTRL, SENINF_EN, 1);
 
 	SENINF_BITS(tg, TM_SIZE, TM_LINE, 4224);
 	SENINF_BITS(tg, TM_SIZE, TM_PXL, 5632);
@@ -1227,7 +1348,7 @@ static int mtk_seninf_testmodel_start(struct mtk_seninf *priv)
 	SENINF_BITS(tg, TM_CTL, TM_EN, 1);
 
 	msleep(300);
-	mtk_port2_sample(priv);
+	mtk_port2_sample(p);
 	dev_info(priv->dev,
 		 "testmodel: mux=0x%08x (h %u v %u) mxirq=0x%08x cam=0x%08x/%08x frames=0x%08x tm=0x%08x/0x%08x/0x%08x/0x%08x/0x%08x\n",
 		 priv->last_mux_size, priv->last_mux_size & 0xffff,
@@ -1235,16 +1356,18 @@ static int mtk_seninf_testmodel_start(struct mtk_seninf *priv)
 		 priv->last_cam0_res, priv->last_cam0_err, priv->last_frames,
 		 SENINF_REG(tg, 0x0008), SENINF_REG(tg, 0x000c),
 		 SENINF_REG(tg, 0x0010), SENINF_REG(tg, 0x0018),
-		 SENINF_REG(priv->if_ctrl, 0x0020));
+		 SENINF_REG(p->if_ctrl, 0x0020));
 	return 0;
 }
 
 static int mtk_seninf_testmodel_stop(struct mtk_seninf *priv)
 {
-	void __iomem *mux = priv->base + SENINF_MUX1;
-	void __iomem *tg = priv->if_ctrl;
+	struct mtk_seninf_port *p = &priv->ports[0];
+	void __iomem *mux = priv->base + SENINF_MUX_BASE +
+			    SENINF_MUX_STRIDE * p->mux_idx;
+	void __iomem *tg = p->if_ctrl;
 
-	SENINF_BITS(priv->if_ctrl, SENINF_TESTMDL_CTRL, RG_SENINF_TESTMDL_EN, 0);
+	SENINF_BITS(p->if_ctrl, SENINF_TESTMDL_CTRL, RG_SENINF_TESTMDL_EN, 0);
 	SENINF_BITS(tg, TM_CTL, TM_EN, 0);
 	SENINF_BITS(mux, SENINF_MUX_CTRL_0, SENINF_MUX_EN, 0);
 	pm_runtime_put_sync(priv->dev);
@@ -1303,9 +1426,9 @@ static ssize_t mtk_seninf_stream_write(struct file *file,
 		return ret;
 
 	if (val)
-		ret = mtk_seninf_port2_start(priv);
+		ret = mtk_seninf_port2_start(&priv->ports[0]);
 	else
-		ret = mtk_seninf_port2_stop(priv);
+		ret = mtk_seninf_port2_stop(&priv->ports[0]);
 	return ret ? ret : len;
 }
 
@@ -1325,7 +1448,8 @@ static int mtk_seninf_lock_show(struct seq_file *s, void *unused)
 {
 	struct mtk_seninf *priv = s->private;
 
-	seq_printf(s, "streaming: %d\n", priv->streaming);
+	seq_printf(s, "rear streaming: %d\n", priv->ports[0].streaming);
+	seq_printf(s, "front streaming: %d\n", priv->ports[1].streaming);
 	seq_printf(s, "last_irq: 0x%08x\n", priv->last_irq);
 	seq_printf(s, "last_rcv: 0x%08x (hsize %u, vsize %u)\n",
 		   priv->last_rcv, priv->last_rcv & 0xffff,
@@ -1373,10 +1497,10 @@ static int mtk_seninf_rwtest_show(struct seq_file *s, void *unused)
 	val_top = SENINF_REG(priv->base, 0x18);
 	SENINF_SET(priv->base, 0x18, orig_top);
 
-	orig_ctl = SENINF_REG(priv->if_ctrl, SENINF_CTRL);
-	SENINF_SET(priv->if_ctrl, SENINF_CTRL, 0xa5a50001);
-	val_ctl = SENINF_REG(priv->if_ctrl, SENINF_CTRL);
-	SENINF_SET(priv->if_ctrl, SENINF_CTRL, orig_ctl);
+	orig_ctl = SENINF_REG(priv->ports[0].if_ctrl, SENINF_CTRL);
+	SENINF_SET(priv->ports[0].if_ctrl, SENINF_CTRL, 0xa5a50001);
+	val_ctl = SENINF_REG(priv->ports[0].if_ctrl, SENINF_CTRL);
+	SENINF_SET(priv->ports[0].if_ctrl, SENINF_CTRL, orig_ctl);
 
 	/* Are the MUX / CAMMUX sub-blocks writable at all? */
 	mux_orig = SENINF_REG(priv->base, 0x0d04);
@@ -1444,7 +1568,7 @@ static void __iomem *mtk_seninf_dbg_map(struct mtk_seninf *priv, char space,
 	if (space == 'b')
 		return priv->base + off;
 	if (space == 'c')
-		return priv->mac_csi + off;
+		return priv->ports[0].mac_csi + off;
 	return NULL;
 }
 
@@ -1676,7 +1800,6 @@ static int mtk_seninf_probe(struct platform_device *pdev)
 	if (!priv)
 		return -ENOMEM;
 	priv->dev = &pdev->dev;
-	priv->fmt = mtk_seninf_default_fmt;
 
 	priv->base = devm_platform_ioremap_resource_byname(pdev, "base");
 	if (IS_ERR(priv->base))
@@ -1685,25 +1808,72 @@ static int mtk_seninf_probe(struct platform_device *pdev)
 	if (IS_ERR(priv->ana))
 		return PTR_ERR(priv->ana);
 
-	priv->if_ctrl = priv->base + SENINF5_IF;
-	priv->if_csi2 = priv->base + SENINF5_CSI2;
-	priv->csi_rx_ana = priv->ana + PORT2_CSI_RX_ANA;
-	priv->csi_rx_anab = priv->ana + PORT2_CSI_RX_ANAB;
-	priv->dphy_top = priv->ana + PORT2_DPHY_TOP;
-	priv->mac_top = priv->ana + PORT2_MAC_TOP;
-	priv->mac_csi = priv->ana + PORT2_MAC_CSI;
-	priv->cam_mux_gcsr = priv->base + CAM_MUX_GCSR;
-	priv->cammux = SENINF_CAMMUX0 + 0x40 * (u32)cammux_id;
-	dev_info(&pdev->dev, "cam-mux %d at 0x%05x\n", cammux_id, priv->cammux);
+	/*
+	 * Rear camera: CSI port 2 -> SENINF5 -> mux 0 -> cam-mux 8 (CAMSV_B).
+	 * Front camera: CSI port 0 -> SENINF1 -> mux 1 -> cam-mux 16 (CAMSV_C).
+	 * Vendor mtk_cam_seninf_init_iomem()/init_port() define the windows;
+	 * the vendor routes cam-mux through mux_vr = mux * 8.
+	 */
+	priv->ports[0] = (struct mtk_seninf_port){
+		.parent		= priv,
+		.name		= "rear",
+		.csi_port	= 2,
+		.dt_sink	= SENINF_DT_PORT_SINK_REAR,
+		.dt_src	= SENINF_DT_PORT_SRC_REAR,
+		.seninf_idx	= 4,	/* SENINF_5 */
+		.mux_idx	= 0,
+		.cammux		= 8,
+		.mux_vr		= 0,
+		.if_ctrl	= priv->base + SENINF_IF_BASE +
+				  SENINF_IF_STRIDE * 4,
+		.if_csi2	= priv->base + SENINF_CSI2_BASE +
+				  SENINF_IF_STRIDE * 4,
+		.csi_rx_ana	= priv->ana + 0x10000,
+		.csi_rx_anab	= priv->ana + 0x11000,
+		.dphy_top	= priv->ana + 0x12000,
+		.mac_top	= priv->ana + 0x14000,
+		.mac_csi	= priv->ana + 0x15000,
+		.fmt		= mtk_seninf_default_fmt,
+	};
+	priv->ports[1] = (struct mtk_seninf_port){
+		.parent		= priv,
+		.name		= "front",
+		.csi_port	= 0,
+		.dt_sink	= SENINF_DT_PORT_SINK_FRONT,
+		.dt_src	= SENINF_DT_PORT_SRC_FRONT,
+		.seninf_idx	= 0,	/* SENINF_1 */
+		.mux_idx	= 1,
+		.cammux		= 16,
+		.mux_vr		= 8,
+		.if_ctrl	= priv->base + SENINF_IF_BASE,
+		.if_csi2	= priv->base + SENINF_CSI2_BASE,
+		.csi_rx_ana	= priv->ana + 0x0000,
+		.csi_rx_anab	= priv->ana + 0x1000,
+		.dphy_top	= priv->ana + 0x2000,
+		.mac_top	= priv->ana + 0x4000,
+		.mac_csi	= priv->ana + 0x5000,
+		.fmt		= mtk_seninf_default_fmt,
+	};
 
-	ep = of_graph_get_endpoint_by_regs(pdev->dev.of_node, SENINF_PAD_SINK,
-					   0);
-	if (ep) {
-		priv->sensor_np = of_graph_get_remote_port_parent(ep);
-		of_node_put(ep);
+	for (i = 0; i < SENINF_NUM_PORTS; i++) {
+		struct mtk_seninf_port *p = &priv->ports[i];
+
+		ep = of_graph_get_endpoint_by_regs(pdev->dev.of_node,
+						   p->dt_sink, 0);
+		if (ep) {
+			p->sensor_np = of_graph_get_remote_port_parent(ep);
+			of_node_put(ep);
+		}
+		if (!p->sensor_np)
+			dev_warn(&pdev->dev, "%s: no remote sensor endpoint\n",
+				 p->name);
+		dev_info(&pdev->dev,
+			 "%s: CSI port %u, SENINF%u, mux %u, cam-mux %u\n",
+			 p->name, p->csi_port, p->seninf_idx + 1,
+			 p->mux_idx, p->cammux);
 	}
-	if (!priv->sensor_np)
-		dev_warn(&pdev->dev, "no remote sensor endpoint in DT\n");
+	dev_info(&pdev->dev, "legacy cammux_id=%d ignored (per-route cam-mux)\n",
+		 cammux_id);
 
 	for (i = 0; i < SENINF_NUM_CLKS; i++)
 		priv->clks[i].id = mtk_seninf_clk_names[i];
@@ -1784,13 +1954,18 @@ static int mtk_seninf_probe(struct platform_device *pdev)
 static void mtk_seninf_remove(struct platform_device *pdev)
 {
 	struct mtk_seninf *priv = platform_get_drvdata(pdev);
+	int i;
 
 	debugfs_remove_recursive(priv->debugfs);
-	if (priv->streaming)
-		mtk_seninf_port2_stop(priv);
-	if (priv->sensor_client)
-		put_device(&priv->sensor_client->dev);
-	of_node_put(priv->sensor_np);
+	for (i = 0; i < SENINF_NUM_PORTS; i++) {
+		struct mtk_seninf_port *p = &priv->ports[i];
+
+		if (p->streaming)
+			mtk_seninf_port2_stop(p);
+		if (p->sensor_client)
+			put_device(&p->sensor_client->dev);
+		of_node_put(p->sensor_np);
+	}
 }
 
 static const struct of_device_id mtk_seninf_of_match[] = {

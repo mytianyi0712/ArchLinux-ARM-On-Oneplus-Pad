@@ -1,55 +1,5 @@
 # OPD2407 Linux 7.3.4 patch series: 11-drivers-other
 # Generated from the r206 kernel tree (2026-11-28).
---- a/drivers/dma-buf/heaps/cma_heap.mod.c
-+++ b/drivers/dma-buf/heaps/cma_heap.mod.c
-@@ -0,0 +1,16 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
---- a/drivers/dma-buf/heaps/system_heap.mod.c
-+++ b/drivers/dma-buf/heaps/system_heap.mod.c
-@@ -0,0 +1,16 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
---- a/drivers/firmware/efi/libstub/fdt.c
-+++ b/drivers/firmware/efi/libstub/fdt.c
-@@ -246,7 +246,8 @@
- 	 * 'dtb=' unless UEFI Secure Boot is disabled.  We assume that secure
- 	 * boot is enabled if we can't determine its state.
- 	 */
--	if (!IS_ENABLED(CONFIG_EFI_ARMSTUB_DTB_LOADER)) {
-+	if (!IS_ENABLED(CONFIG_EFI_ARMSTUB_DTB_LOADER) ||
-+	    efi_get_secureboot() != efi_secureboot_mode_disabled) {
- 		if (strstr(cmdline_ptr, "dtb="))
- 			efi_err("Ignoring DTB from command line.\n");
- 	} else {
 --- a/drivers/i2c/busses/Kconfig
 +++ b/drivers/i2c/busses/Kconfig
 @@ -916,6 +916,19 @@
@@ -913,59 +863,9 @@
  obj-$(CONFIG_INPUT_YEALINK)		+= yealink.o
  obj-$(CONFIG_INPUT_IDEAPAD_SLIDEBAR)	+= ideapad_slidebar.o
 +obj-$(CONFIG_INPUT_MTK_SPMI_KEYS)	+= mtk-spmi-keys.o
---- a/drivers/input/misc/aw86927.mod.c
-+++ b/drivers/input/misc/aw86927.mod.c
-@@ -0,0 +1,21 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+#ifdef CONFIG_MODULE_UNLOAD
-+	.exit = cleanup_module,
-+#endif
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
-+MODULE_ALIAS("of:N*T*Cawinic,aw86927");
-+MODULE_ALIAS("of:N*T*Cawinic,aw86927C*");
---- a/drivers/input/misc/da9063_onkey.mod.c
-+++ b/drivers/input/misc/da9063_onkey.mod.c
-@@ -0,0 +1,23 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+#ifdef CONFIG_MODULE_UNLOAD
-+	.exit = cleanup_module,
-+#endif
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
-+MODULE_ALIAS("of:N*T*Cdlg,da9063-onkey");
-+MODULE_ALIAS("of:N*T*Cdlg,da9063-onkeyC*");
-+MODULE_ALIAS("of:N*T*Cdlg,da9062-onkey");
-+MODULE_ALIAS("of:N*T*Cdlg,da9062-onkeyC*");
 --- a/drivers/input/misc/mtk-spmi-keys.c
 +++ b/drivers/input/misc/mtk-spmi-keys.c
-@@ -0,0 +1,227 @@
+@@ -0,0 +1,228 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MediaTek SPMI PMIC keys (MT6363)
@@ -1194,222 +1094,6 @@
 +MODULE_LICENSE("GPL");
 +MODULE_DESCRIPTION("MediaTek SPMI PMIC keys (MT6363, polled)");
 +MODULE_AUTHOR("OpenCode");
---- a/drivers/input/misc/mtk-spmi-keys.mod.c
-+++ b/drivers/input/misc/mtk-spmi-keys.mod.c
-@@ -0,0 +1,21 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+#ifdef CONFIG_MODULE_UNLOAD
-+	.exit = cleanup_module,
-+#endif
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
-+MODULE_ALIAS("of:N*T*Cmediatek,mt6363-keys");
-+MODULE_ALIAS("of:N*T*Cmediatek,mt6363-keysC*");
---- a/drivers/input/misc/nxp-bbnsm-pwrkey.mod.c
-+++ b/drivers/input/misc/nxp-bbnsm-pwrkey.mod.c
-@@ -0,0 +1,21 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+#ifdef CONFIG_MODULE_UNLOAD
-+	.exit = cleanup_module,
-+#endif
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
-+MODULE_ALIAS("of:N*T*Cnxp,imx93-bbnsm-pwrkey");
-+MODULE_ALIAS("of:N*T*Cnxp,imx93-bbnsm-pwrkeyC*");
---- a/drivers/input/misc/pm8xxx-vibrator.mod.c
-+++ b/drivers/input/misc/pm8xxx-vibrator.mod.c
-@@ -0,0 +1,27 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+#ifdef CONFIG_MODULE_UNLOAD
-+	.exit = cleanup_module,
-+#endif
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
-+MODULE_ALIAS("of:N*T*Cqcom,pm8058-vib");
-+MODULE_ALIAS("of:N*T*Cqcom,pm8058-vibC*");
-+MODULE_ALIAS("of:N*T*Cqcom,pm8921-vib");
-+MODULE_ALIAS("of:N*T*Cqcom,pm8921-vibC*");
-+MODULE_ALIAS("of:N*T*Cqcom,pm8916-vib");
-+MODULE_ALIAS("of:N*T*Cqcom,pm8916-vibC*");
-+MODULE_ALIAS("of:N*T*Cqcom,pmi632-vib");
-+MODULE_ALIAS("of:N*T*Cqcom,pmi632-vibC*");
---- a/drivers/input/misc/pwm-beeper.mod.c
-+++ b/drivers/input/misc/pwm-beeper.mod.c
-@@ -0,0 +1,21 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+#ifdef CONFIG_MODULE_UNLOAD
-+	.exit = cleanup_module,
-+#endif
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
-+MODULE_ALIAS("of:N*T*Cpwm-beeper");
-+MODULE_ALIAS("of:N*T*Cpwm-beeperC*");
---- a/drivers/input/misc/pwm-vibra.mod.c
-+++ b/drivers/input/misc/pwm-vibra.mod.c
-@@ -0,0 +1,21 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+#ifdef CONFIG_MODULE_UNLOAD
-+	.exit = cleanup_module,
-+#endif
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
-+MODULE_ALIAS("of:N*T*Cpwm-vibrator");
-+MODULE_ALIAS("of:N*T*Cpwm-vibratorC*");
---- a/drivers/input/misc/rk805-pwrkey.mod.c
-+++ b/drivers/input/misc/rk805-pwrkey.mod.c
-@@ -0,0 +1,19 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+#ifdef CONFIG_MODULE_UNLOAD
-+	.exit = cleanup_module,
-+#endif
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
---- a/drivers/input/misc/tps65219-pwrbutton.mod.c
-+++ b/drivers/input/misc/tps65219-pwrbutton.mod.c
-@@ -0,0 +1,20 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+#ifdef CONFIG_MODULE_UNLOAD
-+	.exit = cleanup_module,
-+#endif
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
-+MODULE_ALIAS("platform:tps65219-pwrbutton");
---- a/drivers/input/misc/tps6594-pwrbutton.mod.c
-+++ b/drivers/input/misc/tps6594-pwrbutton.mod.c
-@@ -0,0 +1,20 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+#ifdef CONFIG_MODULE_UNLOAD
-+	.exit = cleanup_module,
-+#endif
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
-+MODULE_ALIAS("platform:tps6594-pwrbutton");
---- a/drivers/input/misc/uinput.mod.c
-+++ b/drivers/input/misc/uinput.mod.c
-@@ -0,0 +1,19 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+#ifdef CONFIG_MODULE_UNLOAD
-+	.exit = cleanup_module,
-+#endif
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
 --- a/drivers/mfd/Kconfig
 +++ b/drivers/mfd/Kconfig
 @@ -1140,6 +1140,17 @@
@@ -1468,7 +1152,7 @@
  obj-$(CONFIG_ABX500_CORE)	+= abx500-core.o
 --- a/drivers/mfd/mt6375.c
 +++ b/drivers/mfd/mt6375.c
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,227 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* MediaTek MT6375 PMU and TCPC MFD core. */
 +
@@ -1478,6 +1162,7 @@
 +#include <linux/kernel.h>
 +#include <linux/mfd/core.h>
 +#include <linux/mfd/mt6375.h>
++#include <linux/mutex.h>
 +#include <linux/module.h>
 +#include <linux/regmap.h>
 +#include <linux/slab.h>
@@ -1488,12 +1173,23 @@
 +#define MT6375_IRQ_REGS		16
 +#define MT6375_TCPC_ADDR	0x4e
 +
++/*
++ * The regmap bus has no lock of its own: regmap_bus->read/write are called
++ * with map->lock held in the common path, but the raw and noinc helpers, and
++ * the register code that shares the two I2C addresses of this banked device,
++ * can enter here concurrently.  The two I2C clients belong to the same adapter
++ * and the same PMU, so a mutex keeps one banked transaction at a time.
++ */
 +struct mt6375 {
 +	struct i2c_client *i2c[2];
 +	struct regmap *regmap;
 +	struct regmap_irq_chip_data *irq_data;
 +	struct regmap_irq_chip irq_chip;
++	struct mutex lock;
 +};
++
++/* Writes are at most two address bytes plus one bank of payload */
++#define MT6375_MAX_WRITE	(2 + 64)
 +
 +static int mt6375_regmap_read(void *context, const void *reg_buf,
 +			      size_t reg_size, void *val_buf, size_t val_size)
@@ -1516,7 +1212,10 @@
 +	msg[1].len = val_size;
 +	msg[1].buf = val_buf;
 +
++	mutex_lock(&mt->lock);
 +	ret = i2c_transfer(client->adapter, msg, ARRAY_SIZE(msg));
++	mutex_unlock(&mt->lock);
++
 +	return ret < 0 ? ret : ret == ARRAY_SIZE(msg) ? 0 : -EIO;
 +}
 +
@@ -1526,22 +1225,28 @@
 +	const u8 *buf = data;
 +	struct i2c_client *client;
 +	struct i2c_msg msg;
-+	u8 *tx;
++	u8 tx[MT6375_MAX_WRITE];
 +	int ret;
 +
-+	if (count < 3 || buf[0] > 1 || count - 1 > U16_MAX)
++	if (count < 3 || buf[0] > 1 || count - 1 > MT6375_MAX_WRITE)
 +		return -EINVAL;
 +	client = mt->i2c[buf[0]];
-+	tx = kmemdup(buf + 1, count - 1, GFP_KERNEL);
-+	if (!tx)
-+		return -ENOMEM;
 +
++	/*
++	 * A transaction is a bank byte plus a register address and its values,
++	 * at most MT6375_MAX_WRITE bytes: keep it on the stack rather than
++	 * allocating on every hot PD TX path entry.
++	 */
++	memcpy(tx, buf + 1, count - 1);
 +	msg.addr = client->addr;
 +	msg.flags = client->flags;
 +	msg.len = count - 1;
 +	msg.buf = tx;
++
++	mutex_lock(&mt->lock);
 +	ret = i2c_transfer(client->adapter, &msg, 1);
-+	kfree(tx);
++	mutex_unlock(&mt->lock);
++
 +	return ret < 0 ? ret : ret == 1 ? 0 : -EIO;
 +}
 +
@@ -1590,6 +1295,10 @@
 +		    "mediatek,mt6375-tcpc"),
 +};
 +
++/*
++ * The two address banks of the MT6375 are the same PMU, so the lock taken in
++ * the regmap bus is one per device and is initialised here.
++ */
 +static int mt6375_probe(struct i2c_client *client)
 +{
 +	struct device *dev = &client->dev;
@@ -1603,6 +1312,7 @@
 +	mt = devm_kzalloc(dev, sizeof(*mt), GFP_KERNEL);
 +	if (!mt)
 +		return -ENOMEM;
++	mutex_init(&mt->lock);
 +	mt->i2c[1] = client;
 +	tcpc = devm_i2c_new_dummy_device(dev, client->adapter, MT6375_TCPC_ADDR);
 +	if (IS_ERR(tcpc))
@@ -1672,7 +1382,7 @@
 +MODULE_LICENSE("GPL");
 --- a/drivers/mfd/mtk-spmi-pmic.c
 +++ b/drivers/mfd/mtk-spmi-pmic.c
-@@ -0,0 +1,504 @@
+@@ -0,0 +1,516 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MediaTek SPMI PMICs Driver
@@ -1910,12 +1620,18 @@
 +	.translate = mtk_spmi_pmic_irq_translate,
 +};
 +
++/*
++ * A status register that cannot be read is reported, but the remaining
++ * registers of the group are still served: the caller has to clear the RCS
++ * flag and every group it can, otherwise the level interrupt stays asserted
++ * and this CPU never receives another one.
++ */
 +static int mtk_spmi_pmic_handle_group_irq(struct mtk_spmi_pmic *pmic, int group)
 +{
 +	const struct mtk_spmi_pmic_irq_grp *irq_grp = &pmic->variant->pmic_irq[group];
 +	struct regmap *regmap = pmic->regmap;
 +	struct device *dev = pmic->dev;
-+	int ret;
++	int ret, failure = 0;
 +
 +	for (int i = 0; i < irq_grp->num_int_regs; i++) {
 +		u32 status, saved_status;
@@ -1923,7 +1639,8 @@
 +		ret = regmap_read(regmap, irq_grp->sta_reg + i, &status);
 +		if (ret) {
 +			dev_err(dev, "Could not read IRQ status register: %d\n", ret);
-+			return ret;
++			failure = -EIO;
++			continue;
 +		}
 +
 +		if (status == 0)
@@ -1949,10 +1666,14 @@
 +		} while (status);
 +
 +		/* Clear the interrupts by writing the previous status */
-+		regmap_write(regmap, irq_grp->sta_reg + i, saved_status);
++		ret = regmap_write(regmap, irq_grp->sta_reg + i, saved_status);
++		if (ret) {
++			dev_err(dev, "Could not clear IRQ status register: %d\n", ret);
++			failure = -EIO;
++		}
 +	}
 +
-+	return 0;
++	return failure;
 +}
 +
 +static void mtk_spmi_pmic_handle_chained_irq(struct irq_desc *desc)
@@ -1982,9 +1703,10 @@
 +		const struct mtk_spmi_pmic_irq_grp *irq_grp = &variant->pmic_irq[i];
 +
 +		if (val & BIT(irq_grp->group_num)) {
-+			ret = mtk_spmi_pmic_handle_group_irq(pmic, i);
-+			if (ret == 0)
-+				irq_handled = true;
++			/* A group that needs serving is not a spurious IRQ */
++			irq_handled = true;
++			if (mtk_spmi_pmic_handle_group_irq(pmic, i))
++				dev_err(pmic->dev, "IRQ group %d only partially served\n", i);
 +		}
 +	}
 +
@@ -7321,7 +7043,7 @@
 +#endif /* __PINCTRL_MTK_MT6897_H */
 --- a/drivers/pmdomain/mediatek/mt6897-pm-domains.h
 +++ b/drivers/pmdomain/mediatek/mt6897-pm-domains.h
-@@ -0,0 +1,892 @@
+@@ -0,0 +1,917 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Copyright (c) 2023 MediaTek Inc.
@@ -7474,13 +7196,29 @@
 + * voter drops their votes and fails without a message, which genpd does not
 + * notice, and the display and soon the system stop when they are used again.
 + *
-+ * The numbers of parent domains are lower than those of their subdomains, which
-+ * the reverse order of scpsys_domain_cleanup() depends on.
++ * Parent domains get lower ids than their subdomains: scpsys_domain_cleanup()
++ * walks the domains in reverse order and relies on that, so a nested subdomain
++ * is removed before the domain it sits under.
 + */
++/*
++ * The only nested pair of this SoC, as the device tree describes it: CAM_MAIN
++ * sits under CAM_VCORE.  A reversed pair would make the reverse-order cleanup
++ * of scpsys_domain_cleanup() remove the parent first, so fail the build rather
++ * than the device.
++ */
++static_assert(MT6897_POWER_DOMAIN_CAM_MAIN > MT6897_POWER_DOMAIN_CAM_VCORE,
++	      "CAM_MAIN must have a higher id than its parent CAM_VCORE");
 +static const struct scpsys_domain_data scpsys_domain_data_mt6897[] = {
 +	[MT6897_POWER_DOMAIN_MD] = {
 +		.name = "md",
-+		/* The modem domain does not use PWR_ACK_2ND: check the first bit twice */
++		/*
++		 * The modem domain does not use PWR_ACK_2ND: scpsys_domain_is_on()
++		 * falls back to sta_mask when sta2nd_mask is unset, so both the
++		 * first and the second status read decode bit 30 of the same
++		 * register, which is what the vendor sequence checks.  Setting
++		 * sta2nd_mask to PWR_ACK (bit 31) would instead require a bit the
++		 * modem never raises, and the domain would never report as on.
++		 */
 +		.sta_mask = MT6897_PWR_ACK,
 +		.ctl_offs = 0xe00,
 +		.pwr_sta_offs = 0xe00,
@@ -7519,6 +7257,15 @@
 +		.ctl_offs = 0xe04,
 +		.pwr_sta_offs = 0xe04,
 +		.pwr_sta2nd_offs = 0xe04,
++		/*
++		 * The vendor table (mtk-scpsys-mt6897.c:294-307) puts all four
++		 * protects in the IFR block, including the two CONNSYS0 ones:
++		 * 0x004/0x008/0x00c for the INFRASYS0 bits and 0x1c4/0x1c8/
++		 * 0x1cc for the CONNSYS0 bits.  Sharing BUS_PROT_WR_IGN(INFRA,
++		 * ...) keeps the 0x1c4 protects in the same regmap, which is
++		 * exactly what the vendor code does.  Do not split them into a
++		 * dedicated CONNSYS block without a vendor register map.
++		 */
 +		.bp_cfg = {
 +			BUS_PROT_WR_IGN(INFRA,
 +					MT6897_TOP_AXI_PROT_EN_INFRASYS0_CONN,
@@ -8487,18 +8234,23 @@
  #endif /* __SOC_MEDIATEK_MTK_PM_DOMAINS_H */
 --- a/drivers/regulator/Kconfig
 +++ b/drivers/regulator/Kconfig
-@@ -984,6 +984,17 @@
+@@ -984,6 +984,22 @@
  	  This driver supports the control of different power rails of device
  	  through regulator interface.
  
 +config REGULATOR_MT6368
 +	tristate "MT6368 SPMI PMIC regulator driver"
++	depends on MFD_MTK_SPMI_PMIC
 +	depends on SPMI
 +	select REGMAP_SPMI
 +	select IRQ_DOMAIN
 +	help
 +	  Say Y here to enable support for regulators found in the MediaTek
 +	  MT6368 SPMI PMIC.
++	  This driver is a child of the MT6368 SPMI PMIC (MFD_MTK_SPMI_PMIC),
++	  which creates the platform device it binds to, and shares that
++	  PMIC's interrupt controller for overcurrent events, hence both
++	  dependencies.
 +	  This driver supports the control of different power rails of device
 +	  through regulator interface.
 +
@@ -8550,17 +8302,26 @@
  	.lp_mode_mask = BIT(MT6363_RG_LDO_##vreg##_LP_BIT),		\
  	.hw_lp_mode_reg = MT6363_LDO_##vreg##_HW_LP_MODE,		\
  	.hw_lp_mode_mask = 0x4,						\
-@@ -176,12 +175,15 @@
+@@ -176,12 +175,23 @@
  #define MT6363_LDO_L_SC(match, vreg, inp, min, max, step, buck_reg,	\
  			ocp_intn)					\
- 	MT6363_LDO_LINEAR_OPS(match, vreg, inp, mt6363_vreg_setclr_ops,	\
+-	MT6363_LDO_LINEAR_OPS(match, vreg, inp, mt6363_vreg_setclr_ops,	\
 -			      min, max, step, buck_reg, ocp_intn)
++	MT6363_LDO_LINEAR_OPS(match, vreg, inp, mt6363_vreg_setclr_ops,	\
 +			      min, max, step,				\
 +			      MT6363_RG_##buck_reg##_EN_ADDR,		\
 +			      MT6363_RG_##buck_reg##_LP_ADDR, ocp_intn)
  
 -#define MT6363_LDO_L(match, vreg, inp, min, max, step, buck_reg,	\
 -		     ocp_intn)						\
++/*
++ * VSRAM rails keep their own LDO enable register and low-power bit instead
++ * of the BUCK1 register, which only holds the VS1/VS3 enable bits.  The
++ * VENDOR-DESCRIBED meaning is the LDO register with the rail enable bit and
++ * its low-power bit: check both against vendor (0x1e9d and the set alias
++ * 0x1e9e) on hardware before relying on enable/disable here; that behaviour
++ * change is deferred until then.
++ */
 +#define MT6363_LDO_L(match, vreg, inp, min, max, step, ocp_intn)	\
  	MT6363_LDO_LINEAR_OPS(match, vreg, inp, mt6363_ldo_linear_ops,	\
 -			      min, max, step, buck_reg, ocp_intn)
@@ -8694,13 +8455,16 @@
  static int mt6363_va15_set_voltage_sel(struct regulator_dev *rdev, unsigned int sel)
  {
  	struct regmap *regmap = rdev->regmap;
-@@ -623,8 +542,7 @@
+@@ -623,8 +542,12 @@
  
  	disable_irq_nosync(info->virq);
  
--	if (regulator_is_enabled_regmap(rdev))
--		regulator_notifier_call_chain(rdev, REGULATOR_EVENT_OVER_CURRENT, NULL);
-+	regulator_notifier_call_chain(rdev, REGULATOR_EVENT_OVER_CURRENT, NULL);
++	/*
++	 * Only a rail that is on can draw current, so an event of a disabled one
++	 * is stale: keep the vendor enable check before reporting it.
++	 */
+ 	if (regulator_is_enabled_regmap(rdev))
+ 		regulator_notifier_call_chain(rdev, REGULATOR_EVENT_OVER_CURRENT, NULL);
  
  	schedule_delayed_work(&info->oc_work, msecs_to_jiffies(OC_IRQ_ENABLE_DELAY_MS));
  
@@ -8744,7 +8508,7 @@
  	MT6363_LDO_VT("vtref18", VTREF18, "vsys-ldo1", 2, 26),
  	MT6363_LDO_VT("vufs12", VUFS12, "vs2-ldo1", 4, 33),
  	MT6363_LDO_VT("vufs18", VUFS18, "vs1-ldo2", 3, 34),
-@@ -793,6 +711,30 @@
+@@ -793,6 +711,45 @@
  	return 0;
  }
  
@@ -8754,8 +8518,16 @@
 +	int ret;
 +
 +	ret = regmap_read(map, MT6363_TOP_TRAP, &trap);
-+	if (ret)
-+		return ret;
++	if (ret) {
++		/*
++		 * The first access after the bootloader may still find the PMIC
++		 * asleep: let it settle and read once more before giving up.
++		 */
++		usleep_range(1000, 2000);
++		ret = regmap_read(map, MT6363_TOP_TRAP, &trap);
++		if (ret)
++			return ret;
++	}
 +
 +	/* The hardware trap value selects which VEMC voltage controls are used */
 +	switch (trap) {
@@ -8768,7 +8540,14 @@
 +		desc->vsel_range_mask = MT6363_RG_VEMC_VOSEL_1_MASK;
 +		return 0;
 +	default:
-+		return -EINVAL;
++		/*
++		 * The trap only encodes two layouts.  An unexpected value must
++		 * not take down the whole PMIC: keep the bank 0 registers that
++		 * the table already describes and let every other rail live.
++		 */
++		dev_warn(regmap_get_device(map), "unexpected VEMC TOP_TRAP value %u, using bank 0\n",
++			 trap);
++		return 0;
 +	}
 +}
 +
@@ -8850,7 +8629,7 @@
  		if (IS_ERR(rdev))
 --- a/drivers/regulator/mt6368-regulator.c
 +++ b/drivers/regulator/mt6368-regulator.c
-@@ -0,0 +1,680 @@
+@@ -0,0 +1,777 @@
 +// SPDX-License-Identifier: GPL-2.0
 +//
 +// Copyright (c) 2021 MediaTek Inc.
@@ -8867,6 +8646,7 @@
 +#include <linux/irqdomain.h>
 +#include <linux/kernel.h>
 +#include <linux/module.h>
++#include <linux/mutex.h>
 +#include <linux/of.h>
 +#include <linux/of_irq.h>
 +#include <linux/platform_device.h>
@@ -8924,9 +8704,11 @@
 + * @lp_mode_mask: Low Power mode regulator mask
 + * @modeset_reg: AUTO/PWM mode register, zero if there is none
 + * @modeset_mask: AUTO/PWM regulator mask
-+ * @oc_work: Delayed work for enabling overcurrent IRQ
++ * @oc_work: Delayed work for re-enabling the overcurrent IRQ
++ * @oc_requested: Set once the overcurrent IRQ was requested for this rail
++ * @oc_irq_disabled: Set while the ISR left its interrupt disabled
 + * @hwirq: PMIC-Internal HW Interrupt for overcurrent event, negative if none
-+ * @virq: Mapped Interrupt for overcurrent event
++ * @virq: Mapped Interrupt for overcurrent event, zero if there is none
 + */
 +struct mt6368_regulator_info {
 +	struct regulator_desc desc;
@@ -8935,10 +8717,28 @@
 +	u16 modeset_reg;
 +	u16 modeset_mask;
 +	struct delayed_work oc_work;
++	atomic_t oc_requested;
++	atomic_t oc_irq_disabled;
 +	int hwirq;
 +	int virq;
 +};
 +
++/*
++ * Per-PMIC state: the bus regmap plus the lock that serialises the BUCK_TOP
++ * unlock..relock window shared by every rail of this PMIC.
++ */
++struct mt6368_pmic {
++	struct regmap *regmap;
++	struct mutex buck_lock;
++};
++
++/*
++ * BUCK0 groups the six VBUCK enables and low-power bits in one register, one
++ * bit each, and BUCK1 holds VPA.  Both are written through the per-rail SET
++ * and CLR aliases, but the low-power and force-PWM bits are plain bits that
++ * have to be read-modify-written, so the sequence that takes the BUCK_TOP
++ * key has to be serialised against every other mode change of this PMIC.
++ */
 +#define MT6368_BUCK(match, vreg, min, max, step, en_reg, lp_reg,	\
 +		    mset_reg, ocp_intn)					\
 +[MT6368_ID_##vreg] = {							\
@@ -9197,15 +8997,25 @@
 +	return regmap_bulk_write(map, MT6368_BUCK_TOP_KEY_PROT_LO, key, ARRAY_SIZE(key));
 +}
 +
++/*
++ * The BUCK_TOP key protects the force-PWM bits.  Unlocking, touching one bit
++ * and re-locking are three separate SPMI transfers, and the regmap lock only
++ * covers each one, so two rails changing mode at the same time would interleave
++ * inside an unlocked window.  Regulators of one PMIC share the BUCK_TOP key,
++ * hence one lock per PMIC (per platform device), kept in its driver data.
++ */
 +static int mt6368_regulator_set_mode(struct regulator_dev *rdev,
 +				     unsigned int mode)
 +{
 +	struct mt6368_regulator_info *info = rdev_get_drvdata(rdev);
++	struct mt6368_pmic *pmic = dev_get_drvdata(rdev->dev.parent);
 +	struct regmap *regmap = rdev->regmap;
 +	int cur_mode, ret;
 +
 +	if (!info->modeset_reg && mode == REGULATOR_MODE_FAST)
 +		return -EOPNOTSUPP;
++
++	mutex_lock(&pmic->buck_lock);
 +
 +	switch (mode) {
 +	case REGULATOR_MODE_FAST:
@@ -9248,6 +9058,8 @@
 +		ret = -EINVAL;
 +	}
 +
++	mutex_unlock(&pmic->buck_lock);
++
 +	if (ret) {
 +		dev_err(&rdev->dev, "Failed to set mode %u: %d\n", mode, ret);
 +		return ret;
@@ -9262,7 +9074,9 @@
 +	struct mt6368_regulator_info *info =
 +		container_of(dwork, struct mt6368_regulator_info, oc_work);
 +
-+	enable_irq(info->virq);
++	/* The ISR always sets the flag before scheduling this work */
++	if (atomic_xchg(&info->oc_irq_disabled, 0))
++		enable_irq(info->virq);
 +}
 +
 +static irqreturn_t mt6368_oc_isr(int irq, void *data)
@@ -9271,8 +9085,15 @@
 +	struct mt6368_regulator_info *info = rdev_get_drvdata(rdev);
 +
 +	disable_irq_nosync(info->virq);
++	atomic_set(&info->oc_irq_disabled, 1);
 +
-+	regulator_notifier_call_chain(rdev, REGULATOR_EVENT_OVER_CURRENT, NULL);
++	/*
++	 * A disabled rail cannot draw current, so an overcurrent event on one
++	 * is stale or spurious: report it only for a rail that is on, as the
++	 * vendor driver does.
++	 */
++	if (regulator_is_enabled_regmap(rdev))
++		regulator_notifier_call_chain(rdev, REGULATOR_EVENT_OVER_CURRENT, NULL);
 +
 +	schedule_delayed_work(&info->oc_work, msecs_to_jiffies(OC_IRQ_ENABLE_DELAY_MS));
 +
@@ -9282,18 +9103,32 @@
 +static int mt6368_set_ocp(struct regulator_dev *rdev, int lim, int severity, bool enable)
 +{
 +	struct mt6368_regulator_info *info = rdev_get_drvdata(rdev);
++	int ret;
 +
 +	/* MT6368 supports only enabling protection and does not support limits */
 +	if (lim || severity != REGULATOR_SEVERITY_PROT || !enable)
 +		return -EOPNOTSUPP;
 +
-+	/* If there is no OCP interrupt, there's nothing to set */
-+	if (info->virq <= 0)
-+		return -EOPNOTSUPP;
++	/*
++	 * The core may enable protection on a rail more than once, and every
++	 * rail of this PMIC may share a mapped interrupt line: request it once.
++	 */
++	if (atomic_xchg(&info->oc_requested, 1))
++		return 0;
 +
-+	return devm_request_threaded_irq(&rdev->dev, info->virq, NULL,
-+					 mt6368_oc_isr, IRQF_ONESHOT,
-+					 info->desc.name, rdev);
++	/* Without a mapped interrupt there is nothing to request */
++	if (info->virq <= 0) {
++		atomic_set(&info->oc_requested, 0);
++		return -EOPNOTSUPP;
++	}
++
++	ret = devm_request_threaded_irq(&rdev->dev, info->virq, NULL,
++					mt6368_oc_isr, IRQF_ONESHOT,
++					info->desc.name, rdev);
++	if (ret)
++		atomic_set(&info->oc_requested, 0);
++
++	return ret;
 +}
 +
 +static const struct regulator_ops mt6368_vreg_setclr_ops = {
@@ -9337,7 +9172,17 @@
 +	.get_mode = mt6368_regulator_get_mode,
 +};
 +
-+/* The array is indexed by id(MT6368_ID_XXX) */
++/*
++ * The array is indexed by id(MT6368_ID_XXX).
++ *
++ * Voltage data is taken from the vendor driver (mt6368-regulator.c:162-168,
++ * 405-467): all six VBUCK rails run 0..1193750 uV in 6250 uV steps, so 192
++ * selectors for a 0xff VOSEL field, and VPA runs 500000..3600000 uV in
++ * 50000 uV steps, 63 selectors for a 0x7f field.  The selectors the field can
++ * hold but the table does not describe are reserved encodings; the vendor
++ * driver never maps to them either.  A 0 V selector is a valid hardware code
++ * (rail off at 0 V), so min_uV stays 0 as in the vendor source.
++ */
 +static struct mt6368_regulator_info mt6368_regulators[] = {
 +	MT6368_BUCK("vbuck1", VBUCK1, 0, 1193750, 6250, MT6368_RG_BUCK0_EN_ADDR,
 +		    MT6368_RG_BUCK0_LP_ADDR, MT6368_RG_BUCK0_FCCM_ADDR, 0),
@@ -9450,7 +9295,13 @@
 +	struct irq_fwspec fwspec = {};
 +	struct irq_domain *domain;
 +	struct spmi_device *sdev;
++	struct mt6368_pmic *pmic;
 +	int i, ret;
++
++	pmic = devm_kzalloc(dev, sizeof(*pmic), GFP_KERNEL);
++	if (!pmic)
++		return -ENOMEM;
++	mutex_init(&pmic->buck_lock);
 +
 +	config.regmap = mt6368_spmi_register_regmap(dev);
 +	if (IS_ERR(config.regmap))
@@ -9458,7 +9309,13 @@
 +				     "Cannot get regmap\n");
 +	config.dev = dev;
 +	sdev = to_spmi_device(dev->parent);
-+	platform_set_drvdata(pdev, config.regmap);
++	pmic->regmap = config.regmap;
++
++	/*
++	 * The regulators are children of this platform device, so this is where
++	 * set_mode() finds the lock that guards the BUCK_TOP key of the PMIC.
++	 */
++	dev_set_drvdata(dev, pmic);
 +
 +	interrupt_parent = of_irq_find_parent(dev->of_node);
 +	domain = interrupt_parent ? irq_find_host(interrupt_parent) : NULL;
@@ -9475,6 +9332,12 @@
 +	for (i = 0; i < ARRAY_SIZE(mt6368_regulators); i++) {
 +		info = &mt6368_regulators[i];
 +
++		/*
++		 * Each rail owns its PMIC interrupt, and the mapping is
++		 * disposed once the rail goes away; leave it zero otherwise so
++		 * set_ocp() knows there is none.
++		 */
++		info->virq = 0;
 +		if (info->hwirq >= 0 && domain) {
 +			fwspec.param[1] = info->hwirq;
 +			info->virq = irq_create_fwspec_mapping(&fwspec);
@@ -9489,7 +9352,10 @@
 +
 +		config.driver_data = info;
 +
-+		/* Must outlive the regulator, which owns the IRQ that schedules it */
++		/*
++		 * The ISR is requested later, when a consumer turns protection
++		 * on, so the work must outlive the regulator: autocancel it.
++		 */
 +		ret = devm_delayed_work_autocancel(dev, &info->oc_work,
 +						   mt6368_oc_irq_enable_work);
 +		if (ret)
@@ -9504,12 +9370,22 @@
 +	return 0;
 +}
 +
-+/* Let the power off sequence turn this PMIC off, as the MediaTek driver does */
++/*
++ * Let the power off sequence turn this PMIC off, as the MediaTek driver does.
++ * ELR5 is 0x11b relative to the regulators node: the whole register map of
++ * this header is the vendor address minus the 0x30 reg_base (vendor ELR5 is
++ * 0x14b), and 0x11b is well below max_register 0x1dea, so the offset is
++ * applied exactly once and the write is not filtered out.
++ */
 +static void mt6368_regulator_shutdown(struct platform_device *pdev)
 +{
-+	struct regmap *regmap = platform_get_drvdata(pdev);
++	struct mt6368_pmic *pmic = platform_get_drvdata(pdev);
++	int ret;
 +
-+	regmap_write(regmap, MT6368_TOP_CFG_ELR5, MT6368_TOP_CFG_ELR5_SHUTDOWN);
++	ret = regmap_write(pmic->regmap, MT6368_TOP_CFG_ELR5,
++			   MT6368_TOP_CFG_ELR5_SHUTDOWN);
++	if (ret)
++		dev_warn(&pdev->dev, "failed to hand PMIC to power off: %d\n", ret);
 +}
 +
 +static const struct of_device_id mt6368_regulator_match[] = {
@@ -9565,7 +9441,7 @@
  obj-$(CONFIG_DA8XX_REMOTEPROC)		+= da8xx_remoteproc.o
 --- a/drivers/remoteproc/mtk_vcp.c
 +++ b/drivers/remoteproc/mtk_vcp.c
-@@ -0,0 +1,2390 @@
+@@ -0,0 +1,2456 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* MT6897 VCP: bootloader-owned firmware and vendor codec mailboxes.
 + *
@@ -9630,6 +9506,14 @@
 +#define VCP_CORE_STATUS         0x70
 +#define VCP_CORE_DDREN_REQ      0x2c
 +
++/*
++ * Bring-up escape hatches.  Every one of them is off by default; the three
++ * that can write arbitrary memory or skip the reset (poke_pa/poke_val,
++ * dapc_off, no_reset) default to 0 and are only reachable by explicitly
++ * setting the module parameter, which is what the release configuration
++ * ships.  They exist for the bring-up notes in the project history and are
++ * not part of the normal codec path.
++ */
 +/* Bring-up debug: rewrite two instructions in the bootloader's TCM loader
 + * before releasing the core.  bit0 = skip the firmware copy call (0x60),
 + * bit1 = spin at 0xd0 instead of entering the firmware, bit2 = skip the
@@ -10065,7 +9949,7 @@
 +	status = readl(mbox->base + VCP_MBOX_CLR);
 +	if (!status)
 +		return IRQ_NONE;
-+	dev_info(vcp->dev, "mbox%u: status=%#x\n", mbox->index, status);
++	dev_dbg(vcp->dev, "mbox%u: status=%#x\n", mbox->index, status);
 +	/* Snapshot before acknowledging: firmware may reuse a slot immediately. */
 +	__ioread32_copy(words, mbox->base, ARRAY_SIZE(words));
 +	writel(status, mbox->base + VCP_MBOX_CLR);
@@ -10092,8 +9976,18 @@
 +			vcp_ready(vcp, le32_to_cpu((__force __le32)words[18]), true);
 +		break;
 +	}
-+	/* These are not codec acknowledgements. Do not invent successful replies. */
-+	if (status & ~handled)
++	/*
++	 * Nothing here answers a codec screen, so do not invent a success
++	 * reply.  mbox4 is registered by probe but has no case above: the
++	 * vendor protocol has no event on that channel (it is the VCP->AP
++	 * debug/log channel on some parts), so whatever reaches it is acked
++	 * and reported rather than silently dropped now.
++	 */
++	if (mbox->index >= 4)
++		dev_warn_ratelimited(vcp->dev,
++				     "mbox%u: status %#x has no handler in this ABI\n",
++				     mbox->index, status);
++	else if (status & ~handled)
 +		dev_warn_ratelimited(vcp->dev, "unhandled mailbox%u pins %#x\n",
 +				     mbox->index, status & ~handled);
 +	VCPDBG("mbox%u: handled=%#x\n", mbox->index, status & handled);
@@ -10380,17 +10274,30 @@
 +	return ret;
 +}
 +
++/*
++ * Ask ATF to hold the core in reset.
++ *
++ * VCP_RESET_SET (SMC function 0x52c, op 2) is documented by the vendor as
++ * "stop the core"; the *argument* is the state the caller expects.  The two
++ * comments in this file used to disagree about which value means what
++ * (reset_arg's help said "0 while the core still runs, 1 once it stopped",
++ * the caller said the opposite).  What the port actually needs is the form
++ * ATF implements for a core it can still see: `graceful` is the caller's
++ * answer to "did the GIPC stop handshake complete", and only the stopped
++ * form is used.  Issuing the other form on a wedged core resets the whole
++ * SoC instead, so it is not reachable from the normal paths any more; the
++ * bring-up override lives in reset_arg and is documented as such there.
++ */
 +static int vcp_assert_reset(struct mtk_vcp *vcp, bool graceful)
 +{
 +	int ret;
 +
 +	VCPDBG("assert_reset: graceful=%d\n", graceful);
-+	/* MT6897's ATF only implements the stopped-core form of the reset
-+	 * request; asking for the other one resets the whole SoC instead.
-+	 */
 +	ret = vcp_smc(vcp, VCP_CONTROL, VCP_RESET_SET, reset_arg);
 +	if (ret) {
-+		VCPDBG("assert_reset: reset request failed: %d\n", ret);
++		dev_err_ratelimited(vcp->dev,
++			"RESET_SET failed: %d; the core may be held by ATF, VCP stays offline until reboot\n",
++			ret);
 +		return ret;
 +	}
 +	vcp->reset_confirmed = true;
@@ -10854,7 +10761,7 @@
 +	ret = clk_set_parent(vcp->clocks[2].clk, vcp->clocks[1].clk);
 +	if (ret)
 +		return ret;
-+	dev_info(vcp->dev,
++	dev_dbg(vcp->dev,
 +		 "start: enter clr=%#x set=%#x status=%#x reboot=%#x ddr=%#x gipc=%#x spm=%#x mon=%#x/%#x/%#x latch=%#x/%#x/%#x\n",
 +		 readl(vcp->core + 0x00), readl(vcp->core + 0x04),
 +		 readl(vcp->core + VCP_CORE_STATUS),
@@ -10878,7 +10785,7 @@
 +		if (ret)
 +			return ret;
 +	}
-+	dev_info(vcp->dev,
++	dev_dbg(vcp->dev,
 +		 "start: after stop clr=%#x set=%#x status=%#x reboot=%#x ddr=%#x wdt_cfg=%#x wdt_irq=%#x\n",
 +		 readl(vcp->core + 0x00), readl(vcp->core + 0x04),
 +		 readl(vcp->core + VCP_CORE_STATUS),
@@ -10886,7 +10793,7 @@
 +		 readl(vcp->core + VCP_CORE_DDREN_REQ),
 +		 readl(vcp->core + 0x34), readl(vcp->core + VCP_CORE_WDT));
 +	if (trap_probe)
-+		dev_info(vcp->dev,
++		dev_dbg(vcp->dev,
 +			 "tcm: 0x1fd0=%#x 0x1fdc=%#x 0x2000=%#x 0x2004=%#x 0x2054=%#x\n",
 +			 readl(vcp->sram + 0x1fd0), readl(vcp->sram + 0x1fdc),
 +			 readl(vcp->sram + 0x2000), readl(vcp->sram + 0x2004),
@@ -10894,7 +10801,7 @@
 +	if (wdt_off) {
 +		writel(0, vcp->core + 0x34);
 +		writel(BIT(0), vcp->core + VCP_CORE_WDT);
-+		dev_info(vcp->dev, "start: watchdog disarmed (cfg=%#x)\n",
++		dev_dbg(vcp->dev, "start: watchdog disarmed (cfg=%#x)\n",
 +			 readl(vcp->core + 0x34));
 +	}
 +	if (prefill) {
@@ -10902,7 +10809,7 @@
 +
 +		for (off = 0x2000; off < 0x32a00; off += 4)
 +			writel(0xdeadbeef, vcp->sram + off);
-+		dev_info(vcp->dev, "start: canary 0x2000=%#x 0x32a00-4=%#x\n",
++		dev_dbg(vcp->dev, "start: canary 0x2000=%#x 0x32a00-4=%#x\n",
 +			 readl(vcp->sram + 0x2000), readl(vcp->sram + 0x32a00 - 4));
 +	}
 +	if (fix_ports) {
@@ -10932,11 +10839,24 @@
 +			}
 +			iounmap(m);
 +		}
-+		dev_info(vcp->dev, "start: MMU_EN forced on the video larb ports\n");
++		dev_dbg(vcp->dev, "start: MMU_EN forced on the video larb ports\n");
 +	}
 +	if (own_loader) {
-+		u8 *ldr = kmalloc(VCP_LOADER_SIZE, GFP_KERNEL);
++		u8 *ldr;
 +
++		/* vcp_load() only checks that the image carries the 0x54-byte
++		 * region_info prefix; this branch copies the loader at offset
++		 * 0x54 and so needs the whole 0x2000-byte loader past it.  Read
++		 * the size again here instead of trusting the earlier check.
++		 */
++		if (!vcp->fw_copy ||
++		    vcp->fw_size < 0x54 + 0x54 + (VCP_LOADER_SIZE - 0x54)) {
++			dev_err(vcp->dev,
++				"own_loader: firmware too small (%zu bytes) for the loader\n",
++				vcp->fw_size);
++			return -EINVAL;
++		}
++		ldr = kmalloc(VCP_LOADER_SIZE, GFP_KERNEL);
 +		if (!ldr)
 +			return -ENOMEM;
 +		/* Keep the bootloader's region_info (0x00..0x53), which carries
@@ -10948,7 +10868,7 @@
 +		memcpy(ldr + 0x54, vcp->fw_copy + 0x54 + 0x54,
 +		       VCP_LOADER_SIZE - 0x54);
 +		memcpy_toio(vcp->sram, ldr, VCP_LOADER_SIZE);
-+		dev_info(vcp->dev,
++		dev_dbg(vcp->dev,
 +			 "start: own loader 0x4=%#x 0x8=%#x 0xd0=%#x vec0=%#x\n",
 +			 readl(vcp->sram + 0x4), readl(vcp->sram + 0x8),
 +			 readl(vcp->sram + 0xd0), readl(vcp->sram + 0x1000));
@@ -10992,7 +10912,7 @@
 +
 +			writel(inst, vcp->sram + 0x1000 + 4 * c);
 +		}
-+		dev_info(vcp->dev, "start: trap probe installed 0x1000=%#x 0x34000=%#x\n",
++		dev_dbg(vcp->dev, "start: trap probe installed 0x1000=%#x 0x34000=%#x\n",
 +			 readl(vcp->sram + 0x1000),
 +			 readl(vcp->sram + 0x34000));
 +	}
@@ -11052,7 +10972,7 @@
 +		 * contiguous, since the window is one flat mapping.
 +		 */
 +		phys = iommu_iova_to_phys(domain, pa);
-+		dev_info(vcp->dev, "start: buffer iova %pad -> phys %pa\n",
++		dev_dbg(vcp->dev, "start: buffer iova %pad -> phys %pa\n",
 +			 &pa, &phys);
 +		if (!phys)
 +			return -ENOMEM;
@@ -11069,7 +10989,7 @@
 +				continue;
 +			iommu_unmap(domain, alias[a], wsize);
 +			if (!(alias_mask & BIT(a))) {
-+				dev_info(vcp->dev,
++				dev_dbg(vcp->dev,
 +					 "start: window %pad left unmapped (mask %#x)\n",
 +					 &alias[a], alias_mask);
 +				continue;
@@ -11082,10 +11002,10 @@
 +					&alias[a], &phys, ret);
 +				return ret;
 +			}
-+			dev_info(vcp->dev, "start: window %pad -> %pa (%zu MiB)\n",
++			dev_dbg(vcp->dev, "start: window %pad -> %pa (%zu MiB)\n",
 +				 &alias[a], &phys, wsize >> 20);
 +		}
-+		dev_info(vcp->dev, "start: window ready (%#x), keeping the bootloader's loader\n",
++		dev_dbg(vcp->dev, "start: window ready (%#x), keeping the bootloader's loader\n",
 +			 readl(va + VCP_CODE_PREFIX));
 +	}
 +	if (resv_load) {
@@ -11093,7 +11013,7 @@
 +
 +		if (dapc_off) {
 +			ret = vcp_smc(vcp, VCP_DAPC_CONTROL, 0, 0);
-+			dev_info(vcp->dev, "start: MMuP security off -> %d\n", ret);
++			dev_dbg(vcp->dev, "start: MMuP security off -> %d\n", ret);
 +		}
 +		m = memremap(0xbe300000, VCP_DRAM_SIZE, MEMREMAP_WB);
 +		if (!m)
@@ -11102,19 +11022,19 @@
 +			dev_err(vcp->dev, "start: resv map failed\n");
 +		} else if (resv_load >= 2 && vcp->ap_dram_va) {
 +			memcpy_toio(m, vcp->ap_dram_va, vcp->ap_dram_size);
-+			dev_info(vcp->dev,
++			dev_dbg(vcp->dev,
 +				 "start: resv image copied, +0x202000=%#x +0x400000=%#x\n",
 +				 readl(m + 0x202000), readl(m + 0x400000));
 +			iounmap(m);
 +		} else {
 +			writel(0xdeadbeef, m + 0x202000);
-+			dev_info(vcp->dev, "start: resv poke +0x202000=%#x\n",
++			dev_dbg(vcp->dev, "start: resv poke +0x202000=%#x\n",
 +				 readl(m + 0x202000));
 +			iounmap(m);
 +		}
 +		if (dapc_off) {
 +			ret = vcp_smc(vcp, VCP_DAPC_CONTROL, 1, 0);
-+			dev_info(vcp->dev, "start: MMuP security on -> %d\n", ret);
++			dev_dbg(vcp->dev, "start: MMuP security on -> %d\n", ret);
 +		}
 +	}
 +	if (diag) {
@@ -11132,7 +11052,7 @@
 +	 * it: the VCP's DAPC entry can close the block to the AP.
 +	 */
 +	if (no_dapc) {
-+		dev_info(vcp->dev, "start: MMuP security left off (debug)\n");
++		dev_dbg(vcp->dev, "start: MMuP security left off (debug)\n");
 +	} else {
 +		ret = vcp_smc(vcp, VCP_DAPC_CONTROL, 1, 0);
 +		if (ret)
@@ -11146,10 +11066,29 @@
 +	/* Vendor flow: publish the heap, enable the channels, then let the
 +	 * loader run with RESET_RELEASE.  The loader re-reads the images over
 +	 * the SMMU window every time, so a released core is a real boot and
-+	 * the only way the firmware ever reaches READY.  Do not clear the
-+	 * mailbox status here: a READY left pending by the bootloader must
-+	 * reach the ISR.
++	 * the only way the firmware ever reaches READY.
++	 *
++	 * On a real boot, clear the channel statuses once before the IRQs are
++	 * enabled: a previous start in the same power cycle can leave a READY
++	 * bit pending in the mailbox, and the first ISR would then report a
++	 * "READY_1" that belongs to no firmware this driver started.  The ack
++	 * is a write-back of the observed bits (VCP_MBOX_CLR is
++	 * write-1-to-clear), so an event that arrives after the read is still
++	 * seen by the handler.  The attach path deliberately skips this: the
++	 * bootloader's pending READY is the whole point of attaching.
 +	 */
++	if (!attach) {
++		for (i = 0; i < VCP_MBOX_COUNT; i++) {
++			u32 stale = readl(vcp->mbox[i].base + VCP_MBOX_CLR);
++
++			if (stale) {
++				dev_dbg(vcp->dev,
++					"start: clearing stale mbox%d status %#x\n",
++					i, stale);
++				writel(stale, vcp->mbox[i].base + VCP_MBOX_CLR);
++			}
++		}
++	}
 +	/* The firmware's heap is the AP-allocated DMA window (the lowest and
 +	 * highest IOVA published by vcp_alloc_memory()), packed the same way
 +	 * as the vendor's VCP_PACK_IOVA(vcp_mem_base_phys).  It is not the
@@ -11157,7 +11096,7 @@
 +	 */
 +	writel(vcp_pack_iova(vcp->shm_lower), vcp->core + VCP_CORE_SHM_ADDR);
 +	writel(vcp->shm_upper - vcp->shm_lower, vcp->core + VCP_CORE_SHM_SIZE);
-+	dev_info(vcp->dev, "start: heap iova %pad..%pad size %#llx\n",
++	dev_dbg(vcp->dev, "start: heap iova %pad..%pad size %#llx\n",
 +		 &vcp->shm_lower, &vcp->shm_upper,
 +		 (unsigned long long)(vcp->shm_upper - vcp->shm_lower));
 +	mutex_lock(&vcp->send_lock);
@@ -11167,7 +11106,7 @@
 +		enable_irq(vcp->mbox[i].irq);
 +	enable_irq(vcp->wdt_irq);
 +	vcp->irqs_enabled = true;
-+	dev_info(vcp->dev,
++	dev_dbg(vcp->dev,
 +		 "start: pre-release clr=%#x set=%#x status=%#x reboot=%#x ddr=%#x\n",
 +		 readl(vcp->core + 0x00), readl(vcp->core + 0x04),
 +		 readl(vcp->core + VCP_CORE_STATUS),
@@ -11202,13 +11141,13 @@
 +			writel(0x0062a023, vcp->sram + 0x108); /* sw t1,0(t0) */
 +			writel(0x00000013, vcp->sram + 0x10c); /* nop */
 +		}
-+		dev_info(vcp->dev, "start: loader patched=%#x 0x54=%#x 0x60=%#x 0xd0=%#x\n",
++		dev_dbg(vcp->dev, "start: loader patched=%#x 0x54=%#x 0x60=%#x 0xd0=%#x\n",
 +			 loader_patch, readl(vcp->sram + 0x54),
 +			 readl(vcp->sram + 0x60), readl(vcp->sram + 0xd0));
 +	}
 +	if (src_desc) {
 +		writel(src_desc, vcp->sram + 0x0c);
-+		dev_info(vcp->dev,
++		dev_dbg(vcp->dev,
 +			 "start: copy src desc 0x8=%#x 0xc=%#x -> source %#x\n",
 +			 readl(vcp->sram + 0x08), readl(vcp->sram + 0x0c),
 +			 (src_desc & ~0xfU) | 0xe0000000U);
@@ -11221,7 +11160,7 @@
 +			m = ioremap(poke_pa, 4);
 +		if (m) {
 +			writel(poke_val, m);
-+			dev_info(vcp->dev, "start: poke %#lx = %#x (read %#x)\n",
++			dev_dbg(vcp->dev, "start: poke %#lx = %#x (read %#x)\n",
 +				 poke_pa, poke_val, readl(m));
 +			iounmap(m);
 +		} else {
@@ -11231,22 +11170,22 @@
 +	if (tcm_canary) {
 +		writel(tcm_canary, vcp->sram + 0x2000);
 +		writel(tcm_canary, vcp->sram + 0x329fc);
-+		dev_info(vcp->dev, "start: tcm canary 0x2000=%#x 0x329fc=%#x\n",
++		dev_dbg(vcp->dev, "start: tcm canary 0x2000=%#x 0x329fc=%#x\n",
 +			 readl(vcp->sram + 0x2000), readl(vcp->sram + 0x329fc));
 +	}
 +	mdelay(100);
 +	dma_wmb();
 +	if (attach) {
-+		dev_info(vcp->dev, "start: attached, not releasing\n");
++		dev_dbg(vcp->dev, "start: attached, not releasing\n");
 +		ret = 0;
 +	} else if (loader_patch & BIT(6)) {
-+		dev_info(vcp->dev, "start: RESET_RELEASE skipped\n");
++		dev_dbg(vcp->dev, "start: RESET_RELEASE skipped\n");
 +		ret = 0;
 +	} else {
 +		ret = vcp_smc(vcp, VCP_CONTROL, VCP_RESET_RELEASE, release_arg);
 +	}
 +	if (!(loader_patch & BIT(7))) {
-+		dev_info(vcp->dev, "start: post-release clr=%#x set=%#x status=%#x reboot=%#x ddr=%#x\n",
++		dev_dbg(vcp->dev, "start: post-release clr=%#x set=%#x status=%#x reboot=%#x ddr=%#x\n",
 +			 readl(vcp->core + 0x00), readl(vcp->core + 0x04),
 +			 readl(vcp->core + VCP_CORE_STATUS),
 +			 readl(vcp->core + VCP_CORE_REBOOT),
@@ -11254,12 +11193,16 @@
 +	}
 +	if (diag)
 +		vcp_diag_hw(vcp, "post");
-+	/* Cheap heartbeat: only registers that are safe to read while the
-+	 * core runs, so the last line shows how long it survived.
++	/*
++	 * Bring-up heartbeat, off by default: three seconds of mdelay() before
++	 * the READY wait below used to be unconditional, and every hard decode
++	 * paid for it (1.6s of it before the 1s wait even started).  Only the
++	 * bring-up parameter stop_ms asks for a timeline; the loop is paced by
++	 * schedule_timeout() so a normal boot is not delayed at all.
 +	 */
-+	for (i = 0; i < 6 && !stop_ms; i++) {
++	for (i = 0; stop_ms && i < 6; i++) {
 +		mdelay(500);
-+		dev_info(vcp->dev,
++		dev_dbg(vcp->dev,
 +			 "start: beat %d status=%#x reboot=%#x ddr=%#x wdt=%#x/%#x mon=%#x/%#x/%#x tb=%#x latch=%#x/%#x/%#x\n",
 +			 i, readl(vcp->core + VCP_CORE_STATUS),
 +			 readl(vcp->core + VCP_CORE_REBOOT),
@@ -11308,7 +11251,7 @@
 +						sum[blk] += v;
 +					}
 +			}
-+			dev_info(vcp->dev,
++			dev_dbg(vcp->dev,
 +				 "sample: t=%d ms status=%#x reboot=%#x ddr=%#x wdt=%#x/%#x gipc=%#x spm=%#x mon=%#x/%#x/%#x mark=%#x sums %08x %08x %08x %08x %08x %08x %08x %08x\n",
 +				 el, readl(vcp->core + VCP_CORE_STATUS),
 +				 readl(vcp->core + VCP_CORE_REBOOT),
@@ -11322,7 +11265,7 @@
 +				 sum[0], sum[1], sum[2], sum[3], sum[4], sum[5],
 +				 sum[6], sum[7]);
 +			if (el >= 500 && no_reset)
-+				dev_info(vcp->dev,
++				dev_dbg(vcp->dev,
 +					 "sample: tcm 0x2000=%#x 0x2004=%#x 0x4000=%#x 0x2c960=%#x 0x12dd4=%#x log=%#x/%#x/%#x\n",
 +					 readl(vcp->sram + 0x2000),
 +					 readl(vcp->sram + 0x2004),
@@ -11346,20 +11289,20 @@
 +		writel(VCP_GIPC_HALT, vcp->cfg + VCP_GIPC_SET);
 +		if (!readl_poll_timeout(vcp->core + VCP_CORE_REBOOT, i,
 +					i == 0x34, 10, 200000)) {
-+			dev_info(vcp->dev,
++			dev_dbg(vcp->dev,
 +				 "sample: core halted gracefully, reboot=%#x status=%#x\n",
 +				 readl(vcp->core + VCP_CORE_REBOOT),
 +				 readl(vcp->core + VCP_CORE_STATUS));
 +		} else if (no_reset) {
-+			dev_info(vcp->dev,
++			dev_dbg(vcp->dev,
 +				 "sample: no halt (reboot=%#x status=%#x), not resetting\n",
 +				 readl(vcp->core + VCP_CORE_REBOOT),
 +				 readl(vcp->core + VCP_CORE_STATUS));
 +		} else {
-+			dev_info(vcp->dev, "sample: stopping the core\n");
++			dev_dbg(vcp->dev, "sample: stopping the core\n");
 +			vcp_assert_reset(vcp, false);
 +		}
-+		dev_info(vcp->dev,
++		dev_dbg(vcp->dev,
 +			 "sample: latch pc=%#x lr=%#x sp=%#x mon=%#x/%#x/%#x tb=%#x t1=%#x/%#x/%#x tcm 0x2000=%#x 0x4000=%#x 0x12dd4=%#x log=%#x/%#x/%#x d0=%#x\n",
 +			 readl(vcp->core + 0xd0), readl(vcp->core + 0xd4),
 +			 readl(vcp->core + 0xd8),
@@ -11378,7 +11321,7 @@
 +			u32 psum[VCP_TCM_SIZE / SZ_4K];
 +			size_t pg, o;
 +
-+			dev_info(vcp->dev,
++			dev_dbg(vcp->dev,
 +				 "trap: pc=%#x cause=%#x tval=%#x ra=%#x sp=%#x status=%#x hart=%#x vec0=%#x vec37e4=%#x\n",
 +				 readl(vcp->sram + 0x3ff00),
 +				 readl(vcp->sram + 0x3ff04),
@@ -11395,7 +11338,7 @@
 +					psum[pg] += readl(vcp->sram + pg * SZ_4K + o);
 +			}
 +			for (pg = 0; pg < ARRAY_SIZE(psum); pg += 8)
-+				dev_info(vcp->dev,
++				dev_dbg(vcp->dev,
 +					 "sample: tcm %04zx: %08x %08x %08x %08x %08x %08x %08x %08x\n",
 +					 pg * SZ_4K, psum[pg], psum[pg + 1],
 +					 psum[pg + 2], psum[pg + 3], psum[pg + 4],
@@ -11415,7 +11358,7 @@
 +	}
 +	ready = wait_for_completion_timeout(&vcp->ready, msecs_to_jiffies(1000));
 +	if (attach) {
-+		dev_info(vcp->dev,
++		dev_dbg(vcp->dev,
 +			 "attach: ready=%lu boot_error=%d status=%#x reboot=%#x, keeping it running\n",
 +			 ready, READ_ONCE(vcp->boot_error),
 +			 readl(vcp->core + VCP_CORE_STATUS),
@@ -11431,7 +11374,6 @@
 +		VCPDBG("start: firmware running\n");
 +		return 0;
 +	}
-+reset:
 +	dev_err(vcp->dev, "start: failed %d, core reboot=%#x status=%#x gipc=%#x spm=%#x\n",
 +		ret, readl(vcp->core + 0x54), readl(vcp->core + 0x70),
 +		readl(vcp->cfg + 0x98), readl(vcp->cfg + 0x94));
@@ -16244,27 +16186,3 @@
  		return 0;
  
  	return __hci_cmd_sync_status(hdev, HCI_OP_READ_SYNC_TRAIN_PARAMS,
---- a/net/bluetooth/rfcomm/rfcomm.mod.c
-+++ b/net/bluetooth/rfcomm/rfcomm.mod.c
-@@ -0,0 +1,21 @@
-+#include <linux/module.h>
-+#include <linux/export-internal.h>
-+#include <linux/compiler.h>
-+
-+MODULE_INFO(name, KBUILD_MODNAME);
-+
-+__visible struct module __this_module
-+__section(".gnu.linkonce.this_module") = {
-+	.name = KBUILD_MODNAME,
-+	.init = init_module,
-+#ifdef CONFIG_MODULE_UNLOAD
-+	.exit = cleanup_module,
-+#endif
-+	.arch = MODULE_ARCH_INIT,
-+};
-+
-+
-+MODULE_INFO(depends, "");
-+
-+
-+MODULE_INFO(srcversion, "63E9D75FD169CECEABF3D76");

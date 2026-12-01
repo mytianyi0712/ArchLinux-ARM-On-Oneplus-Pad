@@ -139,17 +139,30 @@ for n in $UD; do
 done
 
 # ------------------------------------------------------------- 3. misc BCB --
-BCB_CMD_OFFS="0 64"
+# The BCB is located by GPT partition name, never by a fixed /dev/sdX index:
+# the UFS enumeration order changes between boots and an older firmware may use
+# a different layout, so a hardcoded fallback could clear a random partition.
+# Both overrides exist for a device whose misc partition has no PARTNAME (the
+# only situation in which the old code silently used /dev/sdc1):
+#   OPD_BCB_DEV=/dev/sdXN        explicit device
+#   OPD_BCB_CMD_OFFS="0 64"      byte offsets of the command fields to check
+#   OPD_BCB_CLEAR_LEN=32         bytes cleared per hit
+BCB_CMD_OFFS=${OPD_BCB_CMD_OFFS:-"0 64"}
+BCB_CLEAR_LEN=${OPD_BCB_CLEAR_LEN:-32}
+BCB_DEV_OVERRIDE=${OPD_BCB_DEV:-}
 BCB_BLOCK=/tmp/opd-misc-block.bin
 
 bcb_misc_dev() {
+  if [ -n "$BCB_DEV_OVERRIDE" ]; then
+    [ -b "$BCB_DEV_OVERRIDE" ] && { echo "$BCB_DEV_OVERRIDE"; return 0; }
+    return 1
+  fi
   for u in /sys/class/block/sd*[0-9]/uevent; do
     [ -f "$u" ] || continue
     grep -q '^PARTNAME=misc$' "$u" 2>/dev/null || continue
     n=$(basename "${u%/uevent}")
     if [ -b "/dev/$n" ]; then echo "/dev/$n"; return 0; fi
   done
-  [ -b /dev/sdc1 ] && { echo /dev/sdc1; return 0; }
   return 1
 }
 
@@ -157,17 +170,27 @@ sanitize_bcb() {
   BCB_DEV=$(bcb_misc_dev) || return 0
   dd if="$BCB_DEV" of=$BCB_BLOCK bs=512 count=1 2>/dev/null || { rm -f $BCB_BLOCK; return 0; }
   [ -s $BCB_BLOCK ] || { rm -f $BCB_BLOCK; return 0; }
+  hit=0
   for off in $BCB_CMD_OFFS; do
-    cmd=$(dd if=$BCB_BLOCK bs=1 skip="$off" count=32 2>/dev/null | tr -d '\000' | tr -c '[:print:]' '.')
+    cmd=$(dd if=$BCB_BLOCK bs=1 skip="$off" count=$BCB_CLEAR_LEN 2>/dev/null \
+            | tr -d '\000' | tr -c '[:print:]' '.')
     case "$cmd" in
       boot-recovery*|boot-fastboot*) ;;
       *) continue ;;
     esac
-    dd if=/dev/zero of=$BCB_BLOCK bs=32 count=1 seek=$((off / 32)) conv=notrunc 2>/dev/null || continue
-    dd if=$BCB_BLOCK of="$BCB_DEV" bs=512 count=1 conv=notrunc 2>/dev/null \
-      && say "opd-bcb: cleared '$cmd' ($BCB_DEV off=$off)"
-    break
+    # Clear the whole field, not just the first token: a longer leftover
+    # string would still be parsed by LK.  Do not break: the two offsets are
+    # independent fields and both can carry a stale command.
+    dd if=/dev/zero of=$BCB_BLOCK bs=$BCB_CLEAR_LEN count=1 \
+       seek=$((off / BCB_CLEAR_LEN)) conv=notrunc 2>/dev/null || continue
+    hit=1
+    say "opd-bcb: cleared '$cmd' ($BCB_DEV off=$off)"
   done
+  if [ "$hit" = 1 ]; then
+    sync
+    dd if=$BCB_BLOCK of="$BCB_DEV" bs=512 count=1 conv=notrunc 2>/dev/null \
+      || say "opd-bcb: write back to $BCB_DEV failed"
+  fi
   rm -f $BCB_BLOCK
   return 0
 }
@@ -177,48 +200,64 @@ sanitize_bcb
 mkdir -p /newroot
 ROOT=""
 ATTEMPT=0
+ROOT_TRIES=${OPD_ROOT_TRIES:-120}      # ~2 min of retries before the rescue path
+ROOT_TIMEOUT=${OPD_ROOT_TIMEOUT:-300}  # hard deadline; then reboot -f (no hang)
 
 mount_root() {
   ATTEMPT=$((ATTEMPT + 1))
-  # 1) the partition whose GPT name says "userdata" (layout independent)
-  for n in $(part_by_name userdata); do
-    [ -b "/dev/$n" ] || continue
-    if out=$(mount -t btrfs -o rw "/dev/$n" /newroot 2>&1); then
-      ROOT="/dev/$n (userdata)"; return 0
+  # Try rw first and fall back to ro: a btrfs that needs log replay or is
+  # flagged dirty still refuses rw, and a read-only mount is enough to reach
+  # a rescue shell and repair it by hand.
+  for o in rw ro; do
+    # 1) the partition whose GPT name says "userdata" (layout independent)
+    for n in $(part_by_name userdata); do
+      [ -b "/dev/$n" ] || continue
+      if out=$(mount -t btrfs -o "$o" "/dev/$n" /newroot 2>&1); then
+        ROOT="/dev/$n (userdata,$o)"; [ "$o" = ro ] && RESCUE_READONLY=1
+        return 0
+      fi
+      say "ARCH: mount /dev/$n ($o) failed: $out"
+    done
+    # 2) legacy layout from the handoff (UFS userdata was partition 87)
+    for d in /dev/sda87 /dev/sdb87 /dev/sdc87 /dev/sdd87 /dev/sde87 /dev/sdf87 \
+             /dev/vda87 /dev/vdb87 /dev/vdc87 /dev/vda /dev/vdb /dev/vdc; do
+      [ -b "$d" ] || continue
+      if out=$(mount -t btrfs -o "$o" "$d" /newroot 2>&1); then
+        ROOT="$d ($o)"; [ "$o" = ro ] && RESCUE_READONLY=1
+        return 0
+      fi
+    done
+    # 3) by filesystem label
+    if out=$(mount -t btrfs -o "$o" LABEL=archroot /newroot 2>&1); then
+      ROOT="LABEL=archroot ($o)"; [ "$o" = ro ] && RESCUE_READONLY=1
+      return 0
     fi
-    say "ARCH: mount /dev/$n failed: $out"
   done
-  # 2) legacy layout from the handoff (UFS userdata was partition 87)
-  for d in /dev/sda87 /dev/sdb87 /dev/sdc87 /dev/sdd87 /dev/sde87 /dev/sdf87 \
-           /dev/vda87 /dev/vdb87 /dev/vdc87 /dev/vda /dev/vdb /dev/vdc; do
-    [ -b "$d" ] || continue
-    if out=$(mount -t btrfs -o rw "$d" /newroot 2>&1); then
-      ROOT="$d"; return 0
-    fi
-  done
-  # 3) by filesystem label
-  if out=$(mount -t btrfs -o rw LABEL=archroot /newroot 2>&1); then
-    ROOT="LABEL=archroot"; return 0
-  fi
   return 1
 }
 
+UFS_DEV=112b0000.ufshci
+UFS_DRV=/sys/bus/platform/drivers/ufshcd-mtk
+UFS_BOUND=/sys/bus/platform/drivers/ufshcd-mtk/$UFS_DEV
 rebind_ufs() {
-  [ -e /sys/bus/platform/drivers/ufshcd-mtk/bind ] || return 0
-  say "ARCH: rebinding UFS host"
-  echo 112b0000.ufshci > /sys/bus/platform/drivers/ufshcd-mtk/unbind 2>/dev/null || true
-  sleep 3
-  echo 112b0000.ufshci > /sys/bus/platform/drivers/ufshcd-mtk/bind 2>/dev/null || true
+  # Only rebind when the device is actually unbound: unbinding a controller
+  # whose probe is still in flight aborts it and can lose the disk entirely.
+  [ -e "$UFS_DRV/bind" ] || return 0
+  [ -e "$UFS_BOUND" ] && return 0
+  say "ARCH: rebinding UFS host ($UFS_DEV)"
+  echo "$UFS_DEV" > "$UFS_DRV/bind" 2>/dev/null || say "ARCH: UFS rebind failed"
   sleep 2
 }
 
 T=0
-while [ -z "$ROOT" ]; do
+while [ -z "$ROOT" ] && [ "$ATTEMPT" -lt "$ROOT_TRIES" ] && [ "$T" -lt "$ROOT_TIMEOUT" ]; do
   mount_root && break
   if [ $((T % 20)) -eq 0 ]; then
     say "ARCH: root mount failed ($ATTEMPT attempts, ${T}s), retrying"
     sanitize_bcb
     [ "$T" -gt 0 ] && rebind_ufs
+    # Announce the rescue path once, so the host sees it before the deadline.
+    [ "$T" -ge 40 ] && say "ARCH: rescue armed: shell on ttyGS0, reboot -f at ${ROOT_TIMEOUT}s"
   fi
   sleep 1
   T=$((T + 1))
@@ -227,163 +266,93 @@ done
 say "ARCH: mounted $ROOT"
 echo "ARCH: DRM: $(ls /dev/dri 2>/dev/null | tr '\n' ' ')"
 
+# ------------------------------------------------- 4b. root mount rescue ------
+# A boot that cannot find its root must not spin forever with a dead panel: the
+# header promises an in-band path back, so give the host a shell and, when
+# nobody uses it, reboot forcibly instead of hanging with PID1 in a loop.
+rescue_reason() {
+  say "ARCH: RESCUE: $*"
+  say "ARCH: rescue shell on ttyGS0 (plug USB) and on tty0 console"
+  say "ARCH: a host that needs more time can run: setprop ... (device will"
+  say "ARCH: reboot -f automatically in ${ROOT_TIMEOUT}s; power+vol keys also work)"
+}
+
+rescue_shell() {
+  # Marker for userspace/opd-ttygs0-shell.sh and for the next boot.
+  mkdir -p /run 2>/dev/null
+  : > /run/opd-rescue 2>/dev/null
+  # A shell on the panel console, and one on the gadget serial when a host
+  # attaches, so either in-band path works.
+  (
+    i=0
+    while [ "$i" -lt "$ROOT_TIMEOUT" ]; do
+      if tty_ready; then
+        setsid /bin/sh -i < /dev/ttyGS0 > /dev/ttyGS0 2>&1
+      fi
+      sleep 3
+      i=$((i + 3))
+    done
+  ) &
+  # The console shell runs in the foreground; when it exits (or nobody is at
+  # the panel) the deadline below reboots the device.
+  setsid /bin/sh -i < /dev/console > /dev/console 2>&1 &
+  child=$!
+  i=0
+  while [ "$i" -lt "$ROOT_TIMEOUT" ]; do
+    kill -0 "$child" 2>/dev/null || break
+    sleep 5
+    i=$((i + 5))
+  done
+  say "ARCH: rescue deadline reached; reboot -f"
+  sync
+  exec reboot -f
+}
+
+if [ -z "$ROOT" ]; then
+  rescue_reason "no btrfs root after $ATTEMPT attempts / ${T}s; last error: ${out:-unknown}"
+  rescue_shell
+fi
+
+# A read-only fallback mount is only good enough to repair by hand: try to
+# upgrade it once, and if that fails stay in rescue rather than running the
+# rootfix (which would write to a read-only filesystem and only print errors).
+if [ "$RESCUE_READONLY" = 1 ]; then
+  say "ARCH: root was mounted read-only; trying remount,rw"
+  if mount -o remount,rw /newroot 2>/dev/null; then
+    say "ARCH: remounted read-write"
+    RESCUE_READONLY=0
+  else
+    rescue_reason "root is read-only and cannot be remounted rw"
+  fi
+fi
+
 # --------------------------------------------------- 5. persistent root fixes --
 mkdir -p /newroot/usr/local/sbin /newroot/tmp
-cat > /newroot/usr/local/sbin/opd-rootfix.sh <<'EORF'
+# The rootfs overlay ships the canonical fixup (rootfs/overlay/usr/local/sbin/
+# opd-rootfix.sh).  It used to be duplicated here as a heredoc that overwrote
+# the overlay copy on every boot, so an overlay change could never take effect
+# and the two copies drifted.  Prefer the overlay file; only write a minimal
+# fallback when the rootfs has none (a fresh, not-yet-deployed image).
+if [ ! -s /newroot/usr/local/sbin/opd-rootfix.sh ]; then
+  say "ARCH: rootfs has no opd-rootfix.sh; installing the minimal fallback"
+  mkdir -p /newroot/usr/local/sbin
+  cat > /newroot/usr/local/sbin/opd-rootfix.sh <<'EORF'
 #!/bin/sh
-# Idempotent OPD2407 rootfs fixes (HANDOFF.md §14.1, §17.1, §18.5, §19.5).
-# Run from the initramfs before switch_root; safe to run at any time.
+# Minimal fallback only: the full fixup lives in the rootfs overlay.
 say() { echo "opd-rootfix: $*"; }
-
-# 1. simpledrm card0 must be tagged master-of-seat, and the rule has to sort
-#    before 73-seat-late.rules (hence 71-).
-printf '%s\n' 'SUBSYSTEM=="drm", KERNEL=="card[0-9]*", TAG+="master-of-seat"' \
-  > /etc/udev/rules.d/71-opd-seat.rules
-rm -f /etc/udev/rules.d/99-opd-seat.rules
-
-# 2. gdm: sysusers creates the group only; the greeter needs the user.
-if ! grep -q '^gdm:' /etc/passwd; then
-  grep -q '^gdm:' /etc/group || echo 'gdm:x:120:' >> /etc/group
-  useradd --system -u 120 -g 120 -d /var/lib/gdm -s /sbin/nologin -M gdm \
-    || echo 'gdm:x:120:120::/var/lib/gdm:/sbin/nologin' >> /etc/passwd
-  say "created gdm user"
-fi
-mkdir -p /var/lib/gdm
-chown 120:120 /var/lib/gdm
-usermod -aG video gdm 2>/dev/null || true
-
-# 3. Accounts appended by hand (e.g. gdm) have no shadow/gshadow entry, which
-#    makes shadow.service fail and leaves the system "degraded".
-while IFS=: read -r u _; do
-  [ -n "$u" ] || continue
-  grep -q "^$u:" /etc/shadow 2>/dev/null || echo "$u:!:::::::" >> /etc/shadow
-done < /etc/passwd
-while IFS=: read -r gg _; do
-  [ -n "$gg" ] || continue
-  grep -q "^$gg:" /etc/gshadow 2>/dev/null || echo "$gg:!::" >> /etc/gshadow
-done < /etc/group
-
-# 4. llvmpipe for the simpledrm framebuffer.
-grep -q '^LIBGL_ALWAYS_SOFTWARE=' /etc/environment 2>/dev/null || {
-  cat >> /etc/environment <<'EOE'
-LIBGL_ALWAYS_SOFTWARE=1
-GALLIUM_DRIVER=llvmpipe
-EOE
-  say "environment: software rendering"
-}
-grep -q '^XDG_SESSION_TYPE=' /etc/environment 2>/dev/null || {
-  cat >> /etc/environment <<'EOE'
-XDG_SESSION_TYPE=wayland
-XDG_CURRENT_DESKTOP=GNOME
-GDK_BACKEND=wayland
-MOZ_ENABLE_WAYLAND=1
-EOE
-  say "environment: wayland"
-}
-
-# 5. graphical default + GDM autologin.
-mkdir -p /etc/systemd/system/graphical.target.wants /etc/gdm
+mkdir -p /etc/systemd/system/graphical.target.wants
 ln -sf /usr/lib/systemd/system/graphical.target /etc/systemd/system/default.target
-ln -sf /usr/lib/systemd/system/gdm.service /etc/systemd/system/display-manager.service
-ln -sf /usr/lib/systemd/system/gdm.service /etc/systemd/system/graphical.target.wants/gdm.service
-grep -q '^AutomaticLogin=mytianyi' /etc/gdm/custom.conf 2>/dev/null || cat > /etc/gdm/custom.conf <<'EOG'
-[daemon]
-AutomaticLoginEnable=True
-AutomaticLogin=mytianyi
-EOG
-
-# 6. udev must not stay masked (it was masked in an early image).
-rm -f /etc/systemd/system/systemd-udevd.service
-
-# 7. No suspend: mtu3 suspend returns -EBUSY and hangs the kernel, the
-#    watchdog then reboots after ~31 s (§18.5, §19.5).
 for t in sleep suspend hibernate hybrid-sleep; do
   ln -sf /dev/null /etc/systemd/system/$t.target
 done
-mkdir -p /etc/systemd/logind.conf.d
-cat > /etc/systemd/logind.conf.d/99-opd-no-idle.conf <<'EOL'
-[Login]
-IdleAction=ignore
-HandlePowerKey=ignore
-HandleSuspendKey=ignore
-HandleHibernateKey=ignore
-EOL
-
-# 8. GNOME defaults that would otherwise poke the broken suspend path.
-mkdir -p /usr/share/glib-2.0/schemas
-cat > /usr/share/glib-2.0/schemas/99-opd-session.gschema.override <<'EOG'
-[org.gnome.settings-daemon.plugins.power]
-sleep-inactive-ac-type='nothing'
-sleep-inactive-battery-type='nothing'
-
-[org.gnome.desktop.session]
-idle-delay=uint32 0
-
-[org.gnome.desktop.interface]
-enable-animations=false
-EOG
-if command -v glib-compile-schemas >/dev/null 2>&1; then
-  glib-compile-schemas /usr/share/glib-2.0/schemas || say "glib-compile-schemas failed"
-fi
-
-# 9. Device nodes must not depend on udev alone, and the seat fixup has to run
-#    before the display manager.
-cat > /etc/systemd/system/opd-drm-perm.service <<'EOS'
-[Unit]
-Description=Grant video group access to the DRM framebuffer
-After=systemd-udevd.service
-Before=display-manager.service
-[Service]
-Type=oneshot
-ExecStart=/bin/sh -c 'i=0; while [ $i -lt 20 ] && [ ! -e /dev/dri/card0 ]; do sleep 0.5; i=$((i+1)); done; chgrp video /dev/dri/card0 /dev/fb0 2>/dev/null; chmod 660 /dev/dri/card0 /dev/fb0 2>/dev/null'
-[Install]
-WantedBy=graphical.target
-EOS
-cat > /etc/systemd/system/opd-seat-fix.service <<'EOS'
-[Unit]
-Description=Tag simpledrm card0 for logind seat0
-After=systemd-udevd.service opd-drm-perm.service
-Before=display-manager.service
-[Service]
-Type=oneshot
-ExecStart=/bin/sh -c 'i=0; while [ $i -lt 40 ] && [ ! -e /dev/dri/card0 ]; do sleep 0.5; i=$((i+1)); done; udevadm trigger --subsystem-match=drm --action=change; sleep 1; [ "$(loginctl show-seat seat0 -p CanGraphical --value 2>/dev/null)" = yes ] || systemctl restart systemd-logind'
-[Install]
-WantedBy=graphical.target
-EOS
-mkdir -p /etc/systemd/system/graphical.target.wants
-ln -sf /etc/systemd/system/opd-drm-perm.service /etc/systemd/system/graphical.target.wants/opd-drm-perm.service
-ln -sf /etc/systemd/system/opd-seat-fix.service /etc/systemd/system/graphical.target.wants/opd-seat-fix.service
-
-# 10. The initramfs shell owns ttyGS0; userspace units must not fight for it.
-for u in opd-serial.service serial-debug.service serial-getty@ttyGS0.service; do
-  ln -sf /dev/null /etc/systemd/system/$u
-done
-rm -f /etc/systemd/system/multi-user.target.wants/opd-serial.service \
-      /etc/systemd/system/multi-user.target.wants/serial-debug.service \
-      /etc/systemd/system/multi-user.target.wants/opd-diag.service \
-      /etc/systemd/system/opd-diag.service
-
-# 11. Developer account (password 071212) and its home directory.
-if ! grep -q '^mytianyi:' /etc/passwd; then
-  useradd -m -G wheel,video,audio,input,render -s /bin/bash mytianyi && \
-    echo 'mytianyi:071212' | chpasswd
-  say "created mytianyi"
-fi
-chown -R 1001:1001 /home/mytianyi 2>/dev/null || true
-chmod 700 /home/mytianyi 2>/dev/null || true
-mkdir -p /etc/sudoers.d
-echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/10-wheel
-chmod 440 /etc/sudoers.d/10-wheel
-
-# 12. the flashed image is 12 GiB inside a 240 GB partition: grow to max.
-if command -v btrfs >/dev/null 2>&1; then
-  btrfs filesystem resize max / >/dev/null 2>&1 && say "btrfs grown to partition size"
-fi
-
-# 13. stale locks/progress markers from interrupted offline installs.
 rm -f /var/lib/pacman/db.lck
-echo done
+say "fallback fixup done (install the rootfs overlay for the full set)"
 EORF
+  chmod 755 /newroot/usr/local/sbin/opd-rootfix.sh
+fi
+say "ARCH: running opd-rootfix"
+chroot /newroot /bin/sh /usr/local/sbin/opd-rootfix.sh || say "ARCH: rootfix returned non-zero"
+say "ARCH: rootfix done"
 chmod 755 /newroot/usr/local/sbin/opd-rootfix.sh
 say "ARCH: running opd-rootfix"
 chroot /newroot /bin/sh /usr/local/sbin/opd-rootfix.sh || say "ARCH: rootfix returned non-zero"

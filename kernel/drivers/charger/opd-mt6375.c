@@ -2494,6 +2494,16 @@ static ssize_t aicr_ma_store(struct device *dev,
 	struct mt6375_chg *chip = dev_get_drvdata(dev);
 	int val, ret;
 
+	/*
+	 * aicr_ma is a diagnostic override, not a functional path: it must obey
+	 * the same dry_run promise as otg_switch (module_param_desc says "never
+	 * write charger/OTG registers").  Without this guard a real system
+	 * running dry_run=0 exposes an unguarded input-current write to any
+	 * process that can open the sysfs node.
+	 */
+	if (dry_run)
+		return -EPERM;
+
 	if (kstrtoint(buf, 10, &val))
 		return -EINVAL;
 	val = clamp(val, 100, 3000);
