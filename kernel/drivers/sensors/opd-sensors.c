@@ -22,6 +22,8 @@
 #include <linux/device.h>
 #include <linux/err.h>
 #include <linux/gpio.h>
+#include <linux/input.h>
+#include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -40,6 +42,7 @@ static int spi_mo = 569;	/* pin 57, SPI1_MO */
 static int als_scl = 683;	/* pin 171, SCP I2C3 SCL */
 static int als_sda = 684;	/* pin 172, SCP I2C3 SDA */
 static int als_addr = 0x48;
+static int hall_gpio = 513;	/* pin 1, MHA100KN hall switch, active low */
 
 module_param(spi_ck, int, 0444);
 module_param(spi_cs, int, 0444);
@@ -48,6 +51,7 @@ module_param(spi_mo, int, 0444);
 module_param(als_scl, int, 0444);
 module_param(als_sda, int, 0444);
 module_param(als_addr, int, 0444);
+module_param(hall_gpio, int, 0444);
 MODULE_PARM_DESC(spi_ck, "BMI3xy SPI clock GPIO (default 566)");
 MODULE_PARM_DESC(spi_cs, "BMI3xy SPI chip-select GPIO (default 567)");
 MODULE_PARM_DESC(spi_mi, "BMI3xy SPI MISO GPIO (default 568)");
@@ -55,6 +59,7 @@ MODULE_PARM_DESC(spi_mo, "BMI3xy SPI MOSI GPIO (default 569)");
 MODULE_PARM_DESC(als_scl, "STK37660 I2C SCL GPIO (default 683)");
 MODULE_PARM_DESC(als_sda, "STK37660 I2C SDA GPIO (default 684)");
 MODULE_PARM_DESC(als_addr, "STK37660 7-bit I2C address (default 0x48)");
+MODULE_PARM_DESC(hall_gpio, "MHA100KN hall switch GPIO (default 513)");
 
 /* ------------------------------------------------------------------ */
 /* iocfg pull configuration                                            */
@@ -72,6 +77,7 @@ struct opd_bb_pull {
 };
 
 static const struct opd_bb_pull opd_bb_pulls[] = {
+	[1] = { 0x11f20000, 0xc0, 0xa0, 30, true },
 	[54] = { 0x11f20000, 0xd0, 0xb0, 7, true },
 	[55] = { 0x11f20000, 0xd0, 0xb0, 8, true },
 	[56] = { 0x11f20000, 0xd0, 0xb0, 9, true },
@@ -801,6 +807,118 @@ static int opd_stk_probe(struct opd_i2c *i2c, struct device *parent,
 }
 
 /* ------------------------------------------------------------------ */
+/* MHA100KN hall switch (lid cover)                                    */
+/*
+ * The vendor wires the hall switch to pinctrl pin 1 (global GPIO 513) as an
+ * active-low input: a magnet (closed cover) pulls it low.  The Android stack
+ * routes it through sensorhub; mainline just exposes it as SW_LID so logind or
+ * a small daemon can turn the panel on and off.
+ */
+
+struct opd_hall {
+	int gpio;
+	int irq;
+	struct input_dev *input;
+	struct mutex lock;
+	bool closed;
+};
+
+static bool opd_hall_closed(int gpio)
+{
+	/* active low: magnet present -> line low -> lid closed */
+	return gpio_get_value(gpio) == 0;
+}
+
+static irqreturn_t opd_hall_irq(int irq, void *data)
+{
+	struct opd_hall *h = data;
+	bool closed;
+
+	mutex_lock(&h->lock);
+	closed = opd_hall_closed(h->gpio);
+	if (closed != h->closed) {
+		h->closed = closed;
+		input_report_switch(h->input, SW_LID, closed);
+		input_sync(h->input);
+	}
+	mutex_unlock(&h->lock);
+
+	return IRQ_HANDLED;
+}
+
+static int opd_hall_probe(struct device *parent, struct opd_hall **out)
+{
+	struct opd_hall *h;
+	int ret;
+
+	h = devm_kzalloc(parent, sizeof(*h), GFP_KERNEL);
+	if (!h)
+		return -ENOMEM;
+
+	h->gpio = hall_gpio;
+	mutex_init(&h->lock);
+
+	ret = gpio_request(h->gpio, "opd-hall");
+	if (ret)
+		return ret;
+
+	opd_bb_pull_up(h->gpio);
+	gpio_direction_input(h->gpio);
+
+	h->input = devm_input_allocate_device(parent);
+	if (!h->input) {
+		ret = -ENOMEM;
+		goto err_gpio;
+	}
+	h->input->name = "opd-hall";
+	h->input->phys = "opd-hall/input0";
+	h->input->id.bustype = BUS_HOST;
+	__set_bit(EV_SW, h->input->evbit);
+	__set_bit(SW_LID, h->input->swbit);
+
+	h->closed = opd_hall_closed(h->gpio);
+	input_report_switch(h->input, SW_LID, h->closed);
+	input_sync(h->input);
+
+	ret = input_register_device(h->input);
+	if (ret)
+		goto err_gpio;
+
+	h->irq = gpio_to_irq(h->gpio);
+	if (h->irq < 0) {
+		ret = h->irq;
+		goto err_input;
+	}
+
+	ret = request_threaded_irq(h->irq, NULL, opd_hall_irq,
+				   IRQF_TRIGGER_FALLING | IRQF_TRIGGER_RISING |
+				   IRQF_ONESHOT, "opd-hall", h);
+	if (ret)
+		goto err_input;
+
+	dev_info(parent, "hall: GPIO %d, lid %s\n", h->gpio,
+		 h->closed ? "closed" : "open");
+	*out = h;
+	return 0;
+
+err_input:
+	input_unregister_device(h->input);
+	h->input = NULL;
+err_gpio:
+	gpio_free(h->gpio);
+	return ret;
+}
+
+static void opd_hall_remove(struct opd_hall *h)
+{
+	if (!h)
+		return;
+	free_irq(h->irq, h);
+	input_unregister_device(h->input);
+	gpio_free(h->gpio);
+}
+
+/* ------------------------------------------------------------------ */
 /* Module glue                                                         */
 
 static struct opd_spi opd_spi_bus;
@@ -808,6 +926,7 @@ static struct opd_i2c opd_i2c_bus;
 static struct platform_device *opd_pdev;
 static struct iio_dev *opd_bmi_indio;
 static struct iio_dev *opd_stk_indio;
+static struct opd_hall *opd_hall;
 
 static int opd_sensors_probe(struct platform_device *pdev)
 {
@@ -845,11 +964,20 @@ static int opd_sensors_probe(struct platform_device *pdev)
 		opd_stk_indio = NULL;
 	}
 
+	ret = opd_hall_probe(&pdev->dev, &opd_hall);
+	if (ret) {
+		dev_warn(&pdev->dev, "hall probe failed: %d (no lid switch)\n",
+			 ret);
+		opd_hall = NULL;
+	}
+
 	return 0;
 }
 
 static void opd_sensors_remove(struct platform_device *pdev)
 {
+	opd_hall_remove(opd_hall);
+	opd_hall = NULL;
 	if (opd_stk_indio) {
 		iio_device_unregister(opd_stk_indio);
 		iio_device_free(opd_stk_indio);

@@ -34,6 +34,17 @@
 4. 背光关着时，按任意键或触摸屏幕都会先点亮背光（`NVTCapacitive`）；
 5. 不做 suspend/hibernate，不调用锁屏接口。
 
+### 翻盖（霍尔开关）
+
+`opd-sensors.ko` 把 MHA100KN 霍尔开关（GPIO 513，低有效）注册成名为 `opd-hall`
+的输入设备，上报 `EV_SW` / `SW_LID`。守护进程会 `EVIOCGRAB` 这个设备，因此
+logind 不会把合盖变成 suspend，而是由守护进程执行：
+
+- `SW_LID=1`（磁铁靠近/合盖）→ `bl_power=1`（关背光）；
+- `SW_LID=0`（开盖）→ `bl_power=0`（亮屏）。
+
+和电源键一样只动背光，不 DPMS。没有霍尔设备时守护进程照常只处理电源键。
+
 `/etc/modprobe.d/opd-powerkey.conf` 把模块参数设为 `power_keycode=143`
 （`KEY_WAKEUP`；247 是 `KEY_RFKILL`，不能用）。这样即使守护进程还没启动
 （例如登录界面），桌面也不会把电源键当成关机键。

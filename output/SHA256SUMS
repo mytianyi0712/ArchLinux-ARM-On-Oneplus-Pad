@@ -1,4 +1,4 @@
-df72896ef14d1883075795d422fbc1fd0a4adb8bcaed5258517a527a1c6bdbeb  ./README.md
+25b35c9b7888e6f3b587ca86ebe5d64c94d29763e37eee9c67a1bbb14f06d799  ./README.md
 ff29fea8f0e9282ddbe01f7a3f880534f4b3b7952c4623daee7a9da0b832d6ad  ./arch-initramfs.cpio
 efec29b26694b9548d7bc268342be63fea6f35da1901235cd93feb14a5f36f30  ./dtb/opd2407-r220.dtb
 e2a7410493afb4d4442f4f12af2a3da1d98ba26640d17c0977fdbaf3e4b550c9  ./dtb/opd2407-r221.dtb
@@ -44,7 +44,7 @@ e3bfba7c14c90b96f55d0bdc5fc5568085e779e6278311dfbec28408460e3db7  ./modules/gpu/
 711f9d14f0703c8786fb7dd3d30cbfe0f47fa938278ec045dec2d87dc63a7052  ./modules/gpu/gpu-sched.ko
 1f6e1bbb6ee9b27ef6589314f12b6b6881aeeb42796d27525236bec1bef3d19c  ./modules/gpu/opd_gpu_pwr.ko
 1c97dd01213b13cb35cf783287ca77e82b6684535fa6a66b575e25bce8b818d0  ./modules/gpu/panthor.ko
-00ba0f81908cf2550515a15bef1fca98b0f65d1eeba55d2b609fb48ea978029f  ./modules/sensors/opd-sensors.ko
+6f7c05eaaa01befa49749a8c8082d6e236d25f86daa1c6d22cb6891e46fa1981  ./modules/sensors/opd-sensors.ko
 6db00284a1cb2eb9e93abe04dea9f8ab5905cc8b8144aff05d3e48acf4a2d0f0  ./modules/thermal/lvts_thermal.ko
 b50ab89ee86e95b716003198b58b1e306531a2a1d41d5208b952d0b5d2fbb6b3  ./modules/thermal/opd_lvts_probe.ko
 701e108f8490a866ef4a32327e525d1b03e827299afb7918a49f135c58406e66  ./modules/vaapi/v4l2_drv_video.so

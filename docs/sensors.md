@@ -74,7 +74,57 @@ poll 模式能持续上报 `Light changed`。
 - 171/172、165/166 等引脚的 PD 位在偏移 `0xb0`，而 167/168 在 `0xa0`，不能统一。
 - 部分总线 `i2cdetect -y -r` 会挂住；排查只用短超时的单地址读。
 
-## 6. 未完成
+## 6. 霍尔开关与翻盖
+
+翻盖检测用的是独立的 **MHA100KN 霍尔开关**，不是 MXG4300 磁力计：
+
+| 项目 | 值 |
+|---|---|
+| 引脚 | pinctrl pin 1 / 全局 GPIO 513（`pinmux=0x100`，func 0） |
+| 极性 | 低有效：磁铁靠近（合盖）拉低 |
+| 中断 | `mt-eint` 1，双边沿 |
+| 驱动 | `opd-sensors.ko` 内的 `opd-hall` 输入设备，上报 `EV_SW` / `SW_LID` |
+
+`userspace/powerkey/opd-powerkey.py` 会 grab `opd-hall`，因此 logind 不会把合盖
+变成 suspend；它把 `SW_LID=1` 映射为 `bl_power=1`（关背光），`SW_LID=0` 映射为
+`bl_power=0`（亮屏）。这与电源键的“只关背光、不 DPMS”策略一致，避免停 DSI 打死
+TDDI 触摸核。
+
+验证：
+
+```bash
+grep opd-hall /proc/bus/input/devices
+cat /proc/interrupts | grep opd-hall
+journalctl -u opd-powerkey -f     # 合盖/开盖应打印 lid closed / wake by lid open
+```
+
+## 7. 自动旋转与自动亮度（KDE）
+
+传感器本身正常，但 KWin 的输出配置里有两项默认关闭：
+
+- `autoRotation` 默认是 `InTabletMode`。本机没有 `SW_TABLET_MODE`（可拆卸键盘），
+  KWin 永远认为“不在平板模式”，所以屏幕不旋转。改为 `Always` 即可。
+- `automaticBrightness` 默认 `false`，所以环境光只被 `iio-sensor-proxy` 读到，
+  KWin 不会调亮度。改为 `true`。
+
+配置在 `~/.config/kwinoutputconfig.json` 的 `outputs[].data[]` 里（每输出一项），
+修改后重启会话生效。`iio-sensor-proxy` 必须处于运行状态（udev 会在 IIO 设备出现时
+启动它）。
+
+BMI3xy 的安装方向比 iio-sensor-proxy 假设的坐标架转了 90°：面板原生是横向
+（2800×2000），传感器 +X 指向屏幕的“下方”。不加矩阵时代理会把横向持握报成
+`left-up`，KWin 就把屏幕转成竖屏。用 udev 属性修正：
+
+```
+# /etc/udev/rules.d/61-opd-accel-mount-matrix.rules
+ACTION=="add|change", SUBSYSTEM=="iio", ATTR{name}=="bmi3xy", \
+  ENV{ACCEL_MOUNT_MATRIX}="0,1,0;-1,0,0;0,0,1"
+```
+
+`0,1,0;-1,0,0;0,0,1` 把 sensor X 映射到 device -Y、sensor Y 映射到 device +X。
+加上后横向持握时代理报 `normal`，KWin 保持原生横向；转到竖屏时正常切换。
+
+## 8. 未完成
 
 - **磁力计 MXG4300**：总线已确认（SCP I2C0，`0x0c`），但寄存器映射没有公开资料，需要
   从 SCP 固件或原厂驱动反推后再写 IIO 驱动。

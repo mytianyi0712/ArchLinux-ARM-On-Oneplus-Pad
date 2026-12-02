@@ -29,9 +29,11 @@ parameter (see modprobe-mtk-spmi-keys.conf); all known keycodes are accepted.
 """
 
 import argparse
+import fcntl
 import os
 import select
 import signal
+import struct
 import sys
 import time
 
@@ -40,6 +42,7 @@ from evdev import ecodes
 
 DEVICE_NAME = "mtk-spmi-keys"
 TOUCH_NAME = "NVTCapacitive"
+HALL_NAME = "opd-hall"
 FORWARD_NAME = "opd-powerkey-forward"
 BACKLIGHT = "/sys/class/backlight/opd-ktz8866/bl_power"
 
@@ -57,6 +60,16 @@ DEBUG = os.environ.get("OPD_POWERKEY_DEBUG") == "1"
 
 def log(msg):
     print(msg, flush=True)
+
+
+def switch_state(dev):
+    """Return the EV_SW bitmap (EVIOCGSW) of an input device."""
+    buf = bytearray(8)
+    try:
+        fcntl.ioctl(dev.fd, 0x8008451b, buf)  # EVIOCGSW(8)
+    except OSError:
+        return 0
+    return struct.unpack("<Q", buf)[0]
 
 
 def find_device(name):
@@ -134,7 +147,7 @@ def forward_capabilities(dev):
     return forward
 
 
-def run(dev, backlight, forward_name, touch_name, idle_secs=0.0):
+def run(dev, backlight, forward_name, touch_name, idle_secs=0.0, hall_name=HALL_NAME):
     ui = evdev.UInput(
         forward_capabilities(dev),
         name=forward_name,
@@ -151,6 +164,27 @@ def run(dev, backlight, forward_name, touch_name, idle_secs=0.0):
     touch = None
     touch_scan_at = 0.0
     touch_ignore_until = 0.0
+
+    # The cover hall switch (opd-hall) reports EV_SW/SW_LID.  Grab it so
+    # logind does not turn a "screen off" into a suspend; this daemon owns the
+    # lid policy: closed -> backlight off, open -> backlight on.
+    hall = find_device(hall_name) if hall_name else None
+    hall_scan_at = 0.0
+    if hall is not None:
+        try:
+            hall.grab()
+            log(f"grabbing {hall.path} ({hall.name}) for lid switch")
+        except OSError as exc:
+            log(f"grab {hall.path}: {exc}")
+            hall.close()
+            hall = None
+    else:
+        log(f"lid switch {hall_name!r} not present")
+
+    if hall is not None and switch_state(hall) & (1 << ecodes.SW_LID):
+        if backlight_set(backlight, True):
+            screen_off = True
+        log("lid already closed at start: backlight off")
 
     # Idle screen-off (audit P0-2/P0-7): KDE's own DPMS path cannot be used on
     # this TDDI panel, so the daemon switches the backlight off after a period
@@ -169,6 +203,22 @@ def run(dev, backlight, forward_name, touch_name, idle_secs=0.0):
                     touch = find_device(touch_name)
             if touch is not None:
                 fds.append(touch.fd)
+            if hall is None and hall_name:
+                now = time.monotonic()
+                if now >= hall_scan_at:
+                    hall_scan_at = now + 2.0
+                    hall = find_device(hall_name)
+                    if hall is not None:
+                        try:
+                            hall.grab()
+                            log(f"grabbing {hall.path} ({hall.name}) "
+                                f"for lid switch")
+                        except OSError as exc:
+                            log(f"grab {hall.path}: {exc}")
+                            hall.close()
+                            hall = None
+            if hall is not None:
+                fds.append(hall.fd)
 
             # Wake often enough to honour the idle deadline without a busy loop.
             timeout = 1.0
@@ -213,6 +263,28 @@ def run(dev, backlight, forward_name, touch_name, idle_secs=0.0):
                 if time.monotonic() >= touch_ignore_until:
                     screen_off = wake(backlight, screen_off, "touch")
 
+            if hall is not None and hall.fd in ready:
+                try:
+                    events = list(hall.read())
+                except OSError:
+                    hall.close()
+                    hall = None
+                    continue
+                for event in events:
+                    if event.type != ecodes.EV_SW or event.code != ecodes.SW_LID:
+                        continue
+                    if DEBUG:
+                        log(f"lid event value={event.value}")
+                    last_activity = time.monotonic()
+                    if event.value:
+                        if not screen_off:
+                            if backlight_set(backlight, True):
+                                screen_off = True
+                            log(f"lid closed: backlight "
+                                f"{'off' if screen_off else 'on'}")
+                    else:
+                        screen_off = wake(backlight, screen_off, "lid open")
+
             if idle_secs > 0 and not screen_off:
                 if time.monotonic() - last_activity >= idle_secs:
                     if set_screen_off(backlight, screen_off, f"{idle_secs:.0f}s idle"):
@@ -222,6 +294,12 @@ def run(dev, backlight, forward_name, touch_name, idle_secs=0.0):
             dev.ungrab()
         except OSError:
             pass
+        if hall is not None:
+            try:
+                hall.ungrab()
+            except OSError:
+                pass
+            hall.close()
         if touch is not None:
             touch.close()
         ui.close()
@@ -272,6 +350,12 @@ def main():
         help="do not watch the touch device",
     )
     parser.add_argument(
+        "--hall",
+        default=HALL_NAME,
+        help=f"lid switch input device name (default: {HALL_NAME}); "
+             "use an empty value to disable",
+    )
+    parser.add_argument(
         "--idle-secs",
         type=float,
         default=0.0,
@@ -296,7 +380,8 @@ def main():
 
     try:
         run(dev, args.backlight, args.forward_name,
-            None if args.no_touch else args.touch, args.idle_secs)
+            None if args.no_touch else args.touch, args.idle_secs,
+            args.hall or None)
     except SystemExit:
         log("stopping")
     finally:

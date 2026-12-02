@@ -1,0 +1,7 @@
+# OPD2407: the BMI3xy is mounted 90 degrees from the sensor frame that
+# iio-sensor-proxy assumes (sensor +X points at the screen's "down" edge in
+# the tablet's natural landscape orientation).  Rotate sensor X -> device -Y
+# and sensor Y -> device +X so the proxy reports "normal" in landscape.
+# Without this KWin rotates the native-landscape panel to portrait when the
+# tablet is held landscape.
+ACTION=="add|change", SUBSYSTEM=="iio", ATTR{name}=="bmi3xy", ENV{ACCEL_MOUNT_MATRIX}="0,1,0;-1,0,0;0,0,1"
