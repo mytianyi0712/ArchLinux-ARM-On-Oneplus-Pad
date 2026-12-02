@@ -66,7 +66,7 @@ LK / ABL（原厂已解锁的 Bootloader）
                  └─ Arch Linux ARM + KDE Plasma
 ```
 
-UEFI 在启动时会读取 `misc` 分区中的 `bootloader_control.slot_suffix`（若字段无效则回落到 `_a`，与原厂 LK 逻辑一致）。两槽的 `Image`/`DTB` 必须保持一致，避免切槽后版本错配；但 r221 起的两个 boot 变体各自保留槽位原有的 UEFI FD（`boot-r221-thermal-a.img` / `boot-r221-thermal.img`），因此不能用单个文件 `both` 覆盖两槽。
+UEFI 在启动时会读取 `misc` 分区中的 `bootloader_control.slot_suffix`（若字段无效则回落到 `_a`，与原厂 LK 逻辑一致）。两槽的 `Image`/`DTB` 必须保持一致，避免切槽后版本错配；但 r221/r224-audit 起的两个 boot 变体各自保留槽位原有的 UEFI FD（`*-a.img` / `*.img`），因此不能用单个文件 `both` 覆盖两槽。
 
 ---
 

@@ -132,13 +132,13 @@ make modules KDIR=/path/to/linux-7.3.4
 
 ```bash
 ./scripts/pack-boot.sh \
-  --base  output/images/boot-r221-thermal.img \
+  --base  output/images/boot-r224-audit.img \
   --image output/kernel/Image \
-  --dtb   output/dtb/opd2407-r221.dtb \
+  --dtb   output/dtb/opd2407-r224-audit.dtb \
   --out   output/images/boot-custom.img
 ```
 
-打包只替换 `Image` 与 `DTB`，`base` 镜像中保留的 UEFI FD 原样带入；因此需要刷 `boot_a` 时请以 `boot-r221-thermal-a.img` 为底包，刷 `boot_b` 时以 `boot-r221-thermal.img` 为底包。
+打包只替换 `Image` 与 `DTB`，`base` 镜像中保留的 UEFI FD 原样带入；因此需要刷 `boot_a` 时请以 `boot-r224-audit-a.img` 为底包，刷 `boot_b` 时以 `boot-r224-audit.img` 为底包。
 
 64 MiB `boot` 镜像采用如下固定布局：
 
@@ -150,7 +150,7 @@ make modules KDIR=/path/to/linux-7.3.4
 | `0x3400000` | 设备树二进制文件（DTB） |
 | `0x4000000` | 镜像末尾（总长 64 MiB） |
 
-UEFI 会在启动时从 `misc` 分区的 `bootloader_control` 读取当前活动槽位，因此**两槽必须写入同一份内核与 DTB 载荷**。r221 起两个 boot 变体只在保留的 UEFI FD 上不同（分别为 `boot_a` / `boot_b` 的原值），请按槽位刷对应变体，不能用一个文件 `both` 覆盖两槽。
+UEFI 会在启动时从 `misc` 分区的 `bootloader_control` 读取当前活动槽位，因此**两槽必须写入同一份内核与 DTB 载荷**。两个 boot 变体只在保留的 UEFI FD 上不同（分别为 `boot_a` / `boot_b` 的原值），请按槽位刷对应变体，不能用一个文件 `both` 覆盖两槽。
 
 ### 4. 构建 UEFI（可选）
 
@@ -180,8 +180,8 @@ systemctl enable --now opd-thermal.service
 在确认已完成原厂分区备份、校验过镜像 SHA256，且设备已进入 `fastboot` 模式后执行：
 
 ```bash
-./scripts/flash-boot.sh output/images/boot-r221-thermal-a.img  a
-./scripts/flash-boot.sh output/images/boot-r221-thermal.img    b
+./scripts/flash-boot.sh output/images/boot-r224-audit-a.img  a
+./scripts/flash-boot.sh output/images/boot-r224-audit.img    b
 ```
 
 > **注意**：请勿执行 `fastboot reboot recovery`，也不要在没有串口或 UMS 等应急通道的情况下直接改写 `misc` 分区。具体原因请参见 [`docs/install.md`](docs/install.md)。
@@ -198,14 +198,15 @@ systemctl enable --now opd-thermal.service
 
 ## 当前版本基线
 
-- **基线版本**：`r221`（热管理增量；内核 `Image` 仍为 `7.3.4` r206，UEFI FD r214）
-- **boot 镜像**：`output/images/boot-r221-thermal.img` (`02298b6f…`，刷 `boot_b`)、`output/images/boot-r221-thermal-a.img` (`cb66dd5e…`，刷 `boot_a`)
-- **内核 Image**：`output/images/Image-r206` (`e45fc25f…`，两槽相同)
-- **设备树 DTB**：`output/dtb/opd2407-r221.dtb` (`e2a74104…`)
-- **LVTS 模块**：`output/modules/thermal/lvts_thermal.ko` (`a6154318…`)
-- **回滚基线**：`r220`，`output/images/boot-r220-larb29.img` (`7c030d2e…`)，两槽可刷同一文件
+- **基线版本**：`r224-audit`（2026-12-01/02 审计 R2/R3 + WiFi 冷启动顺序修复；内核仍为 `7.3.4`，UEFI FD r214）
+- **boot 镜像**：`output/images/boot-r224-audit.img` (`7d672785…`，刷 `boot_b`)、`output/images/boot-r224-audit-a.img` (`4c7851d0…`，刷 `boot_a`)
+- **内核 Image**：`output/images/Image-r224-audit` (`ab7acce5…`，两槽相同)
+- **设备树 DTB**：`output/dtb/opd2407-r224-audit.dtb` (`86ae86d1…`，64,487 B)
+- **LVTS 模块**：`output/modules/thermal/lvts_thermal.ko` (`beead321…`)
+- **回滚基线**：`r221`（`boot-r221-thermal*.img`、`opd2407-r221.dtb`）与 `r220`（`boot-r220-larb29.img`）
+- **审计修复**：显示/触摸、USB-C/PMIC、相机/VDEC、热管理/IOMMU、rootfs 与 WiFi 的 R2/R3 结果见 `审计-代码缺陷.md` §21
 
-`output/SHA256SUMS` 已包含 r220 回滚基线与 r221 新增产物（两个 boot 变体、r221 DTB、thermal 模块）；`make check` 会校验整份清单、断言 `kernel/Image`/当次 DTB/`lvts_thermal.ko` 都已入清单，并先跑一遍 `check-patches`。
+`output/SHA256SUMS` 已包含 r224-audit、r221/r220 回滚基线与 VCP/VDEC 产物；`make check` 会校验整份清单、断言 `kernel/Image`/当次 DTB/`lvts_thermal.ko` 都已入清单，并先跑一遍 `check-patches`。
 
 发布前还需要一次干净树验证（详见 [`docs/build.md`](docs/build.md) §7）：
 

@@ -40,24 +40,20 @@
 
 | 文件 | SHA256 |
 |---|---|
-| `output/images/boot-r221-thermal.img`（刷 `boot_b`） | `02298b6f23cbdec9ea618485a2af92cf66e3b973cafdfb1fa1e4e22038435664` |
-| `output/images/boot-r221-thermal-a.img`（刷 `boot_a`） | `cb66dd5e2c5c3b191d0d1de7756dd1a93f40d36ecc7b7c4c1293bcf414cc42dc` |
-| `output/dtb/opd2407-r221.dtb` | `e2a7410493afb4d4442f4f12af2a3da1d98ba26640d17c0977fdbaf3e4b550c9` |
-| `output/modules/thermal/lvts_thermal.ko` | `a6154318901d8f47a5b91a94258d5f44a1b612554f93d03e1f7d9a2e28095b51` |
-| `output/modules/core/zram.ko` | `3f36d0344a5b7e90431ef532bed742d3ea7db7bcc0a78d953616a09324c91a75` |
-| `output/modules/core/zsmalloc.ko` | `3fad828bf71c0718df592c91146cb992e48b40984801dd334b0387f6b18a2df8` |
+| `output/images/boot-r224-audit.img`（刷 `boot_b`） | `7d67278572b5a84458989520db23483901d270f663ed6db92ade6388ff4b9567` |
+| `output/images/boot-r224-audit-a.img`（刷 `boot_a`） | `4c7851d06a1c7c4bd68a941474d43d5e43390b27bf47ad0fad7c99fce1901db9` |
+| `output/images/Image-r224-audit` | `ab7acce55442a5d9e86be71ac99c53975dae745f052ca74c0b26dc4060689fd6` |
+| `output/dtb/opd2407-r224-audit.dtb` | `86ae86d1a69d1b97190db6455fce350ef821c3f9180657d909ce34515ac4206f` |
+| `output/modules/thermal/lvts_thermal.ko` | `beead3214c972d2edf327ca860a8328c40648aac06e6a8f8536839ce1bd15ca1` |
+| `output/modules/thermal/opd_lvts_probe.ko` | `b50ab89ee86e95b716003198b58b1e306531a2a1d41d5208b952d0b5d2fbb6b3` |
+| `output/modules/core/zram.ko` | `eda441efce58a971829a7dfe3d223c20a7b3e07c0f14a42f8a5eadc54f872874` |
+| `output/modules/core/zsmalloc.ko` | `856049e776dedca9fe4c47386ae6d47c0b56f3e7a59861b8704c7a9cf8d674d4` |
+| `output/modules/gpu/opd_gpu_pwr.ko` | `1f6e1bbb6ee9b27ef6589314f12b6b6881aeeb42796d27525236bec1bef3d19c` |
 | `output/kernel/Image`（构建产物，随基线重建） | 见 `output/SHA256SUMS`（`make check` 校验） |
-| `output/images/boot-r220-larb29.img`（回滚基线） | `7c030d2e0e3aa1de19ac77e61ffc50812bc3ab5b675c640b4341cf190885c354` |
-| `output/images/Image-r206` | `e45fc25f202df5cc085bb428d619951e6357a5fd7af95bc658a4c05a10326a34` |
-| `output/dtb/opd2407-r220.dtb` | `efec29b26694b9548d7bc268342be63fea6f35da1901235cd93feb14a5f36f30` |
-| `output/images/SILICIUM_UEFI-opd2407-r214.fd` | `4d2ecd02a2e3bffcb70a03b1e04ac0d6c966fe8973a9d9fec9375ab305bf3f52` |
-| `output/modules/camera/mtk-camsv.ko` | `202e0ff74963ba9991b99dcf0a08ee385780bc7ce6b8be4823c75498b8e46201` |
-| `output/modules/camera/mtk-seninf.ko` | `2688e04746faef9312ca4733ae2bb15041b4051454f470baac191d8023513b9f` |
-| `output/modules/camera/gt9779.ko` | `8ba1078622e42987e7a56f006bff0c73a92b4980c08e20016b9fefb52dc00ec9` |
-| `output/modules/camera/hi846.ko` | `a4324e2d7a543d04884572ef11e546dbceaaa66cb8a988eefba03a04f8abc942` |
-| `output/images/boot-r223-iommu.img`（刷 `boot_b`） | `1a6d8b838376b3613cb2a194b69e6413403b2ad7d90e4a1fe5caeb105407a271` |
-| `output/modules/vcp/mtk-vcp-vdec.ko` | `4733117efa4890525930e4be6532505737c4b431a2c5d5148cbbd4c8dd278c93` |
-| `output/modules/vaapi/v4l2_drv_video.so` | `701e108f8490a866ef4a32327e525d1b03e827299afb7918a49f135c58406e66` |
+
+回滚与 VCP/VDEC 调试基线的产物（`boot-r221-thermal*`、`boot-r220-larb29`、
+`boot-r223-iommu`、`dtb/opd2407-r220.dtb`/`r221.dtb`、`vcp/`、`vaapi/`）
+保持不变，完整校验和见 [`output/SHA256SUMS`](../output/SHA256SUMS)。
 | `rootfs/overlay/root/cam-app/cam-libcamera.sh` | `a55d4b95e9b8b70de03d193f2408a4a12206b76eddf8001b5b0d6f9152604947` |
 
 ---
@@ -66,7 +62,7 @@
 
 在移植和调试过程中，有几项与平台特性密切相关的结论需要留意，修改对应模块时不要轻易推翻：
 
-- **A/B 槽位选择机制**：UEFI 从 `misc` 分区的 `bootloader_control` 读取 `slot_suffix`，两槽的 `Image`/`DTB` 必须相同。早期“一个槽放 UEFI、另一个槽放内核”的方案自 r214 起已彻底废弃；r221 起两个 `boot-r221-thermal*.img` 只保留各自槽位的 UEFI FD，因此需按槽写对应变体，不能用一个文件 `both` 覆盖。
+- **A/B 槽位选择机制**：UEFI 从 `misc` 分区的 `bootloader_control` 读取 `slot_suffix`，两槽的 `Image`/`DTB` 必须相同。早期“一个槽放 UEFI、另一个槽放内核”的方案自 r214 起已彻底废弃；r221/r224-audit 起两个 boot 变体只保留各自槽位的 UEFI FD，因此需按槽写对应变体，不能用一个文件 `both` 覆盖。
 - **UFS 稳定性**：在接管 UFS 的 6 个门控时钟与 3 个复位信号后，冷启动首次探测已经稳定，正常启动不再需要额外 rebind。
 - **8 GB 物理内存与 `MemTotal`**：按本机 43 个 mblock 重建 `reserved-memory` 并经全盘与内存压测验证后，Linux 可见内存 `MemTotal ≈ 6.22 GiB` 属于正常现象。其余部分为固件、安全世界页表与帧缓冲保留区，切勿随意删除保留节点。
 - **相机 IOMMU 与 LARB 分配**：`mdp` IOMMU 的 `mediatek,larbs` 列表不能包含显示侧已占用的 larb13/14，否则会导致 component 框架拒绝绑定 `mdp` 主设备，使 larb29 的 `mmu` 指针为空并在 CAMSV C 唤醒时触发 oops。r220 的设备树已修正此配置。

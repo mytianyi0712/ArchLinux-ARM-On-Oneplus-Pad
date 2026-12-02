@@ -55,20 +55,23 @@ boot_a boot_b vbmeta_a vbmeta_b init_boot_a init_boot_b dtbo_a dtbo_b misc boot_
 当前基线版本的预编译产物位于 `output/images/` 与 `output/dtb/`：
 
 ```text
-output/images/boot-r221-thermal.img            # 完整 boot 镜像（保留 boot_b 原 UEFI FD，64 MiB）
-output/images/boot-r221-thermal-a.img          # 完整 boot 镜像（保留 boot_a 原 UEFI FD，64 MiB）
-output/images/Image-r206                       # 内核 Image（两槽相同）
-output/dtb/opd2407-r221.dtb                    # 设备树 DTB（含 30 个 LVTS 温区）
+output/images/boot-r224-audit.img              # 完整 boot 镜像（保留 boot_b 原 UEFI FD，64 MiB）
+output/images/boot-r224-audit-a.img            # 完整 boot 镜像（保留 boot_a 原 UEFI FD，64 MiB）
+output/images/Image-r224-audit                 # 内核 Image（两槽相同）
+output/dtb/opd2407-r224-audit.dtb              # 设备树 DTB（R2/R3 审计修复）
 output/modules/thermal/lvts_thermal.ko         # LVTS 模块（需另装到 /lib/modules/7.3.4/extra/thermal）
 ```
 
 如需从源码自行构建，请先参考 [`build.md`](build.md)。刷机前核对两个 boot 变体的校验和：
 
 ```bash
-sha256sum output/images/boot-r221-thermal.img output/images/boot-r221-thermal-a.img
-# 02298b6f23cbdec9ea618485a2af92cf66e3b973cafdfb1fa1e4e22038435664  boot-r221-thermal.img    (boot_b)
-# cb66dd5e2c5c3b191d0d1de7756dd1a93f40d36ecc7b7c4c1293bcf414cc42dc  boot-r221-thermal-a.img  (boot_a)
+sha256sum output/images/boot-r224-audit.img output/images/boot-r224-audit-a.img
+# 7d67278572b5a84458989520db23483901d270f663ed6db92ade6388ff4b9567  boot-r224-audit.img    (boot_b)
+# 4c7851d06a1c7c4bd68a941474d43d5e43390b27bf47ad0fad7c99fce1901db9  boot-r224-audit-a.img  (boot_a)
 ```
+
+> r224-audit 的内核与 DTB 与已上机验收的 R2 镜像相同（`boot-audit.img`），
+> 只是按槽位重新打包；r221 的两个 boot 变体仍保留在 `output/images/` 作为回滚。
 
 ---
 
@@ -98,11 +101,11 @@ fastboot --disable-verity --disable-verification flash vbmeta_a ~/opd2407-backup
 
 ## 6. 刷写 boot 镜像（按槽位写对应变体）
 
-r221 的两个 boot 文件内核与 DTB 完全相同，只保留各自槽位原有的 UEFI FD，因此**不能用一个文件同时刷两槽**：把 `-a` 变体写进 `boot_b` 会把 `boot_a` 的 UEFI FD 带到 b 槽，反之亦然。
+r224-audit 的两个 boot 文件内核与 DTB 完全相同，只保留各自槽位原有的 UEFI FD，因此**不能用一个文件同时刷两槽**：把 `-a` 变体写进 `boot_b` 会把 `boot_a` 的 UEFI FD 带到 b 槽，反之亦然。
 
 ```bash
-./scripts/flash-boot.sh output/images/boot-r221-thermal-a.img a
-./scripts/flash-boot.sh output/images/boot-r221-thermal.img   b
+./scripts/flash-boot.sh output/images/boot-r224-audit-a.img a
+./scripts/flash-boot.sh output/images/boot-r224-audit.img   b
 fastboot reboot
 ```
 

@@ -212,13 +212,13 @@ initramfs 归档**只能由脚本从 `initramfs/` 生成**，不允许手工改�
 
 ```bash
 ./scripts/pack-boot.sh \
-  --base  output/images/boot-r221-thermal.img \
+  --base  output/images/boot-r224-audit.img \
   --image output/kernel/Image \
-  --dtb   output/dtb/opd2407-r221.dtb \
+  --dtb   output/dtb/opd2407-r224-audit.dtb \
   --out   output/images/boot-custom.img
 ```
 
-`base` 决定镜像里保留的 UEFI FD：刷 `boot_b` 用 `boot-r221-thermal.img`，刷 `boot_a` 用 `boot-r221-thermal-a.img`（两者只差这一块 UEFI FD，`Image`/`DTB` 载荷相同）。`pack-boot.sh` 调用 `kernel/dts/mk-boot.py`，将新的 `Image` 与 `DTB` 写入 64 MiB 镜像的固定偏移并更新 `0x700000` 处的 OPDL 描述表，同时校验各区域不会越界：
+`base` 决定镜像里保留的 UEFI FD：刷 `boot_b` 用 `boot-r224-audit.img`，刷 `boot_a` 用 `boot-r224-audit-a.img`（两者只差这一块 UEFI FD，`Image`/`DTB` 载荷相同）。`pack-boot.sh` 调用 `kernel/dts/mk-boot.py`，将新的 `Image` 与 `DTB` 写入 64 MiB 镜像的固定偏移并更新 `0x700000` 处的 OPDL 描述表，同时校验各区域不会越界：
 
 ```text
 0x0000000  Android Boot v4 头部 + gzip 压缩的 UEFI FD（从 base 镜像保留）
@@ -262,7 +262,7 @@ python3 -m venv /tmp/venv-mu
 打包完镜像并在设备启动后，可按如下方式核对版本与关键链路：
 
 ```bash
-# 主机侧核对 output/SHA256SUMS（含 r220 回滚基线与 r221 新增产物）
+# 主机侧核对 output/SHA256SUMS（含 r224-audit、r221/r220 回滚基线与 VCP/VDEC 产物）
 make check                 # sha256sum -c + “重建产物必须已入清单”校验 + check-patches
 
 # 主机侧确认自建镜像哈希
@@ -275,18 +275,19 @@ dmesg | grep -E '1e810000.iommu: bound|mtk-camsv|larb29'
 cam -l
 ```
 
-当前预编译基线（r221）的 SHA256 校验和：
+当前预编译基线（r224-audit）的 SHA256 校验和：
 
 ```text
-boot-r221-thermal.img            02298b6f23cbdec9ea618485a2af92cf66e3b973cafdfb1fa1e4e22038435664   (boot_b)
-boot-r221-thermal-a.img          cb66dd5e2c5c3b191d0d1de7756dd1a93f40d36ecc7b7c4c1293bcf414cc42dc   (boot_a)
-Image-r206                       e45fc25f202df5cc085bb428d619951e6357a5fd7af95bc658a4c05a10326a34
-opd2407-r221.dtb                 e2a7410493afb4d4442f4f12af2a3da1d98ba26640d17c0977fdbaf3e4b550c9
-lvts_thermal.ko                  a6154318901d8f47a5b91a94258d5f44a1b612554f93d03e1f7d9a2e28095b51
+boot-r224-audit.img              7d67278572b5a84458989520db23483901d270f663ed6db92ade6388ff4b9567   (boot_b)
+boot-r224-audit-a.img            4c7851d06a1c7c4bd68a941474d43d5e43390b27bf47ad0fad7c99fce1901db9   (boot_a)
+Image-r224-audit                 ab7acce55442a5d9e86be71ac99c53975dae745f052ca74c0b26dc4060689fd6
+opd2407-r224-audit.dtb           86ae86d1a69d1b97190db6455fce350ef821c3f9180657d909ce34515ac4206f
+lvts_thermal.ko                  beead3214c972d2edf327ca860a8328c40648aac06e6a8f8536839ce1bd15ca1
+boot-r221-thermal.img (回滚)      02298b6f23cbdec9ea618485a2af92cf66e3b973cafdfb1fa1e4e22038435664   (boot_b)
 opd2407-r220.dtb (回滚)           efec29b26694b9548d7bc268342be63fea6f35da1901235cd93feb14a5f36f30
 ```
 
-`output/SHA256SUMS` 已包含 r220 回滚基线与 r221 新增产物（两个 boot 变体、r221 DTB、`lvts_thermal.ko`），`make check` 会一起校验。
+`output/SHA256SUMS` 已包含 r224-audit、r221/r220 回滚基线与 VCP/VDEC 产物，`make check` 会一起校验。
 
 > 清单里没有 `images/boot-r222-vcp*.img`、`test/**` 等调试产物，`kernel/Image` 之前也从未入清单；现在 `build-kernel.sh` 会把 `kernel/Image` 与当次 `RELEASE` 的 DTB 写回清单，`make check` 额外断言这三项（kernel/Image、当次 DTB、`lvts_thermal.ko`）在清单中且哈希匹配。
 
