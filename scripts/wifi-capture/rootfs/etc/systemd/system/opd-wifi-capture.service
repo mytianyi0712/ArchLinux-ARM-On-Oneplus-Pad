@@ -1,0 +1,17 @@
+[Unit]
+Description=OPD2407 WiFi RF/TX state capture (read-only, per boot)
+Documentation=file:/var/log/opd-wifi-capture/
+After=local-fs.target systemd-journald.service NetworkManager.service
+Wants=systemd-journald.service
+ConditionPathExists=/etc/opd-wifi-capture.campaign
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/opd-wifi-capture
+TimeoutStartSec=0
+TimeoutStopSec=15
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

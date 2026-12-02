@@ -98,15 +98,32 @@ journalctl -u opd-wifi.service -u opd-wifi-doctor.service -b
 
 ### 偶发认证失败 / 连上无 IP
 
-冷启动后扫描正常但认证帧无 ACK，或已连上 AP 却没有 IPv4，根因是 ROM 每次启动返回的 176 KB EMI 校准负载可能“结构完整但校准值错误”，旧驱动只校验 MCU 响应，无法识别这类负载。当前靠 `05b` 校准缓存 + doctor 有界自愈处理：
+冷启动后扫描正常但认证帧无 ACK（或已连上 AP 却没有 IPv4）目前有两类已知原因，先查顺序，再查校准：
 
-- 首次启动没有缓存，驱动仍会完整校准，因此这一次依然可能失败；只有在 IPv4 已就绪且 RSSI 优于 -75 dBm 的健康连接后，`opd-wifi-doctor` 才会把完整负载写入 `/lib/firmware/mediatek/mt6897/opd-wifi-cal.bin`。
+1. **BT/WiFi 冷启动顺序（2026-12-02 定位，主因）**：WiFi 与蓝牙共享 connsys/A-die。若
+   `btmtkbeif` 先给共享部分上电，WiFi 作为第二个 radio 走 `add_radio`，不执行
+   `first_power_on` 的 `afe_sw_patch`/`afe_wbg_cal`/`subsys_pll_initial` 与完整 RF 轨上电；
+   约 17% 的这类 boot 会留下“TX 进固件但发不出去”（RX 正常），换 MAC、chip_reset、
+   重载模块都无效，只有重启能恢复。修复是
+   `rootfs/overlay/etc/modprobe.d/zz-opd-wifi-first.conf`：
+   `softdep btmtkbeif pre: mt7921soc`，让 WiFi 先 probe。60 轮 `RM_CAL=1` 矩阵 0 失败。
+2. **校准负载失校**：ROM 每次启动返回的 176 KB EMI 校准负载可能“结构完整但校准值错误”，
+   `05b` 校准缓存 + `opd-wifi-doctor` 负责有界自愈。
+
+校准缓存的行为：
+
+- 首次启动没有缓存，驱动仍会完整校准；只有在 IPv4 已就绪且 RSSI 优于 -75 dBm 的健康连接后，`opd-wifi-doctor` 才会把完整负载写入 `/lib/firmware/mediatek/mt6897/opd-wifi-cal.bin`。
 - 之后启动会以 `USE_BACKUP 0x02` 让 ROM 恢复缓存，恢复失败则回退 `RECAL` 重新校准。
 - 若某次启动仍失败，doctor 会删除缓存并请求重启，最多连续 2 次；用尽后不再重启，也不会无限自愈，需要人工介入。查看 `/var/log/opd-wifi-doctor.log` 可确认已重启几次、缓存是否被删除。
 - **密码错误（WPA2）**：认证和关联都会完成，随后 4 次握手失败，日志出现 `Reason: 15=4WAY_HANDSHAKE_TIMEOUT`、`4-Way Handshake failed - pre-shared key may be incorrect` 或 `reason=WRONG_KEY`。doctor 会将这类证据判为凭据/配置问题，**不会**删除校准缓存或重启。
-- 只有认证帧本身超时（`authentication with ... timed out`，且从未 `authenticated`/`associated`、没有 4 次握手失败或去认证日志）才按校准/RF 故障处理。
+- 只有认证帧本身超时（`authentication with ... timed out`，且从未 `authenticated`/`associated`、没有 4 次握手失败或去认证日志）才按 RF/校准故障处理。
 - 调试时可读取 `/sys/kernel/debug/mt7921soc/cal_cache` 查看缓存状态；注意仅比较前 4 KB（`crc4k`）无法区分好坏负载，判定的单位是完整的 176128 字节。
-- 完整的操作记录、官方 Android 驱动对照、上机验证与回滚步骤见 [`wifi-calibration-cache.md`](wifi-calibration-cache.md)。
+
+**抓现场**：认证失败、连上无 IP 或运行中掉线时，用
+[`scripts/wifi-capture/README.md`](../scripts/wifi-capture/README.md) 的采集器做只读
+取证（regulator/PMIC RC/固件队列/完整 journal），并按那里的判读区分“WiFi auth 失败”
+与“内核 hang/整机复位”。完整根因与矩阵见 [`审计-代码缺陷.md`](../../审计-代码缺陷.md)
+§21.7 与 [`wifi-calibration-cache.md`](wifi-calibration-cache.md)。
 
 ---
 

@@ -16,6 +16,10 @@ kernel/patches/*.orig
 # build/ holds the generated initramfs archive embedded by `make kernel`
 build/
 
+# WiFi capture campaign output (host-side, not part of the repo)
+scripts/wifi-capture/logs/
+scripts/wifi-capture/backups/
+
 # Kernel module build products.  Note: userspace/ must never ship a .ko
 # (stylus loads uinput with modprobe); only output/ (git-ignored) holds the
 # built modules for a release.
