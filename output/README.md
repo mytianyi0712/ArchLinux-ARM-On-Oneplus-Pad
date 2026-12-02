@@ -28,6 +28,7 @@ output/
 │   └── opd2407-r220.dtb                  r220 回滚设备树
 ├── modules/                              与当前内核配套的内核模块
 │   ├── audio/  bt/  camera/  core/  display/  gpu/  wifi/
+│   ├── sensors/opd-sensors.ko            BMI3xy + STK37660 IIO 驱动（SCP 引脚 bit-bang）
 │   ├── thermal/lvts_thermal.ko           LVTS 热传感器模块
 │   ├── vcp/mtk-vcp-vdec.ko               VCP V4L2 stateful 解码前端（/dev/video2）
 │   └── vaapi/v4l2_drv_video.so           libva-v4l2 桥（VA-API on V4L2 M2M）
@@ -47,9 +48,10 @@ output/
 | `modules/gpu/opd_gpu_pwr.ko` | `1f6e1bbb6ee9b27ef6589314f12b6b6881aeeb42796d27525236bec1bef3d19c` | `opd-gpu.service` 必需（旧 output 缺失） |
 | `modules/wifi/mt7921soc.ko` | `0bec373ad03f66a588d754f67f21d5e68d9e0fd96ff84a391b4010870143ebf1` | R3 RX 看门狗修复 |
 | `modules/bt/btmtkbeif.ko` | `c6e9799bbb8c6e14a762a41c3c821006938454614752d62b2e9ecb2c7070fdee` | 与 `softdep` 配套 |
-| `modules/core/zram.ko` | `eda441efce58a971829a7dfe3d223c20a7b3e07c0f14a42f8a5eadc54f872874` | zram 压缩交换 |
-| `modules/core/zsmalloc.ko` | `856049e776dedca9fe4c47386ae6d47c0b56f3e7a59861b8704c7a9cf8d674d4` | zram 分配器 |
-| `modules/thermal/lvts_thermal.ko` | `beead3214c972d2edf327ca860a8328c40648aac06e6a8f8536839ce1bd15ca1` | 热管理 |
+| `modules/core/zram.ko` | `3f36d0344a5b7e90431ef532bed742d3ea7db7bcc0a78d953616a09324c91a75` | zram 压缩交换 |
+| `modules/core/zsmalloc.ko` | `3fad828bf71c0718df592c91146cb992e48b40984801dd334b0387f6b18a2df8` | zram 分配器 |
+| `modules/sensors/opd-sensors.ko` | `00ba0f81908cf2550515a15bef1fca98b0f65d1eeba55d2b609fb48ea978029f` | BMI3xy IMU + STK37660 ALS |
+| `modules/thermal/lvts_thermal.ko` | `6db00284a1cb2eb9e93abe04dea9f8ab5905cc8b8144aff05d3e48acf4a2d0f0` | 热管理 |
 | `modules/thermal/opd_lvts_probe.ko` | `b50ab89ee86e95b716003198b58b1e306531a2a1d41d5208b952d0b5d2fbb6b3` | 只读寄存器探针（不参与生产加载） |
 
 两个 boot 变体的内核与 DTB 载荷相同，仅内嵌 UEFI FD 不同（分别沿用 `boot_b` / `boot_a` 原值），不能用一个文件覆盖两槽。

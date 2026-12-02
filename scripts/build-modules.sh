@@ -44,9 +44,10 @@ declare -A OUTDIR=(
     [backlight]=core
     [charger]=core
     [thermal-probe]=thermal
+    [sensors]=sensors
 )
 # touch is deliberately absent: see the header.
-MODULE_DIRS=(camera gpu backlight charger thermal-probe)
+MODULE_DIRS=(camera gpu backlight charger thermal-probe sensors)
 
 KREL="$(make -s -C "$KDIR" ARCH=arm64 kernelrelease 2>/dev/null || true)"
 [ -n "$KREL" ] && echo "kernel release: $KREL"
@@ -82,6 +83,11 @@ declared_ko() {
 }
 
 fail=0
+# Several source dirs can publish into the same output dir (backlight and
+# charger both go to core/).  The stale sweep and the manifest write must run
+# once per output dir, otherwise the second source dir deletes the .ko the
+# first one just built and rewrites the manifest with only its own entries.
+declare -A od_seen=()
 for d in "${MODULE_DIRS[@]}"; do
     src="$ROOT/kernel/drivers/$d"
     od="$ROOT/output/modules/${OUTDIR[$d]}"
@@ -116,14 +122,18 @@ for d in "${MODULE_DIRS[@]}"; do
     # does not destroy the published baseline.
     backup="$(mktemp -d "${TMPDIR:-/tmp}/opd-ko.XXXXXX")"
     touched=()
-    if [ -f "$manifest" ]; then
-        while IFS= read -r old; do
-            [ -n "$old" ] || continue
-            [ -f "$od/$old" ] || continue
-            cp -p "$od/$old" "$backup/$old"
-            rm -f "$od/$old"
-            touched+=("$old")
-        done < "$manifest"
+    if [ -z "${od_seen[$od]:-}" ]; then
+        od_seen[$od]=1
+        rm -f "$manifest.new"
+        if [ -f "$manifest" ]; then
+            while IFS= read -r old; do
+                [ -n "$old" ] || continue
+                [ -f "$od/$old" ] || continue
+                cp -p "$od/$old" "$backup/$old"
+                rm -f "$od/$old"
+                touched+=("$old")
+            done < "$manifest"
+        fi
     fi
     for ko in "${kos[@]}"; do
         if [ -f "$od/$ko" ] && [ ! -f "$backup/$ko" ]; then
@@ -155,6 +165,12 @@ for d in "${MODULE_DIRS[@]}"; do
         fi
     done
     rm -rf "$backup"
+done
+
+# Flush one manifest per output dir, now that every source dir publishing into
+# it has been built.
+for od in "${!od_seen[@]}"; do
+    manifest="$od/.built-modules"
     if [ -f "$manifest.new" ]; then
         LC_ALL=C sort -u "$manifest.new" > "$manifest"
         rm -f "$manifest.new"

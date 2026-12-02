@@ -124,7 +124,7 @@ make check                                     # 校验 SHA256SUMS 与补丁序�
 make modules KDIR=/path/to/linux-7.3.4
 ```
 
-这会编译相机链路（`mtk-camsv`、`mtk-seninf`、`gt9779`）、GPU 上电（`opd_gpu_pwr`）、背光（`opd_ktz8866_bl`）、充电管理（`opd_mt6375`）与 LVTS 探针（`opd_lvts_probe`）等树外模块。目录缺失会直接报错（临时跳过用 `--lenient`），构建前会清掉旧 `.ko`，构建后逐个校验存在性与 `vermagic`。旧的 `kernel/drivers/touch/` 已停建，触摸驱动随 `03-display.patch` 走面板驱动。
+这会编译相机链路（`mtk-camsv`、`mtk-seninf`、`gt9779`）、GPU 上电（`opd_gpu_pwr`）、背光（`opd_ktz8866_bl`）、充电管理（`opd_mt6375`）、离散传感器（`opd-sensors`）与 LVTS 探针（`opd_lvts_probe`）等树外模块。目录缺失会直接报错（临时跳过用 `--lenient`），构建前会清掉旧 `.ko`，构建后逐个校验存在性与 `vermagic`。旧的 `kernel/drivers/touch/` 已停建，触摸驱动随 `03-display.patch` 走面板驱动。
 
 脚本还会单独编译内树的 LVTS 热传感器模块：`make M=drivers/thermal/mediatek` 生成 `lvts_thermal.ko`，并复制到 `output/modules/thermal/`。该模块基于补丁 `12-thermal-dvfs.patch`，必须用与目标内核同源的源码树编译（当前 `vermagic` 为 `7.3.4`）。
 

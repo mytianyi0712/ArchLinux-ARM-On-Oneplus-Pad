@@ -60,6 +60,7 @@ output/images/boot-r224-audit-a.img            # 完整 boot 镜像（保留 boo
 output/images/Image-r224-audit                 # 内核 Image（两槽相同）
 output/dtb/opd2407-r224-audit.dtb              # 设备树 DTB（R2/R3 审计修复）
 output/modules/thermal/lvts_thermal.ko         # LVTS 模块（需另装到 /lib/modules/7.3.4/extra/thermal）
+output/modules/sensors/opd-sensors.ko          # BMI3xy IMU + STK37660 ALS（装到 /lib/modules/7.3.4/extra/）
 ```
 
 如需从源码自行构建，请先参考 [`build.md`](build.md)。刷机前核对两个 boot 变体的校验和：
@@ -160,7 +161,7 @@ fastboot flash misc ~/opd2407-backup/partitions/misc.img   # 仅当此前改写�
 2. 将 `userdata` 格式化为 Btrfs（标签设为 `archroot`），或直接将现成的 `btrfs` 根镜像写入后扩容至分区上限（`btrfs filesystem resize max /mnt`）；
 3. 从官方源解压 `ArchLinuxARM-aarch64-latest.tar.gz` 到挂载目录，并将本仓库的 `rootfs/overlay/` 覆盖至根目录；
 4. 首次启动进入系统或 `chroot` 后，安装桌面及常用依赖包（如 `plasma-meta`、`kwin`、`networkmanager`、`bluez`、`pipewire`、`wireplumber`、`libcamera`、`plasma-camera`、`alsa-ucm-conf` 等，完整列表见 [`../rootfs/README.md`](../rootfs/README.md)）。当前内核已启用 Landlock（`CONFIG_SECURITY_LANDLOCK=y`），**不需要**再给 pacman 加 `DisableSandbox`；只有运行旧镜像时临时可用。
-5. 安装设备专属模块与服务：把 `lvts_thermal.ko` 放到 `/lib/modules/7.3.4/extra/thermal/`，`zram.ko` 与 `zsmalloc.ko` 放到 `/lib/modules/7.3.4/extra/`，执行 `depmod -a 7.3.4`，启用 `opd-thermal.service` 与 `opd-zram.service`；`opd-sched` 用 `userspace/opd-sched/install.sh` 安装（详见 [`build.md`](build.md) 的 2.1 / 2.3 节）；`opd-powerkey` 用 `userspace/powerkey/install.sh` 安装。
+5. 安装设备专属模块与服务：把 `lvts_thermal.ko` 放到 `/lib/modules/7.3.4/extra/thermal/`，`zram.ko` 与 `zsmalloc.ko` 放到 `/lib/modules/7.3.4/extra/`，`opd-sensors.ko` 放到 `/lib/modules/7.3.4/extra/`，执行 `depmod -a 7.3.4`，启用 `opd-thermal.service` 与 `opd-zram.service`；`opd-sensors` 由 `etc/modules-load.d/opd-sensors.conf` 开机加载；`opd-sched` 用 `userspace/opd-sched/install.sh` 安装（详见 [`build.md`](build.md) 的 2.1 / 2.3 节）；`opd-powerkey` 用 `userspace/powerkey/install.sh` 安装。
 6. 按 [`../rootfs/README.md`](../rootfs/README.md) 的 enable 列表启用其余 unit（含 `opd-zram.service`）。覆盖层还包含 `etc/xdg/autostart/opd-display-refresh.desktop`：桌面用户首次登录时把内屏设为 60 Hz，之后不再干预用户手动选择；本机**不要**启用 KDE 的 DPMS 空闲息屏（会停 DSI 并打死 TDDI 触摸核），息屏走 `opd-powerkey` 的 `bl_power`。
 
 日常维护时通过 SSH 登录平板即可（例如 `ssh root@<tablet-ip>`）。

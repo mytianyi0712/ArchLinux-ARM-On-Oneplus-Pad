@@ -1,4 +1,4 @@
-968a829d7c9f02e365dfff4c6dd61d0b2323bb390eb7b3097c2864ddba644b85  ./README.md
+df72896ef14d1883075795d422fbc1fd0a4adb8bcaed5258517a527a1c6bdbeb  ./README.md
 ff29fea8f0e9282ddbe01f7a3f880534f4b3b7952c4623daee7a9da0b832d6ad  ./arch-initramfs.cpio
 efec29b26694b9548d7bc268342be63fea6f35da1901235cd93feb14a5f36f30  ./dtb/opd2407-r220.dtb
 e2a7410493afb4d4442f4f12af2a3da1d98ba26640d17c0977fdbaf3e4b550c9  ./dtb/opd2407-r221.dtb
@@ -36,15 +36,16 @@ e0531c7f495f8d646a907a3c56c0396e723f513edd678b44196b10bbbe64064e  ./modules/core
 4f5e9cfa0425f186faff3d984074767b6ee1927039955dcd5dc4847c2c16cc8a  ./modules/core/opd-mt6375.ko
 7a78d4b5168fca2671dff05451d0919deeee89c648125208806aa8f58f190aa9  ./modules/core/system_heap.ko
 1492fa37b027e08844a0c87ce995407d8537d0148f9e9a248ce69e79f02f6ecf  ./modules/core/uinput.ko
-eda441efce58a971829a7dfe3d223c20a7b3e07c0f14a42f8a5eadc54f872874  ./modules/core/zram.ko
-856049e776dedca9fe4c47386ae6d47c0b56f3e7a59861b8704c7a9cf8d674d4  ./modules/core/zsmalloc.ko
+3f36d0344a5b7e90431ef532bed742d3ea7db7bcc0a78d953616a09324c91a75  ./modules/core/zram.ko
+3fad828bf71c0718df592c91146cb992e48b40984801dd334b0387f6b18a2df8  ./modules/core/zsmalloc.ko
 adfc32444178016ef97fbbffe6bfd35d7ada55b5e2513924fd73f26a5ea5be1d  ./modules/display/panel-novatek-nt36532.ko
 e3bfba7c14c90b96f55d0bdc5fc5568085e779e6278311dfbec28408460e3db7  ./modules/gpu/drm_exec.ko
 845943eaaa8581999ad4eada0e5142a82c7cbd7a4e1c35432e375665f9b2dff3  ./modules/gpu/drm_gpuvm.ko
 711f9d14f0703c8786fb7dd3d30cbfe0f47fa938278ec045dec2d87dc63a7052  ./modules/gpu/gpu-sched.ko
 1f6e1bbb6ee9b27ef6589314f12b6b6881aeeb42796d27525236bec1bef3d19c  ./modules/gpu/opd_gpu_pwr.ko
 1c97dd01213b13cb35cf783287ca77e82b6684535fa6a66b575e25bce8b818d0  ./modules/gpu/panthor.ko
-beead3214c972d2edf327ca860a8328c40648aac06e6a8f8536839ce1bd15ca1  ./modules/thermal/lvts_thermal.ko
+00ba0f81908cf2550515a15bef1fca98b0f65d1eeba55d2b609fb48ea978029f  ./modules/sensors/opd-sensors.ko
+6db00284a1cb2eb9e93abe04dea9f8ab5905cc8b8144aff05d3e48acf4a2d0f0  ./modules/thermal/lvts_thermal.ko
 b50ab89ee86e95b716003198b58b1e306531a2a1d41d5208b952d0b5d2fbb6b3  ./modules/thermal/opd_lvts_probe.ko
 701e108f8490a866ef4a32327e525d1b03e827299afb7918a49f135c58406e66  ./modules/vaapi/v4l2_drv_video.so
 9a3d2eace7fb9c466c6d19297fa0fe5a36c198c581abce3b93d3a97d37eb60ec  ./modules/vcp/mtk-vcp-vdec.ko
