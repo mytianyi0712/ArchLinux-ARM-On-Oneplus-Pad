@@ -22,7 +22,7 @@
 | 温度传感器 | MT6897 LVTS 三域（MCU / AP / GPU，共 30 路）+ MT6375 电池温区；r221 起由 `lvts_thermal` 接入 thermal 框架 |
 | 摄像头 | 后置 HI846 + GT9779 对焦马达；前置 HI846 |
 | 闪光灯 | `flashlights_dunhuang` + `flash@0`（vendor overlay `fragment@70`，含 enable/flash/PWM 引脚）；Linux 驱动与主 DTS 尚未移植 |
-| 传感器 | 加速度计/陀螺仪 BMI3xy（SCP SPI1，pin 54–57，芯片 ID 0x41 变体）、色温/ALS STK37660（SCP I2C3 `0x48`，本机未贴 TCS3408 `0x39`）、霍尔开关 MHA100KN（GPIO 513，`SW_LID`）、磁力计 MXG4300（SCP I2C0 `0x0c`，驱动未写）；BMI3xy、STK37660 与霍尔由 `opd-sensors.ko` 接入，详见 [`sensors.md`](sensors.md) |
+| 传感器 | 加速度计/陀螺仪 BMI3xy（SCP SPI1，pin 54–57，芯片 ID 0x41 变体）、色温/ALS STK37660（SCP I2C3 `0x48`，本机未贴 TCS3408 `0x39`）、霍尔开关 MHA100KN（GPIO 513，`SW_LID`）、磁力计 MXG4300（SCP I2C0 `0x0c`，芯片 ID `0x0043`）；四颗均由 `opd-sensors.ko` 接入，详见 [`sensors.md`](sensors.md) |
 | 触觉 / NFC | **本机无振动马达、无 NFC**：生效 overlay（`dtbo_idx=1`，e01-id1）无 haptic/NFC 节点，`mt6368_vibr` 被用作后摄 AF 电源；手机变体 overlay 里的 AW86927/SN220T 不适用于本机 |
 | 手写笔 | OnePlus Pencil（BLE HID） |
 

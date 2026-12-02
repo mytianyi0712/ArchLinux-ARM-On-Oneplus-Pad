@@ -28,7 +28,7 @@ output/
 │   └── opd2407-r220.dtb                  r220 回滚设备树
 ├── modules/                              与当前内核配套的内核模块
 │   ├── audio/  bt/  camera/  core/  display/  gpu/  wifi/
-│   ├── sensors/opd-sensors.ko            BMI3xy + STK37660 IIO 驱动（SCP 引脚 bit-bang）
+│   ├── sensors/opd-sensors.ko            BMI3xy + STK37660 + MXG4300 IIO 驱动（SCP 引脚 bit-bang）
 │   ├── thermal/lvts_thermal.ko           LVTS 热传感器模块
 │   ├── vcp/mtk-vcp-vdec.ko               VCP V4L2 stateful 解码前端（/dev/video2）
 │   └── vaapi/v4l2_drv_video.so           libva-v4l2 桥（VA-API on V4L2 M2M）
@@ -50,7 +50,7 @@ output/
 | `modules/bt/btmtkbeif.ko` | `c6e9799bbb8c6e14a762a41c3c821006938454614752d62b2e9ecb2c7070fdee` | 与 `softdep` 配套 |
 | `modules/core/zram.ko` | `3f36d0344a5b7e90431ef532bed742d3ea7db7bcc0a78d953616a09324c91a75` | zram 压缩交换 |
 | `modules/core/zsmalloc.ko` | `3fad828bf71c0718df592c91146cb992e48b40984801dd334b0387f6b18a2df8` | zram 分配器 |
-| `modules/sensors/opd-sensors.ko` | `6f7c05eaaa01befa49749a8c8082d6e236d25f86daa1c6d22cb6891e46fa1981` | BMI3xy IMU + STK37660 ALS |
+| `modules/sensors/opd-sensors.ko` | `e6064bf1d5a21c2c387fc58a53edbfc86154b230277e45746cf569820304c5ce` | BMI3xy IMU + STK37660 ALS + MXG4300 磁力计 |
 | `modules/thermal/lvts_thermal.ko` | `6db00284a1cb2eb9e93abe04dea9f8ab5905cc8b8144aff05d3e48acf4a2d0f0` | 热管理 |
 | `modules/thermal/opd_lvts_probe.ko` | `b50ab89ee86e95b716003198b58b1e306531a2a1d41d5208b952d0b5d2fbb6b3` | 只读寄存器探针（不参与生产加载） |
 

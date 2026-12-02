@@ -42,6 +42,9 @@ static int spi_mo = 569;	/* pin 57, SPI1_MO */
 static int als_scl = 683;	/* pin 171, SCP I2C3 SCL */
 static int als_sda = 684;	/* pin 172, SCP I2C3 SDA */
 static int als_addr = 0x48;
+static int mag_scl = 677;	/* pin 165, SCP I2C0 SCL */
+static int mag_sda = 678;	/* pin 166, SCP I2C0 SDA */
+static int mag_addr = 0x0c;
 static int hall_gpio = 513;	/* pin 1, MHA100KN hall switch, active low */
 
 module_param(spi_ck, int, 0444);
@@ -51,6 +54,9 @@ module_param(spi_mo, int, 0444);
 module_param(als_scl, int, 0444);
 module_param(als_sda, int, 0444);
 module_param(als_addr, int, 0444);
+module_param(mag_scl, int, 0444);
+module_param(mag_sda, int, 0444);
+module_param(mag_addr, int, 0444);
 module_param(hall_gpio, int, 0444);
 MODULE_PARM_DESC(spi_ck, "BMI3xy SPI clock GPIO (default 566)");
 MODULE_PARM_DESC(spi_cs, "BMI3xy SPI chip-select GPIO (default 567)");
@@ -59,6 +65,9 @@ MODULE_PARM_DESC(spi_mo, "BMI3xy SPI MOSI GPIO (default 569)");
 MODULE_PARM_DESC(als_scl, "STK37660 I2C SCL GPIO (default 683)");
 MODULE_PARM_DESC(als_sda, "STK37660 I2C SDA GPIO (default 684)");
 MODULE_PARM_DESC(als_addr, "STK37660 7-bit I2C address (default 0x48)");
+MODULE_PARM_DESC(mag_scl, "MXG4300 I2C SCL GPIO (default 677)");
+MODULE_PARM_DESC(mag_sda, "MXG4300 I2C SDA GPIO (default 678)");
+MODULE_PARM_DESC(mag_addr, "MXG4300 7-bit I2C address (default 0x0c)");
 MODULE_PARM_DESC(hall_gpio, "MHA100KN hall switch GPIO (default 513)");
 
 /* ------------------------------------------------------------------ */
@@ -82,6 +91,8 @@ static const struct opd_bb_pull opd_bb_pulls[] = {
 	[55] = { 0x11f20000, 0xd0, 0xb0, 8, true },
 	[56] = { 0x11f20000, 0xd0, 0xb0, 9, true },
 	[57] = { 0x11f20000, 0xd0, 0xb0, 10, true },
+	[165] = { 0x11f20000, 0xd0, 0xb0, 1, true },
+	[166] = { 0x11f20000, 0xd0, 0xb0, 4, true },
 	[171] = { 0x11f20000, 0xd0, 0xb0, 3, true },
 	[172] = { 0x11f20000, 0xd0, 0xb0, 6, true },
 };
@@ -807,7 +818,209 @@ static int opd_stk_probe(struct opd_i2c *i2c, struct device *parent,
 }
 
 /* ------------------------------------------------------------------ */
-/* MHA100KN hall switch (lid cover)                                    */
+/* MXG4300 magnetometer                                                */
+/*
+ * Haechitech MXG4300 electronic compass, SCP I2C0 pins 165/166, address 0x0c.
+ *
+ * The vendor ships no public datasheet; this register map comes from the
+ * oplus_mxg4300 driver in the SCP firmware (scp.elf) and was confirmed on the
+ * board with the bit-bang probe:
+ *
+ *   0x00        status, bit0 = data ready, bit1 = data overrun
+ *   0x01..0x06  X/Y/Z, 16-bit big-endian two's complement, 0.15 uT/LSB
+ *   0x07..0x08  extra word (always 0 so far), read with the sample like the
+ *               vendor does and discard
+ *   0x10        control: bit6 always set, OPMODE in the remaining bits.
+ *               0x40 power-down, 0x41 single, 0x42/0x44/0x46/0x48/0x4c/0x4e
+ *               continuous (5/10/20/50/100/200 Hz), 0x4a self-test
+ *   0x11        vendor init writes 1 here (self-clearing)
+ *   0x50        chip id, first byte 0x43
+ *   0x53        three Fuse-ROM trim bytes (unused; raw output is calibrated
+ *               by the compass application)
+ *
+ * The part powers up in power-down mode and needs >= 100 us in power-down
+ * before a mode change, which is why the init sequence below is spaced out.
+ */
+#define MXG_REG_STATUS		0x00
+#define MXG_REG_DATA		0x01
+#define MXG_REG_CTRL		0x10
+#define MXG_REG_RESET		0x11
+#define MXG_REG_CHIP_ID		0x50
+
+#define MXG_CHIP_ID		0x43
+#define MXG_STATUS_DRDY		BIT(0)
+
+#define MXG_CTRL_POWERDOWN	0x40
+#define MXG_CTRL_CONT_20HZ	0x46	/* continuous, OPMODE field 3 */
+
+#define MXG_MAG_SCALE_MICRO	1500	/* 0.15 uT/LSB = 1.5e-3 G */
+
+struct opd_mag {
+	struct opd_i2c *i2c;
+	bool present;
+};
+
+static s16 opd_mag_be16(const u8 *p)
+{
+	return (s16)((p[0] << 8) | p[1]);
+}
+
+static int opd_mag_read_data(struct opd_mag *m, s16 data[3])
+{
+	u8 buf[8];
+	int ret;
+
+	/* One burst like the vendor driver: status/DRDY is implicit in
+	 * continuous mode, and reading all eight bytes keeps the sample
+	 * coherent.
+	 */
+	ret = opd_i2c_read(m->i2c, MXG_REG_DATA, buf, sizeof(buf));
+	if (ret)
+		return ret;
+
+	data[0] = opd_mag_be16(&buf[0]);
+	data[1] = opd_mag_be16(&buf[2]);
+	data[2] = opd_mag_be16(&buf[4]);
+	return 0;
+}
+
+static int opd_mag_read_raw(struct iio_dev *indio_dev,
+			    struct iio_chan_spec const *chan,
+			    int *val, int *val2, long mask)
+{
+	struct opd_mag *m = iio_priv(indio_dev);
+	s16 data[3];
+	int ret;
+
+	switch (mask) {
+	case IIO_CHAN_INFO_RAW:
+		if (!m->present)
+			return -ENODEV;
+		ret = opd_mag_read_data(m, data);
+		if (ret)
+			return ret;
+		switch (chan->channel2) {
+		case IIO_MOD_X:
+			*val = data[0];
+			break;
+		case IIO_MOD_Y:
+			*val = data[1];
+			break;
+		case IIO_MOD_Z:
+			*val = data[2];
+			break;
+		default:
+			return -EINVAL;
+		}
+		return IIO_VAL_INT;
+
+	case IIO_CHAN_INFO_SCALE:
+		*val = 0;
+		*val2 = MXG_MAG_SCALE_MICRO;
+		return IIO_VAL_INT_PLUS_MICRO;
+
+	default:
+		return -EINVAL;
+	}
+}
+
+#define OPD_MAG_CHANNEL(_axis, _idx)					\
+	{								\
+		.type = IIO_MAGN,					\
+		.modified = 1,						\
+		.channel2 = IIO_MOD_##_axis,				\
+		.channel = _idx,					\
+		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) |		\
+				      BIT(IIO_CHAN_INFO_SCALE),		\
+	}
+
+static const struct iio_chan_spec opd_mag_channels[] = {
+	OPD_MAG_CHANNEL(X, 0),
+	OPD_MAG_CHANNEL(Y, 1),
+	OPD_MAG_CHANNEL(Z, 2),
+};
+
+static const struct iio_info opd_mag_info = {
+	.read_raw = opd_mag_read_raw,
+};
+
+static int opd_mag_probe(struct opd_i2c *i2c, struct device *parent,
+			 struct iio_dev **out)
+{
+	struct opd_mag *m;
+	struct iio_dev *indio;
+	u8 id[2];
+	int ret, i;
+
+	ret = opd_i2c_read(i2c, MXG_REG_CHIP_ID, id, sizeof(id));
+	if (ret)
+		return ret;
+	if (id[0] != MXG_CHIP_ID) {
+		dev_info(parent, "mxg4300: unexpected chip id 0x%02x%02x\n",
+			 id[1], id[0]);
+		return -ENODEV;
+	}
+
+	dev_info(parent, "mxg4300: chip id 0x%02x%02x\n", id[1], id[0]);
+
+	/* Same order as the vendor SCP driver: self-clearing reset, back to
+	 * power-down, then a continuous mode.  Mode changes need the part to
+	 * sit in power-down for at least 100 us.
+	 */
+	ret = opd_i2c_write_reg(i2c, MXG_REG_RESET, 0x01);
+	if (ret)
+		return ret;
+	usleep_range(1000, 2000);
+
+	ret = opd_i2c_write_reg(i2c, MXG_REG_CTRL, MXG_CTRL_POWERDOWN);
+	if (ret)
+		return ret;
+	udelay(200);
+
+	ret = opd_i2c_write_reg(i2c, MXG_REG_CTRL, MXG_CTRL_CONT_20HZ);
+	if (ret)
+		return ret;
+
+	/* Wait for the first completed conversion before exposing the IIO
+	 * device, so the first read is never a stale zero sample.
+	 */
+	for (i = 0; i < 5; i++) {
+		u8 status;
+
+		usleep_range(2000, 3000);
+		ret = opd_i2c_read(i2c, MXG_REG_STATUS, &status, 1);
+		if (ret)
+			return ret;
+		if (status & MXG_STATUS_DRDY)
+			break;
+	}
+	if (i == 5)
+		return -ETIMEDOUT;
+
+	indio = iio_device_alloc(parent, sizeof(*m));
+	if (!indio)
+		return -ENOMEM;
+
+	m = iio_priv(indio);
+	m->i2c = i2c;
+	m->present = true;
+
+	indio->name = "mxg4300";
+	indio->info = &opd_mag_info;
+	indio->modes = INDIO_DIRECT_MODE;
+	indio->channels = opd_mag_channels;
+	indio->num_channels = ARRAY_SIZE(opd_mag_channels);
+
+	ret = iio_device_register(indio);
+	if (ret) {
+		iio_device_free(indio);
+		return ret;
+	}
+
+	*out = indio;
+	return 0;
+}
+
 /*
  * The vendor wires the hall switch to pinctrl pin 1 (global GPIO 513) as an
  * active-low input: a magnet (closed cover) pulls it low.  The Android stack
@@ -923,9 +1136,11 @@ static void opd_hall_remove(struct opd_hall *h)
 
 static struct opd_spi opd_spi_bus;
 static struct opd_i2c opd_i2c_bus;
+static struct opd_i2c opd_mag_i2c_bus;
 static struct platform_device *opd_pdev;
 static struct iio_dev *opd_bmi_indio;
 static struct iio_dev *opd_stk_indio;
+static struct iio_dev *opd_mag_indio;
 static struct opd_hall *opd_hall;
 
 static int opd_sensors_probe(struct platform_device *pdev)
@@ -971,6 +1186,22 @@ static int opd_sensors_probe(struct platform_device *pdev)
 		opd_hall = NULL;
 	}
 
+	ret = opd_i2c_gpio_init(&opd_mag_i2c_bus);
+	if (ret) {
+		dev_warn(&pdev->dev, "magnetometer I2C GPIO setup failed: %d\n",
+			 ret);
+		return 0;
+	}
+
+	ret = opd_mag_probe(&opd_mag_i2c_bus, &pdev->dev, &opd_mag_indio);
+	if (ret) {
+		/* The compass is a separate part; the rest stays usable. */
+		dev_warn(&pdev->dev, "MXG4300 probe failed: %d (no compass)\n",
+			 ret);
+		opd_i2c_gpio_exit(&opd_mag_i2c_bus);
+		opd_mag_indio = NULL;
+	}
+
 	return 0;
 }
 
@@ -978,6 +1209,11 @@ static void opd_sensors_remove(struct platform_device *pdev)
 {
 	opd_hall_remove(opd_hall);
 	opd_hall = NULL;
+	if (opd_mag_indio) {
+		iio_device_unregister(opd_mag_indio);
+		iio_device_free(opd_mag_indio);
+	}
+	opd_i2c_gpio_exit(&opd_mag_i2c_bus);
 	if (opd_stk_indio) {
 		iio_device_unregister(opd_stk_indio);
 		iio_device_free(opd_stk_indio);
@@ -1016,6 +1252,9 @@ static int __init opd_sensors_init(void)
 	opd_i2c_bus.scl = als_scl;
 	opd_i2c_bus.sda = als_sda;
 	opd_i2c_bus.addr = als_addr;
+	opd_mag_i2c_bus.scl = mag_scl;
+	opd_mag_i2c_bus.sda = mag_sda;
+	opd_mag_i2c_bus.addr = mag_addr;
 
 	ret = platform_driver_register(&opd_sensors_driver);
 	if (ret)

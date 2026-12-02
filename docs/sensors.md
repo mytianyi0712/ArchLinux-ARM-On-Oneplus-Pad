@@ -1,7 +1,7 @@
-# 离散传感器（IMU / ALS）接入
+# 离散传感器（IMU / ALS / 磁力计）接入
 
-本文记录 OPD2407 上加速度计、陀螺仪与环境光传感器的总线定位、驱动实现和验证方法。
-磁力计与闪光灯仍未接入，见文末「未完成」。
+本文记录 OPD2407 上加速度计、陀螺仪、环境光与磁力计的总线定位、驱动实现和验证方法。
+闪光灯仍未接入，见文末「未完成」。
 
 ## 1. 总线定位结论
 
@@ -13,7 +13,7 @@ mainline 没有 SCP 客户端，因此 AP 侧直接把同一组引脚当 GPIO �
 |---|---|---|---|---|---|
 | 加速度计 + 陀螺仪 | BMI3xy（BMI323 兼容变体） | SCP SPI1 | 54/55/56/57（566/567/568/569） | SPI mode 0，CS0 | 芯片 ID `0x41`，ACC_CONF `0x28`、GYRO_CONF `0x48` 均与 BMI323 默认值一致 |
 | 环境光 / 色温 | STK37660 | SCP I2C3 | 171/172（683/684） | `0x48` | PDT_ID `0x25`（`0x3e`），ALS 数据正常 |
-| 磁力计 | MXG4300 | SCP I2C0 | 165/166（677/678） | `0x0c` | ACK；寄存器映射未确认，驱动未写 |
+| 磁力计 | MXG4300 | SCP I2C0 | 165/166（677/678） | `0x0c` | 芯片 ID `0x0043`（`0x50`），三轴数据正常，合矢量约 39 µT |
 | 环境光（未贴装） | TCS3408 | SCP I2C3 | 171/172 | `0x39` | 无 ACK |
 
 被排除的总线：SCP i2c1（167/168）、i2c2（169/170）、i2c4（141/142）、i2c5（135/136）、
@@ -41,9 +41,13 @@ vendor devinfo（`dtbo_a-e01-id1-rev0.dts`）里的 `i2c_num` 是 SCP 总线编�
   同封装但未公开的型号），寄存器映射与 BMI323 一致，因此按 `0x41`/`0x43` 都接受。
 - **I2C**：约 100 kHz 软件时序；STK37660 先读 `FLAG(0x10)` 的 `FLG_ALS_DR` 再突发读
   `0x13..0x1c`（F/R/G/B/C，16 位大端）。
+- **MXG4300**：I2C0 `0x0c`，初始化按原厂 SCP 驱动顺序：写 `0x11=1`（自清零）、
+  `0x10=0x40`（power-down）、`0x10=0x46`（连续约 20 Hz）。每次读突发 `0x01..0x08`，
+  前 6 字节为 X/Y/Z 的 **16 位大端有符号数**，后 2 字节丢弃。
 - **IIO 通道**：
   - `bmi3xy`：`in_accel_{x,y,z}`、`in_anglvel_{x,y,z}`、`in_temp`
   - `stk37660`：`in_illuminance`、`in_intensity_{red,green,blue,clear}`
+  - `mxg4300`：`in_magn_{x,y,z}`（单位 Gauss，scale `0.0015`）
 
 标定常数：
 
@@ -98,7 +102,38 @@ cat /proc/interrupts | grep opd-hall
 journalctl -u opd-powerkey -f     # 合盖/开盖应打印 lid closed / wake by lid open
 ```
 
-## 7. 自动旋转与自动亮度（KDE）
+## 7. 磁力计 MXG4300
+
+MXG4300 是海奇（Haechitech）的电子罗盘，和翻盖霍尔开关是两颗独立的器件：
+**翻盖靠 MHA100KN 霍尔开关，指南针才用 MXG4300**。原厂没有公开 datasheet，
+寄存器映射是从 SCP 固件 `scp.elf` 的 `oplus_mxg4300` 驱动反推、再在板上逐项验证的：
+
+| 地址 | 含义 |
+|---|---|
+| `0x00` | 状态：bit0 数据就绪，bit1 数据溢出 |
+| `0x01..0x06` | X/Y/Z，16 位大端有符号，`0.15 µT/LSB` |
+| `0x07..0x08` | 附加字，目前恒为 0；按原厂做法一起读出后丢弃 |
+| `0x10` | 控制：bit6 恒置位，其余为 OPMODE。`0x40` power-down、`0x41` 单次、`0x42/0x44/0x46/0x48/0x4c/0x4e` 连续（约 5/10/20/50/100/200 Hz）、`0x4a` 自检 |
+| `0x11` | 原厂初始化写 `1`（自清零），按软复位处理 |
+| `0x50` | 芯片 ID，首字节 `0x43` |
+| `0x53` | 3 字节 Fuse-ROM 修调值（驱动未用，保留原始数据） |
+
+上电默认是 power-down；切换模式前要保持在 power-down ≥100 µs，所以驱动初始化里
+`0x40` 与 `0x46` 之间加了延时。实测连续模式下状态位持续为 `0x03`，数据随姿态变化，
+三轴合矢量约 39 µT，符合地磁场量级。
+
+> 数据是 **大端**。按小端解析会得到几千 µT 的假值；这一点在写驱动时最容易弄反。
+
+```bash
+cat /sys/bus/iio/devices/iio:device2/name          # mxg4300
+cat /sys/bus/iio/devices/iio:device2/in_magn_x_raw
+cat /sys/bus/iio/devices/iio:device2/in_magn_x_scale  # 0.001500 (Gauss/LSB)
+```
+
+`iio-sensor-proxy` 目前不上报磁力计，KDE 也没有内置指南针；该设备主要留给后续
+指南针/AR 类应用，翻盖亮息屏不依赖它。
+
+## 8. 自动旋转与自动亮度（KDE）
 
 传感器本身正常，但 KWin 的输出配置里有两项默认关闭：
 
@@ -124,13 +159,9 @@ ACTION=="add|change", SUBSYSTEM=="iio", ATTR{name}=="bmi3xy", \
 `0,1,0;-1,0,0;0,0,1` 把 sensor X 映射到 device -Y、sensor Y 映射到 device +X。
 加上后横向持握时代理报 `normal`，KWin 保持原生横向；转到竖屏时正常切换。
 
-## 8. 未完成
+## 9. 未完成
 
-- **磁力计 MXG4300**：总线已确认（SCP I2C0，`0x0c`），但寄存器映射没有公开资料，需要
-  从 SCP 固件或原厂驱动反推后再写 IIO 驱动。
 - **闪光灯 `flashlights_dunhuang`**：vendor 是 PWM + GPIO 的 V4L2 subdev（引脚 GPIO16 EN、
   GPIO120 FLASH/PWM），mainline 无源码；需要按 vendor ko 的行为重写成 LED class 或
   V4L2 flash，并补 PWM 通道描述。
-- **挂载矩阵**：目前按 raw 轴上报。若自动旋转方向不对，可用 `iio-sensor-proxy` 的
-  `ACCEL_MOUNT_MATRIX` udev 属性修正，或在驱动里补 `read_mount_matrix`。
 - **电源管理**：传感器挂在 PMIC 常开轨上，驱动未做 runtime PM；suspend 后是否掉电待测。
