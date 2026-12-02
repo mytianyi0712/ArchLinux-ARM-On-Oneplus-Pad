@@ -82,19 +82,25 @@
 
 ## 已知问题与后续方向
 
-### Wi-Fi 偶发认证失败 / 连上无 IP
+### Wi-Fi 偶发认证失败 / 连上无 IP（2026-12-02 已定位并修复）
 
-在约 12% 的冷启动中，虽然 `wlan0` 接口、固件状态和周边网络扫描都完全正常，但发起 2.4 GHz 或 5 GHz 连接时认证帧收不到任何 ACK，也有部分启动能连上 AP 却拿不到 IPv4。
+约 17% 的冷启动中，`wlan0`、固件状态和周边网络扫描都完全正常，但发起 2.4 GHz 或 5 GHz 连接时认证帧收不到任何 ACK。失败 boot 里同频点扫描仍能收到 beacon，`WFDMA0` head=tail（描述符已进固件），整 boot 没有 RX/TX stalled、WF restart 或 chip reset，只有重启能恢复。
 
-根因是 ROM 每次启动都会重新执行一遍 EMI 校准，返回的 176 KB 校准负载可能“结构完整但校准值错误”：旧驱动只校验 MCU 响应的头与长度，无法区分健康与失校的负载。仅比较前 4 KB 的 `crc4k` 也不是有效判据——健康的启动同样会出现相同的前 4 KB 形态，判定的单位必须是完整的 176128 字节负载。
+根因是 **BT 与 Wi-Fi 共享 connsys/A-die 的冷启动顺序**：
 
-`kernel/patches/05b-wifi-calibration-cache.patch` 因此以整个负载为单位做缓存：
+- `mtk-connsys` 的 `first_power_on` 会执行 `afe_sw_patch`、`afe_wbg_cal`、`subsys_pll_initial` 等完整初始化；第二个 radio 走 `add_radio`，只做 `a_die_cfg` / `subsys_status_update` / `spi_master_cfg`。
+- 正常冷启动里 `btmtkbeif` 经常先 probe 并给共享 connsys 上电，Wi-Fi 只能以第二个 radio 加入。12 轮无缓存冷启动中 2 次失败（16.7%）。
+- 让 Wi-Fi 成为第一个 radio 后：BT 完全不加载 20/20、Wi-Fi 关联后再加载 BT 20/20、用模块顺序保证 Wi-Fi 先 probe 20/20，全部通过；Wi-Fi 已连上后再加载 BT 也不掉线。
 
-- 首次启动没有缓存，驱动仍强制完整校准，这一次仍可能失败；在拿到 IPv4 且 RSSI 优于 -75 dBm 的健康连接后，`opd-wifi-doctor` 从 debugfs 读出完整负载并保存到 `/lib/firmware/mediatek/mt6897/opd-wifi-cal.bin`。
-- 后续启动驱动以 `PHY_ACTION` 的 `USE_BACKUP 0x02` 请求 ROM 恢复缓存的校准结果；ROM 拒绝恢复或负载不可用时，回退到 ROM `RECAL` 重新校准。
-- 缓存状态可在 debugfs `/sys/kernel/debug/mt7921soc/cal_cache` 查看。
+修复在 `rootfs/overlay/etc/modprobe.d/zz-opd-wifi-first.conf`：
 
-`opd-wifi-doctor.service` 仍然负责兜底：单次启动失败时会删除缓存（避免下一次继续恢复坏负载）并请求重启，连续最多 2 次；用尽后不再重启，留待人工处理，以免陷入开机循环。决策记录见 `/var/log/opd-wifi-doctor.log`。完整的定位过程、官方驱动对照、上机验证与回滚步骤见 [`wifi-calibration-cache.md`](wifi-calibration-cache.md)。
+```text
+softdep btmtkbeif pre: mt7921soc
+```
+
+让 kmod 先加载并 probe `mt7921soc`，Wi-Fi 走 `first_power_on`，BT 之后以 `add_radio` 加入。2026-12-02 的 20 轮 `RM_CAL=1` 冷启动矩阵全部连接成功，同次验证里 BT 上电、扫描和 Wi-Fi ping 都正常。
+
+校准 payload、PMIC 两个 regmap 的全量寄存器、内核日志模板、RX/TX 看门狗、AP/MAC、模块重载均已排除。校准缓存（`05b-wifi-calibration-cache.patch` + `opd-wifi-doctor`）仍然保留，用于避免每次启动重复完整校准；176 KB payload 的差异属于自然方差，不是认证失败的根因。完整数据见 `../tmp/audit-fix/reports/wifi-auth-r3.md`。
 
 ### 扩展坞外接 PD 电源时 USB 2.0 失效
 

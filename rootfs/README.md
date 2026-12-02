@@ -9,7 +9,7 @@ rootfs/overlay/
 ├── etc/systemd/system/        OPD2407 专属 systemd 服务与 drop-in 覆盖
 ├── etc/systemd/journald.conf.d/  journal 持久化（50-opd-persistent.conf）
 ├── etc/opd/                   opd-sched 默认配置（sched.toml）
-├── etc/modprobe.d/            模块参数与黑名单（相机、触摸、背光、MT6375、VCP）
+├── etc/modprobe.d/            模块参数与黑名单（相机、触摸、背光、MT6375、VCP、Wi-Fi/BT 初始化顺序）
 ├── etc/modules-load.d/        开机按序加载的内核模块列表
 ├── etc/udev/rules.d/          seat、uinput 权限、UFS LUN 识别、DMA heap 规则
 ├── etc/sysctl.d/              Wi-Fi DMA 窗口、网络调优与 zram swap 参数
