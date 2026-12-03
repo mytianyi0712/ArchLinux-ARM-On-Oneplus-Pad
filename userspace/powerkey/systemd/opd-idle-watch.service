@@ -1,0 +1,13 @@
+[Unit]
+Description=Legacy ScreenSaver inhibitor monitor for opd-powerkey
+Documentation=file:/usr/local/share/opd-powerkey/README.md
+After=dbus.socket
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/opd-idle-watch
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

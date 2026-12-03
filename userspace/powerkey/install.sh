@@ -32,6 +32,32 @@ install -D -m 644 "$APP_DIR/README.md" \
     /usr/local/share/opd-powerkey/README.md
 install -D -m 755 "$APP_DIR/test-fake-key.py" \
     /usr/local/share/opd-powerkey/test-fake-key.py
+install -D -m 755 "$APP_DIR/test-hold-inhibit.py" \
+    /usr/local/share/opd-powerkey/test-hold-inhibit.py
+
+echo "== legacy ScreenSaver monitor (opd-idle-watch)"
+if ! python3 -c 'import dbus, gi' >/dev/null 2>&1; then
+    echo "WARNING: python-dbus/python-gobject missing;" \
+        "legacy ScreenSaver inhibitors will not be monitored"
+fi
+install -D -m 755 "$APP_DIR/opd-idle-watch.py" /usr/local/bin/opd-idle-watch
+if id "$DESKTOP_USER" >/dev/null 2>&1; then
+    UID_N=$(id -u "$DESKTOP_USER")
+    HOME_DIR=$(getent passwd "$DESKTOP_USER" | cut -d: -f6)
+    install -D -m 644 "$APP_DIR/systemd/opd-idle-watch.service" \
+        "$HOME_DIR/.config/systemd/user/opd-idle-watch.service"
+    if [ -S "/run/user/$UID_N/bus" ]; then
+        runuser -u "$DESKTOP_USER" -- env \
+            XDG_RUNTIME_DIR="/run/user/$UID_N" \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$UID_N/bus" \
+            systemctl --user daemon-reload || true
+        runuser -u "$DESKTOP_USER" -- env \
+            XDG_RUNTIME_DIR="/run/user/$UID_N" \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$UID_N/bus" \
+            systemctl --user enable --now opd-idle-watch.service \
+            >/dev/null 2>&1 || true
+    fi
+fi
 
 echo "== system service"
 install -D -m 644 "$APP_DIR/systemd/opd-powerkey.service" \
