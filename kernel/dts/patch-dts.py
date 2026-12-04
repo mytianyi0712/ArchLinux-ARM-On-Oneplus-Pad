@@ -329,6 +329,51 @@ def main():
         "\t\t\toperating-points-v2 = <0x1d>;",
         "gpu cooling-cells")
 
+    # CPU idle: keep WFI only, no idle-states at all.  The r230 build exposed
+    # the PSCI power-down state (arm,psci-suspend-param = <0x00010000>) with
+    # the hardware break-even residency, but the firmware rejects CPU_SUSPEND:
+    # every CPU kept state1/usage = 0 while state1/rejected grew by 9k-23k per
+    # second, so do_idle() retried right after each failed entry.  A retry
+    # still pays for a tick-broadcast round trip, a genpd runtime-PM cycle and
+    # an SMC, which left 26-45% of the time accounted as idle actually
+    # spinning.  Without an idle-state node the PSCI cpuidle driver registers
+    # no state and the arch WFI path is used.  Restore a state only once the
+    # UEFI PSCI implementation supports power-down (or the MediaTek idle
+    # driver is ported).
+    text = must_replace(text, "cpuidle.off=1 ", "", "cpuidle.off bootarg")
+
+    # SPMI 2.0: MT6897's arbiter also arbitrates the PMIC interrupts, so the
+    # node becomes an interrupt controller with three cells (sid, irq, type)
+    # and both SPMI PMICs hang off it.  Without this the controller data falls
+    # back to mt8195_spmi (SPMI 1.x, spmi_ver = 0), the RCS IRQ is never taken
+    # and every PMIC sub-device runs "without interrupts".  Cell values follow
+    # the mainline MT6363/MT6368 bindings; the controller ignores cell 2.
+    spmi_irq_old = ("\t\t\tinterrupt-names = \"rcs_irq\";\n"
+                    "\t\t\tinterrupt-controller;\n"
+                    "\t\t\t#interrupt-cells = <0x01>;\n")
+    spmi_irq_new = ("\t\t\tinterrupt-names = \"rcs\";\n"
+                    "\t\t\tinterrupt-controller;\n"
+                    "\t\t\t#interrupt-cells = <0x03>;\n")
+    text = must_replace(text, spmi_irq_old, spmi_irq_new, "SPMI RCS interrupt")
+
+    for compatible, sid, irq in (("mediatek,mt6363", "0x04", "0x40"),
+                                 ("mediatek,mt6368", "0x05", "0x30")):
+        old = (f"\t\t\t\tcompatible = \"{compatible}\";\n"
+               f"\t\t\t\treg = <{sid} 0x00>;\n")
+        text = must_replace(text, old,
+                            old + f"\t\t\t\tinterrupts = <{sid} {irq} 0x04>;\n",
+                            f"{compatible} PMIC interrupt")
+
+    # Keys: PSC group interrupts (vendor mt6363/core.h: 48 PWRKEY, 49 HOMEKEY,
+    # 51 PWRKEY_R, 52 HOMEKEY_R).  The order matters: the driver gives wake
+    # capability to the first entry only, so the power-key press must be first.
+    keys_old = ("\t\t\t\tmt6363keys {\n"
+                "\t\t\t\t\tcompatible = \"mediatek,mt6363-keys\";\n")
+    keys_new = (keys_old +
+                "\t\t\t\t\tinterrupts = <0x30 0x04>, <0x31 0x04>,\n"
+                "\t\t\t\t\t\t     <0x33 0x04>, <0x34 0x04>;\n")
+    text = must_replace(text, keys_old, keys_new, "mt6363 keys interrupts")
+
     # Append the root-level LVTS providers and thermal-zones before the
     # final closing brace of the tree.
     root_close = text.rfind("\n};")
