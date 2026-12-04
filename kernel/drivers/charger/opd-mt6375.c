@@ -1733,11 +1733,13 @@ static int mt6375_otg_upd(struct mt6375_chg *chip, u8 reg, u8 mask, u8 val,
 }
 
 /*
- * OTG prerequisites the vendor applies from DT at probe time
- * (mt6897.dts: vbus-ov = <14500>, otg-lbp = <2800>).  Re-asserted before
- * each slow-path boost programming so a charger reset cannot lose them.
+ * VBUS limits the vendor applies from DT at probe time
+ * (mt6897.dts: vbus-ov = <14500>, otg-lbp = <2800>).  Applied once during
+ * probe so a 9 V PD contract stays inside the input OVP window, and
+ * re-asserted before each slow-path boost programming so a charger reset
+ * cannot lose them.
  */
-static int mt6375_otg_prepare(struct mt6375_chg *chip)
+static int mt6375_apply_vbus_limits(struct mt6375_chg *chip)
 {
 	int ret;
 
@@ -1756,7 +1758,7 @@ static int mt6375_otg_program_params(struct mt6375_chg *chip)
 	u8 cc = mt6375_otg_c_code(otg_ilim_ma);
 	int ret;
 
-	ret = mt6375_otg_prepare(chip);
+	ret = mt6375_apply_vbus_limits(chip);
 	if (ret)
 		return ret;
 	ret = mt6375_otg_wr(chip, MT6375_REG_HIDDEN, MT6375_HIDDEN_UNLOCK, "unlock");
@@ -3409,6 +3411,17 @@ static int mt6375_probe(struct platform_device *pdev)
 				     "unexpected DEV_INFO 0x%02x (VID 0x%x, want 0x%x)\n",
 				     dev_info, dev_info >> 4, MT6375_VID);
 	chip->dev_info = dev_info;
+
+	/*
+	 * The vendor applies vbus-ov/otg-lbp from DT at probe.  Without the
+	 * 14.5 V input OVP a 9 V PD contract can sit above the reset default
+	 * and trip protection.  Not fatal: 5 V charging still works.
+	 */
+	ret = mt6375_apply_vbus_limits(chip);
+	if (ret)
+		dev_warn(dev,
+			 "VBUS limits not applied (%d): 9 V PD may trip OVP\n",
+			 ret);
 
 	/*
 	 * The i2c-pio adapter may still be settling when the module loads;
