@@ -5,7 +5,8 @@
 #
 # timeout 比 sudo 长：锁屏是“人走过来看镜头”的场景，6 s 太短容易刚坐下就
 # 过期（KDE bug 469951 说的就是这个问题）。
-auth       sufficient                  pam_face.so timeout=15
+# 2026-12-04: 前摄刚开流时可能把整机硬复位，修好相机稳定性前先停用
+#auth       sufficient                  pam_face.so timeout=15
 auth       include                     system-local-login
 
 account    include                     system-local-login

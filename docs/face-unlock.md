@@ -2,6 +2,8 @@
 
 OPD2407 没有指纹，也没有 TPM。这里用前摄做一套人脸认证，覆盖三个入口：
 
+> **2026-12-04 暂停**：接上 PAM 后实测，前摄刚开流时（camsv `hw step 5: dma_en`、seninf 配好路由之后）整机会硬复位，一次发生在 `sudo` 刷脸时。相机 bring-up 本身就不稳定（见 §相机挂死），在它修好前，`/etc/pam.d/{sudo,kde-face,plasmalogin}` 里的 `pam_face` 行都已注释掉，刷脸暂停，密码路径不受影响。
+
 - `sudo`（以及任何走 PAM 的提权）；
 - KDE 锁屏（kscreenlocker 的 `kde-face`）；
 - 登录界面（plasmalogin）。

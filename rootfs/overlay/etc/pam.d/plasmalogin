@@ -7,7 +7,8 @@
 # 没命中/超时/引擎不可用时落回 system-login 的密码路径。要撤掉这行就恢复
 # /usr/lib/pam.d/plasmalogin（或删掉 /etc/pam.d/plasmalogin）。
 
-auth        sufficient  pam_face.so             timeout=10
+# 2026-12-04: 前摄刚开流时可能把整机硬复位，修好相机稳定性前先停用
+#auth        sufficient  pam_face.so             timeout=10
 auth        include     system-login
 -auth       optional    pam_gnome_keyring.so
 -auth       optional    pam_kwallet5.so
