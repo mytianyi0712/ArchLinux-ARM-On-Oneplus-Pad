@@ -15,7 +15,7 @@
 | Wi-Fi | 基本可用 | 支持 2.4G/5G、WPA2 与 DHCP；单跳 4 流 iperf3 实测下行 654 Mbps / 上行 519 Mbps。校准缓存（`05b`）已合入，偶发认证无响应已收敛为“有界自愈”。2026-12-01 R3 修复运行中掉线：RX 看门狗原依赖本 SoC 恒为 0 的 `MT_MIB_SDR37`，把空闲链路误判为停摆并每 30 s 整颗复位；现改为软件 RX 计数 + 仅在等回包时检查，见 `../审计-代码缺陷.md` §21.6。WPA3-SAE/CCMP_256 的代码路径已就位，但环境里没有 WPA3 AP，尚未做实网验证（§21.11） |
 | 蓝牙 | 可用 | 支持 BLE 键鼠与 A2DP 音频播放；HFP 通话麦克风（SCO 数据通路）尚待测试 |
 | 音频 | 可用 | 四扬声器与双麦克风均已接通，由 PipeWire 配合 UCM 管理输出与路由 |
-| GPU | 可用 | `panthor` 配合 GPUEB 正常工作，支持 56 档 OPP 调频（空闲 443 MHz，满载 1.4 GHz）；devfreq 同时作为 `cooling_device3` 参与 GPU 温区节流 |
+| GPU | 可用 | `panthor` 配合 GPUEB 正常工作，支持 56 档 OPP 调频（空闲 443 MHz，满载 1.4 GHz）；devfreq 同时作为 `cooling_device3` 参与 GPU 温区节流；Caelestia 的 `Gpu.temperature` 已接上 LVTS 的 `gpu1`/`gpu2` 温区（取两者较大值），桌面可显示 GPU 温度 |
 | 温度传感器与热管理 | 可用 | LVTS 三域驱动 + r221 DTB：31 个温区（30 个 LVTS + `mt6375-battery`），16 个 CPU/DSU、12 个 SoC/MD、2 个 GPU 类型；12 个 CPU 温区与 2 个 GPU 温区为 75/85/95 °C passive + 119 °C critical（其余 DSU/SoC/MD 仅 119 °C critical），共 42 条 cooling-device 映射；空闲轻载 33–41 °C |
 | 内存与 swap | 可用 | `opd-zram.service` 开机创建 4 GiB（上限 RAM 75%）lz4 zram0、`swapon -p 100`，并设 `vm.swappiness=100`/`page-cluster=0`；实测 `swapon --show` 为 `/dev/zram0 4G PRIO 100`、`Swap 4095 MB`。模块或 `mkswap`/`swapon` 失败只记日志，不影响启动 |
 | CPU 调度与亲和性 | 可用（可选启用） | `opd-sched` 守护进程按 TOML 白名单接管进程；默认 `/etc/opd/sched.toml` 全部规则 `enabled=false`，不改变任何进程 |
