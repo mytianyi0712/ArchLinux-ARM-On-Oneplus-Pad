@@ -26,14 +26,16 @@ OPD2407 没有指纹，也没有 TPM。这里用前摄做一套人脸认证，�
 | `src/pam_face/pam_face.c` | PAM 模块：连引擎、命中后把口令放进 `PAM_AUTHTOK` |
 | `etc/pam.d/sudo`、`etc/pam.d/kde-face` | sudo 与 KDE 锁屏人脸入口的 PAM 接线 |
 
-## 识别与活体
+## 识别
 
 1. `libcamerasrc` 打开前摄 `/base/soc@0/i2c@11cc1000/camera@21`（前摄，`camera@20` 是后摄）。
 2. YuNet 在 1280×720 帧上检测人脸，取面积最大的一张，同时得到两眼、鼻尖、嘴角五个关键点。
-3. SFace `alignCrop` + `feature` 得到 128 维特征，与登记模板算余弦相似度，阈值 0.50。
-4. 活体：按瞳距裁出两眼区域送 OCEC（输入 40×24），要求本次会话里先连续睁眼 ≥3 帧、再连续闭眼 ≥2 帧、然后重新睁眼。照片、屏幕上的静态脸都过不了这一关。
+3. SFace `alignCrop` + `feature` 得到 128 维特征，与登记模板算余弦相似度，阈值 0.40（OpenCV SFace 默认 0.363；0.50 在本机正常坐姿距离下会误拒，实测同人 0.46–0.47）。
+4. 命中即返回，不再要求眨眼或其它动作，通常 1–2 秒完成（含约 1 秒开流）。
 
-眼框不是按脸宽算的。实测脸宽会随头发、下巴、侧转变化，框到眉毛时闭眼会被判成睁眼；改成以瞳距为基准（宽 0.45×瞳距、高 0.30×瞳距、中心上移 0.08×瞳距）后，闭眼概率稳定落到 0.0x、睁眼 0.99。
+**默认不做活体。** 之前实现过 OCEC 眨眼检测（按瞳距裁眼、睁眼→闭眼→睁眼），但它挡不住对着屏幕播放的本人视频，还会让认证多等几秒、偶尔因为没眨眼而失败；按用户要求去掉，只保留人脸比对。命令行加 `--liveness`（PAM 参数 `liveness`）可以临时启用旧的眨眼检查。
+
+眼框不是按脸宽算的：实测脸宽会随头发、下巴、侧转变化，框到眉毛时闭眼会被判成睁眼；以瞳距为基准（宽 0.45×瞳距、高 0.30×瞳距、中心上移 0.08×瞳距）后，闭眼概率稳定落到 0.0x、睁眼 0.99。这段保留给 `--liveness` 用。
 
 ## 登记
 
@@ -96,13 +98,13 @@ KScreenLocker 6.8 在解锁时会并行拉起三个 PAM 服务：`kde`（密码�
 - Device：`Claim`/`Release`、`VerifyStart`/`VerifyStop`、`ListEnrolledFingers`、`DeleteEnrolledFingers*`，属性 `name`/`num-enroll-stages`/`scan-type`/`finger-present`/`finger-needed`；
 - 信号：`VerifyStatus(result, done)`（`verify-match`、`verify-no-match`、`verify-retry-scan`、`verify-unknown-error`）、`VerifyFingerSelected`、`VerifyFingerMatched`。
 
-登记（`EnrollStart`）故意返回 `NotSupported`：登记要输入口令、要提示眨眼，不适合压在 D-Bus 调用里，统一用 `opdface enroll`。
+登记（`EnrollStart`）优先走 `opdface enroll`：它要提示用户看镜头、还要输入两遍登录口令，命令行交互更合适。KDE 的“用户→指纹”向导不带这些提示，所以走 `enroll_quick`（只采模板），口令再用 `opdface set-secret` 补。
 
 如果以后装了真正的 `fprintd`，两者会抢同一个总线名，需要二选一。
 
 ## 安全边界
 
-- 这是 RGB 前摄，不是结构光/ToF。眨眼活体能挡住照片，挡不住“对着屏幕播放的本人视频”。
+- 这是 RGB 前摄，不是结构光/ToF，也没有活体检测：打印的照片、手机里的照片、对着屏幕播放的本人视频都能骗过它。它只是“免输密码的便利入口”，不能当成强认证；锁屏和 sudo 的 `pam_unix` 兜底必须保留。
 - 口令以明文存在 root 0600 文件里，root 被攻破时它和 `/etc/shadow` 一样暴露；这是“无人值守也能解锁钱包”的代价。
 - PAM 栈保留 `pam_unix` 兜底，人脸失败不会把用户锁在门外；`pam_faillock` 的锁定计数目前只统计密码失败。
 - 引擎只在认证请求期间打开摄像头，服务本身不常驻占用设备。
@@ -117,7 +119,7 @@ journalctl -u opdface -b
 journalctl -t sudo -b | grep pam_face
 ```
 
-常见结果：`not-enrolled` 表示没登记；`no-face` 是没检测到脸；`no-blink` 是特征匹配了但没看到眨眼；`no-match` 是相似度不够（换个角度或光线重试）。
+常见结果：`not-enrolled` 表示没登记；`no-face` 是没检测到脸；`no-match` 是相似度不够（换个角度、光线或重新登记）；`no-blink` 只在显式开了 `liveness` 时出现。
 
 ## 密钥环（默认不接）
 

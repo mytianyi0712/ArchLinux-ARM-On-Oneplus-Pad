@@ -10,7 +10,7 @@
  *   user=NAME     指定认证用户（默认取 PAM 用户）
  *   timeout=SEC   认证超时，默认 8
  *   debug         把结果写进 syslog 的 debug 级
- *   no_liveness   跳过眨眼活体（仅供调试）
+ *   liveness      要求眨眼活体（默认关闭：RGB 前摄挡不住回放，只做比对）
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -93,7 +93,7 @@ PAM_FACE_EXPORT PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh,
     const char *user = NULL;
     const char *opt_user = NULL;
     double timeout = 8.0;
-    int debug = 0, liveness = 1;
+    int debug = 0, liveness = 0;
     char req[512];
     char resp[1024];
     char secret[OPDFACE_SECRET_MAX];
@@ -110,6 +110,8 @@ PAM_FACE_EXPORT PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh,
             timeout = atof(argv[i] + 8);
         else if (strcmp(argv[i], "debug") == 0)
             debug = 1;
+        else if (strcmp(argv[i], "liveness") == 0)
+            liveness = 1;
         else if (strcmp(argv[i], "no_liveness") == 0)
             liveness = 0;
     }

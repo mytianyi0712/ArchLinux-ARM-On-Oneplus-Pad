@@ -20,7 +20,7 @@
 | 内存与 swap | 可用 | `opd-zram.service` 开机创建 4 GiB（上限 RAM 75%）lz4 zram0、`swapon -p 100`，并设 `vm.swappiness=100`/`page-cluster=0`；实测 `swapon --show` 为 `/dev/zram0 4G PRIO 100`、`Swap 4095 MB`。模块或 `mkswap`/`swapon` 失败只记日志，不影响启动 |
 | CPU 调度与亲和性 | 可用（可选启用） | `opd-sched` 守护进程按 TOML 白名单接管进程；默认 `/etc/opd/sched.toml` 全部规则 `enabled=false`，不改变任何进程 |
 | 手写笔 | 可用 | OnePlus Pencil 支持 BLE 配对、电量上报及侧键通过 `uinput` 映射 |
-| 人脸解锁（前摄） | 可用 | `opdface` 用 YuNet + SFace + OCEC 做识别与眨眼活体，`sudo`/`kde-face`/`plasmalogin` 已接线；相机开流曾硬复位一次，已加 `hi846` standby 防护并恢复启用、继续观察（见 [`face-unlock.md`](face-unlock.md) 与下文“间歇开流硬复位”）；对外提供 fprintd 兼容的 `net.reactivated.Fprint`。 |
+| 人脸解锁（前摄） | 可用 | `opdface` 用 YuNet + SFace 做人脸比对（阈值 0.40，默认不做活体），`sudo`/`kde-face`/`plasmalogin` 已接线；相机开流曾硬复位一次，已加 `hi846` standby 防护并恢复启用、继续观察（见 [`face-unlock.md`](face-unlock.md) 与下文“间歇开流硬复位”）；对外提供 fprintd 兼容的 `net.reactivated.Fprint`。 |
 | 摄像头 | 部分可用 | 前后摄均可输出 3264×2448 @ 30 fps 画面并完成自动对焦，适配 libcamera / PipeWire / `plasma-camera`；暂不支持双摄并发 |
 | 传感器（IMU/ALS/霍尔/磁力计） | 可用 | `opd-sensors.ko`：BMI3xy（SCP SPI1）提供加速度/陀螺/温度，STK37660（SCP I2C3）提供环境光与 RGB，MXG4300（SCP I2C0 `0x0c`）提供三轴磁场（IIO `mxg4300`，Gauss）；MHA100KN 霍尔（GPIO 513）上报 `SW_LID`，`opd-powerkey` 负责合盖关背光、开盖亮屏。KWin 需把 `autoRotation` 设为 `Always`、`automaticBrightness` 设为 `true`（`~/.config/kwinoutputconfig.json`） |
 | 闪光灯 | 不支持 | vendor overlay 有 `flashlights_dunhuang` + `flash@0`，mainline 无该驱动、主 DTS 未移植 |
@@ -111,7 +111,7 @@ r236 上按失败顺序复验通过（2026-12-04）：坞不带电接入并枚�
 
 ### 人脸解锁的安全边界
 
-前摄是普通 RGB 传感器，眨眼活体可以挡住静态照片，但挡不住对着屏幕播放的本人视频。`/var/lib/opdface/<user>.secret` 里存的是明文登录口令（root 0600），只在 PAM 栈里有人消费 `PAM_AUTHTOK` 时才有用；当前 sudo 与锁屏栈都不消费它，可以删掉。
+前摄是普通 RGB 传感器，且默认不做活体：打印照片、屏幕照片、本人视频都能骗过它，只能当作免输密码的便利入口，不能替代强认证。`/var/lib/opdface/<user>.secret` 里存的是明文登录口令（root 0600），只在 PAM 栈里有人消费 `PAM_AUTHTOK` 时才有用；当前 sudo 与锁屏栈都不消费它，可以删掉。
 
 PAM 栈保留了 `pam_unix` 兜底：人脸失败或引擎不可用时仍可输入密码，不会把用户锁在门外；`pam_faillock` 的失败计数目前只覆盖密码路径。详见 [`face-unlock.md`](face-unlock.md)。
 

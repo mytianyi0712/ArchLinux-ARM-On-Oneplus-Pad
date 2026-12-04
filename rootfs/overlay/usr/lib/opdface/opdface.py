@@ -31,7 +31,7 @@ CAMERA = os.environ.get(
     "OPDFACE_CAMERA", "/base/soc@0/i2c@11cc1000/camera@21"
 )
 WIDTH, HEIGHT = 1280, 720
-MATCH_THRESHOLD = 0.50      # SFace 余弦相似度
+MATCH_THRESHOLD = 0.40      # SFace 余弦相似度（OpenCV 默认 0.363）
 BLINK_CLOSED = 0.35         # 归一化后“闭眼”概率上限
 BLINK_OPEN = 0.60           # 归一化后“睁眼”概率下限
 
@@ -223,7 +223,7 @@ class Blink:
         return self.seen
 
 
-def verify(user, timeout=8.0, need_blink=True, models=None, warmup=True):
+def verify(user, timeout=8.0, need_blink=False, models=None, warmup=True):
     prof = load_profile(user)
     if models is None:
         models = Models()
@@ -251,8 +251,10 @@ def verify(user, timeout=8.0, need_blink=True, models=None, warmup=True):
             frames += 1
             score = cosine(prof["embedding"], models.embedding(frame, face))
             best = max(best, score)
-            probs = models.eye_open(frame, face)
-            live = blink.update(probs, open_ref, close_ref)
+            live = False
+            if need_blink:
+                probs = models.eye_open(frame, face)
+                live = blink.update(probs, open_ref, close_ref)
             if score >= MATCH_THRESHOLD and (live or not need_blink):
                 return {
                     "ok": True,
@@ -477,7 +479,7 @@ def serve(socket_path=SOCKET):
                         resp = verify(
                             user,
                             timeout=float(req.get("timeout", 8.0)),
-                            need_blink=bool(req.get("liveness", True)),
+                            need_blink=bool(req.get("liveness", False)),
                             models=models,
                             warmup=False,
                         )
@@ -551,7 +553,8 @@ def main(argv):
     p = sub.add_parser("verify")
     p.add_argument("user")
     p.add_argument("--timeout", type=float, default=8.0)
-    p.add_argument("--no-liveness", action="store_true")
+    p.add_argument("--liveness", action="store_true",
+                   help="要求眨眼活体（默认关闭）")
     p.add_argument("--image", help="离线调试：用图片代替摄像头")
     sub.add_parser("status")
     args = ap.parse_args(argv)
@@ -567,7 +570,7 @@ def main(argv):
             result = verify_image(args.user, args.image)
         else:
             result = verify(
-                args.user, timeout=args.timeout, need_blink=not args.no_liveness
+                args.user, timeout=args.timeout, need_blink=args.liveness
             )
         print(json.dumps(result, ensure_ascii=False))
         return 0 if result["ok"] else 2
