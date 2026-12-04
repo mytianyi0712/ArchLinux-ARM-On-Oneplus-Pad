@@ -3,7 +3,7 @@
 # 短路（不再要求密码）；未命中或不满足活体时继续走 system-auth 的密码路径。
 # 2026-12-04: 相机开流曾出现整机硬复位；已加 standby 防护与 trace_stream 观测，
 # 恢复启用并继续观察（见 docs/status.md 与 工作记录 §77）。
-auth		sufficient	pam_face.so timeout=6
+auth		sufficient	pam_face.so timeout=12
 auth		include		system-auth
 account		include		system-auth
 session		include		system-auth

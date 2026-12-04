@@ -8,7 +8,7 @@
 # /usr/lib/pam.d/plasmalogin（或删掉 /etc/pam.d/plasmalogin）。
 
 # 2026-12-04: 前摄刚开流时可能把整机硬复位，修好相机稳定性前先停用
-auth        sufficient  pam_face.so             timeout=10
+auth        sufficient  pam_face.so timeout=15
 auth        include     system-login
 -auth       optional    pam_gnome_keyring.so
 -auth       optional    pam_kwallet5.so
