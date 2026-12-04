@@ -1,8 +1,8 @@
 # 硬件支持状态
 
-本文档记录当前基线版本（**r235-s2idle**，2026-12-03：s2idle 默认可用、SPMI 2.0 + PMIC keys 中断、MFG 供电域下电；内核 Linux 7.3.4 r235，UEFI FD 仍为 r214）在 OPD2407 上的各子系统支持情况、核心验证结论以及已知遗留问题。
+本文档记录当前基线版本（**r236-dock9v**，2026-12-04：s2idle 默认可用、SPMI 2.0 + PMIC keys 中断、MFG 供电域下电、PD 9 V 与扩展坞自动切换供电角色；内核 Linux 7.3.4 r236，UEFI FD 仍为 r214）在 OPD2407 上的各子系统支持情况、核心验证结论以及已知遗留问题。
 
-> 2026-12-01 第二轮审计修复已上机 `boot_b`（Image `ab7acce…`）；2026-12-03 的 s2idle/SPMI 配方在设备上连续睡 370 s/100 s 验收。下表 ZRAM 与显示默认 60 Hz 按新镜像实测/落地口径记录；`output/` 里仍是 r224-audit 产物，尚未回灌这之后的内核，差异见 `../审计-代码缺陷.md` §22。
+> 2026-12-01 第二轮审计修复已上机 `boot_b`（Image `ab7acce…`）；2026-12-03 的 s2idle/SPMI 配方在设备上连续睡 370 s/100 s 验收；2026-12-04 的 `boot-r236-dock9v-a.img` 已刷入 a 槽，直插 9 V 与经扩展坞 9 V 均实测通过。
 
 ## 子系统支持矩阵
 
@@ -24,8 +24,8 @@
 | 传感器（IMU/ALS/霍尔/磁力计） | 可用 | `opd-sensors.ko`：BMI3xy（SCP SPI1）提供加速度/陀螺/温度，STK37660（SCP I2C3）提供环境光与 RGB，MXG4300（SCP I2C0 `0x0c`）提供三轴磁场（IIO `mxg4300`，Gauss）；MHA100KN 霍尔（GPIO 513）上报 `SW_LID`，`opd-powerkey` 负责合盖关背光、开盖亮屏。KWin 需把 `autoRotation` 设为 `Always`、`automaticBrightness` 设为 `true`（`~/.config/kwinoutputconfig.json`） |
 | 闪光灯 | 不支持 | vendor overlay 有 `flashlights_dunhuang` + `flash@0`，mainline 无该驱动、主 DTS 未移植 |
 | 振动 / NFC | 无硬件 | 本机生效 overlay（e01-id1）无 haptic/NFC 节点；`mt6368_vibr` 用作后摄 AF 电源，手机变体的 AW86927/SN220T 不适用 |
-| USB-C 扩展坞 | 部分可用 | 平板供电模式（source + host）下键鼠与 NVMe 硬盘正常；接入 PD 电源后 USB 2.0 端口会失效。`e5527f2` 修正了 PPS/AVS 合同被误判成 legacy 而跑 BC1.2 抢走 D+/D- 的问题，待复验 |
-| 充电 | 部分可用 | 支持原厂 5 V 充电；9 V PD 已加入 sink PDO 并在 probe 阶段写 14.5 V 输入 OVP，待上机验证（带 USB 通信位的数据设备仍被限在 5 V）；SuperVOOC 暂不可用 |
+| USB-C 扩展坞 | 可用 | `source + host` 与 `sink + host` 两种角色下键鼠、读卡器、NVMe 均正常；先插坞再插供电时由 `opd-dock-role` 主动请求 PR_Swap 完成切换。早期“接 PD 电源后 USB 2.0 失效”经 `e5527f2` 修复并复验 |
+| 充电 | 可用 | 原厂 5 V、直插 9 V PD 与经扩展坞 9 V PD 均实测通过（probe 阶段写 14.5 V 输入 OVP）；SuperVOOC 暂不可用 |
 | 电量计 | 可用 | 采用原厂 ZCV 查表、IR 内阻补偿与库仑计数，电量读数与电压匹配 |
 | 关机 | 可用 | 通过 PSCI 实现完整掉电；若关机时仍插着充电线，PMIC 会按充电逻辑重新拉起开机 |
 | 系统休眠（suspend） | 可用 | s2idle：睡眠前解绑 gadget UDC、halt VCP，唤醒后重载 TCM 重新放核；超过 3 分钟的睡眠依赖 `WatchdogSec=0` drop-in，否则 systemd 会在唤醒瞬间杀掉 logind/journald |
@@ -98,9 +98,13 @@ softdep btmtkbeif pre: mt7921soc
 
 校准 payload、PMIC 两个 regmap 的全量寄存器、内核日志模板、RX/TX 看门狗、AP/MAC、模块重载均已排除。校准缓存（`05b-wifi-calibration-cache.patch` + `opd-wifi-doctor`）仍然保留，用于避免每次启动重复完整校准；176 KB payload 的差异属于自然方差，不是认证失败的根因。完整数据见 `../tmp/audit-fix/reports/wifi-auth-r3.md`。
 
-### 扩展坞外接 PD 电源时 USB 2.0 失效
+### 扩展坞供电角色切换
 
-当扩展坞接入 PD 电源并将平板切换为 `sink + host` 角色时，xHCI 控制器会被重建，随后 USB 2.0 端口往往停留在 `Polling` 状态无法枚举设备（USB 3.0 设备仍可工作）。目前临时解决办法是拔掉扩展坞供电，让平板保持在 `source + host` 模式。长期需要重构 `mtu3` 按角色创建/销毁 xHCI 子设备的生命周期，并补全厂商的 PHY 断电重初始化流程。
+扩展坞接入后，平板先以 `source + host` 给坞供电，键鼠、读卡器和 NVMe 正常工作。如果此时才把充电器插进坞的供电口，坞的 PD 控制器不会主动发 PR_Swap、也不改变 CC 终结，tcpm 收不到任何事件，平板就一直不充电；反过来先给坞供电再插坞则正常。
+
+`rootfs/overlay/root/opd-dock-role.sh` 现在会在这个状态下每隔约 10 s 发一次 `echo sink > power_role`。坞没电时 24 ms 内回 Reject，VBUS 不动、设备不掉线；坞一上电就接受，平板转为 sink 并开始充电，9 V 合同下坞上设备仍全部在线。坞掉电时会主动断开 CC，脚本随之回到 source 继续轮询。
+
+旧版本的 `tcpc_dump`/`usbsw_clear` 路径在 r235 重建后失效（属性挂到 MFD 子设备 `mt6375-charger.0.auto`），脚本已改为先探平台设备、再回退 i2c `5-0034`。早期“接 PD 电源后 USB 2.0 失效”的根因是 PPS/AVS 合同被误判成 legacy、跑 BC1.2 抢走 D+/D-，`e5527f2` 修复后复验正常。
 
 ### 系统休眠（suspend）与功耗管理
 
@@ -121,11 +125,15 @@ H.264 硬件解码已可被常用软件直接调用：VCP 固件冷启动后发�
 - **色彩偏绿**：缺少 `hi846.yaml` 标定文件，当前使用 libcamera 默认软件 ISP 参数。
 - **双摄并发**：受限于 libcamera simple pipeline 单实例设计，同时打开两路会返回 `-EBUSY`。
 - **CAMSV A（larb14）**：目前仍无法正常写回数据，前摄已固定绕行至 CAMSV C。
-- **SMI 空指针防护**：`mtk_smi_larb_config_port_gen2_general()` 尚未合入 `larb->mmu == NULL` 防护补丁，目前依靠正确的 DTB 配置规避触发，后续重编内核时建议一并补上。
+- **SMI 空指针防护**：`mtk_smi_larb_config_port_gen2_general()` 已合入 `larb->mmu == NULL` 防护（`08-iommu-memory.patch`，打印 `larb-%d has no iommu: port config skipped` 并跳过端口配置）。
 
 ### PD 9 V 快充与私有协议
 
-原厂 Android 下可正常触发 9 V PD 充电，但在 Linux 下通过现有 TCPC 轮询逻辑无法完成合约协商。由于缺乏关键寄存器的握手时序，继续在 Linux 侧盲试意义不大，后续需要借助原厂环境抓包分析；SuperVOOC 属于私有协议，目前暂无实现计划。
+9 V PD 已可用：DT 的 sink PDO 加了 9 V/2 A（`0x2d0c8`），`mt6375_probe()` 在初始化时写入 14.5 V 输入 OVP，直插与原厂 9 V 充电器实测 8.8 V / 1.76 A。经扩展坞供电同样到 9 V：坞本身对上游只报自己的 Source PDO，平板按 sink PDO 选 9 V 档，实测 8.5 V / 1.78 A。
+
+早期 `tcpm.c` 有一条板级 quirk `usb_partner_5v`（带 USB_COMM 位的数据设备压 5 V），依据是 bring-up 时 9 V 会掉坞的下游 5 V 电。2026-12-04 复测后该依据不成立（9 V 下 hub、鼠标、读卡器、NVMe 全部在线），r236 起默认关闭，保留 `usb_partner_5v=1` 作为旧坞回退开关。
+
+SuperVOOC 属于私有协议，目前暂无实现计划。
 
 ---
 
