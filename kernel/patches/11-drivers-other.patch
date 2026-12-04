@@ -9667,7 +9667,7 @@
  obj-$(CONFIG_DA8XX_REMOTEPROC)		+= da8xx_remoteproc.o
 --- /dev/null
 +++ b/drivers/remoteproc/mtk_vcp.c
-@@ -0,0 +1,2509 @@
+@@ -0,0 +1,3248 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* MT6897 VCP: bootloader-owned firmware and vendor codec mailboxes.
 + *
@@ -9681,6 +9681,7 @@
 +#include <linux/unaligned.h>
 +#include <linux/clk.h>
 +#include <linux/completion.h>
++#include <linux/cpuidle.h>
 +#include <linux/delay.h>
 +#include <linux/dma-mapping.h>
 +#include <linux/elf.h>
@@ -9689,6 +9690,7 @@
 +#include <linux/io.h>
 +#include <linux/iommu.h>
 +#include <linux/iopoll.h>
++#include <linux/kthread.h>
 +#include <linux/module.h>
 +#include <linux/of_address.h>
 +#include <linux/of_platform.h>
@@ -9697,6 +9699,7 @@
 +#include <linux/remoteproc.h>
 +#include <linux/remoteproc/mtk_vcp.h>
 +#include <linux/sizes.h>
++#include <linux/suspend.h>
 +#include <linux/slab.h>
 +#include <linux/soc/mediatek/mtk_sip_svc.h>
 +#include <soc/mediatek/smi.h>
@@ -9707,13 +9710,6 @@
 +#define VCP_RESET_RELEASE       3
 +#define VCP_TCM_SIZE            0x40000
 +#define VCP_LOADER_SIZE         0x2000
-+/* ->start() copies the loader (file offset 0x54, 0x2000 bytes) and, in the
-+ * ap_load path, the payload (file offset 0x54, 0x30a00 bytes) out of the
-+ * loaded image; the last copy sizes the image.
-+ */
-+#define VCP_FW_PAYLOAD_OFF	0x54
-+#define VCP_FW_PAYLOAD_SIZE	0x30a00
-+#define VCP_FW_MIN_SIZE		(VCP_FW_PAYLOAD_OFF + VCP_FW_PAYLOAD_SIZE)
 +#define VCP_REGION_OFFSET       4
 +#define VCP_REGION_SIZE         0x38
 +/* MT6897 appends private fields to the same struct: the bootloader publishes
@@ -9727,43 +9723,51 @@
 +#define VCP_CODE_PREFIX         0x200000
 +#define VCP_DRAM_SIZE           0x800000
 +#define VCP_MBOX_COUNT          5
-+/*
-+ * The mbox SET/CLR words are not inside the 0x100-byte DT window.  The DT
-+ * (and the vendor DTS) map the channel status at 0x100 bytes, with the
-+ * control register at offset 0 and SET at 0x100 / CLR at 0x10c relative to
-+ * the channel base.  Those two words live in the next page of the same
-+ * channel block, so map them from the full channel block instead of writing
-+ * past the end of the mapped window (which silently touched whatever the
-+ * next ioremap happened to cover).  The DT is extended to the vendor's
-+ * 0x110-byte window by the same change.
-+ */
 +#define VCP_MBOX_SET            0x100
 +#define VCP_MBOX_CLR            0x10c
++
++/* Receive pins and word slots, from the vendor MT6897 send/recv tables and
++ * mbox_setup_pin_table(): sends occupy the low pins of each mbox, receives
++ * follow in table order, so these cannot be inferred from the payload alone.
++ */
++#define VCP_PIN_VDEC_REPLY      9
++#define VCP_SLOT_VDEC_REPLY     18
++#define VCP_PIN_VENC_REPLY      11
++#define VCP_SLOT_VENC_REPLY     22
++#define VCP_PIN_READY_0         13
++#define VCP_SLOT_READY_0        26
++#define VCP_PIN_ERR_0           8
++#define VCP_SLOT_ERR_0          16
++#define VCP_PIN_LOGGER_CTRL     12
++#define VCP_SLOT_LOGGER_CTRL    24
++#define VCP_PIN_READY_1         15
++#define VCP_SLOT_READY_1        30
++#define VCP_PIN_ERR_1           7
++#define VCP_SLOT_ERR_1          14
 +#define VCP_GIPC_SET            0x98
++#define VCP_GIPC_CLR            0x9c
 +#define VCP_GIPC_HALT           BIT(13) /* B_GIPC3_SETCLR_1 */
 +#define VCP_SPM_CLR             0x94
 +#define VCP_CORE_WDT            0x30
++/* Bit 0 is set while the core is released and clear while it is held in
++ * reset.  ATF refuses a release unless it sees the reset first, so the resume
++ * path has to run RESET_SET and wait for this bit to drop, exactly like the
++ * cold path does.
++ */
++#define VCP_CORE_RELEASED       0x04
 +#define VCP_CORE_SHM_ADDR       0x44
 +#define VCP_CORE_SHM_SIZE       0x48
 +#define VCP_CORE_REBOOT         0x54
 +#define VCP_CORE_STATUS         0x70
 +#define VCP_CORE_DDREN_REQ      0x2c
 +
-+/*
-+ * Bring-up escape hatches.  Every one of them is off by default; the three
-+ * that can write arbitrary memory or skip the reset (poke_pa/poke_val,
-+ * dapc_off, no_reset) default to 0 and are only reachable by explicitly
-+ * setting the module parameter, which is what the release configuration
-+ * ships.  They exist for the bring-up notes in the project history and are
-+ * not part of the normal codec path.
-+ */
 +/* Bring-up debug: rewrite two instructions in the bootloader's TCM loader
 + * before releasing the core.  bit0 = skip the firmware copy call (0x60),
 + * bit1 = spin at 0xd0 instead of entering the firmware, bit2 = skip the
 + * MTK custom CSR write at 0x54.
 + */
 +static int loader_patch;
-+module_param(loader_patch, int, 0444);
++module_param(loader_patch, int, 0644);
 +MODULE_PARM_DESC(loader_patch, "patch TCM loader: bit0 skip copy, bit1 spin instead of firmware, bit2 skip custom CSR, bit3 single code alias");
 +
 +/* Bring-up: overwrite the copy descriptor's source word at TCM 0x0c.  The
@@ -9772,7 +9776,7 @@
 + * at TCM 0x2000.
 + */
 +static unsigned int src_desc;
-+module_param(src_desc, uint, 0444);
++module_param(src_desc, uint, 0644);
 +MODULE_PARM_DESC(src_desc, "override the TCM copy descriptor source word (0: keep)");
 +
 +/* Bring-up: copy the firmware payload into normal DMA memory and point the
@@ -9780,7 +9784,7 @@
 + * from the AP's non-secure SMMU domain.
 + */
 +static int ap_load;
-+module_param(ap_load, int, 0444);
++module_param(ap_load, int, 0644);
 +MODULE_PARM_DESC(ap_load, "load firmware payload into a normal DMA buffer and redirect the stub copy source");
 +
 +/* Bring-up: which of the four code-window aliases to map.  Clearing a bit
@@ -9788,7 +9792,7 @@
 + * latch the faulting IOVA: proof of whether the VCP's read reaches it.
 + */
 +static int alias_mask = 0xf;
-+module_param(alias_mask, int, 0444);
++module_param(alias_mask, int, 0644);
 +MODULE_PARM_DESC(alias_mask, "bitmask of code-window aliases to map (default 0xf)");
 +
 +/* Bring-up: poke one word into a physical address right before release.
@@ -9796,10 +9800,10 @@
 + * whether the core's read skips the SMMU (the loader copies it to TCM).
 + */
 +static unsigned long poke_pa;
-+module_param(poke_pa, ulong, 0444);
++module_param(poke_pa, ulong, 0644);
 +MODULE_PARM_DESC(poke_pa, "physical address to poke before release (0: off)");
 +static unsigned int poke_val;
-+module_param(poke_val, uint, 0444);
++module_param(poke_val, uint, 0644);
 +MODULE_PARM_DESC(poke_val, "value written to poke_pa");
 +
 +/* Bring-up: put a canary at the loader's copy destination.  If it is still
@@ -9807,7 +9811,7 @@
 + * if it was overwritten the load returned data (here: zeros).
 + */
 +static unsigned int tcm_canary;
-+module_param(tcm_canary, uint, 0444);
++module_param(tcm_canary, uint, 0644);
 +MODULE_PARM_DESC(tcm_canary, "value written to TCM 0x2000/0x329fc before release");
 +
 +/* Bring-up: the VCP's code window may be mapped by the secure world to the
@@ -9816,7 +9820,32 @@
 + * marker, 2 copies the 8 MiB ap_load image.
 + */
 +static int resv_load;
-+module_param(resv_load, int, 0444);
++static int resv_fix;
++static int fw_patch;
++static int probe_s0;
++static int ack_s0;
++static int mbox_once;
++static int assume_ready;
++static int no_thread;
++static int gipc_clear;
++static struct task_struct *vcp_ack_task;
++module_param(resv_load, int, 0644);
++module_param(resv_fix, int, 0644);
++module_param(fw_patch, int, 0644);
++module_param(probe_s0, int, 0644);
++module_param(ack_s0, int, 0644);
++module_param(mbox_once, int, 0644);
++module_param(assume_ready, int, 0644);
++module_param(no_thread, int, 0644);
++module_param(gipc_clear, int, 0644);
++MODULE_PARM_DESC(gipc_clear, "ack/clear pending VCP GIPC bits while booting");
++MODULE_PARM_DESC(no_thread, "do not start the background ack thread");
++MODULE_PARM_DESC(assume_ready, "mark READY once the core reaches its WFI idle loop");
++MODULE_PARM_DESC(mbox_once, "read each mbox CLR once at t=10ms (core still running)");
++MODULE_PARM_DESC(ack_s0, "clear the firmware boot flag at TCM 0x27d98 while waiting");
++MODULE_PARM_DESC(probe_s0, "store the firmware s0/[s0] into TCM 0x3ff40 before the 0x13890 wait");
++MODULE_PARM_DESC(fw_patch, "nop the firmware wait loop at TCM 0x13890");
++MODULE_PARM_DESC(resv_fix, "write the bootloader reserved block base/size to 0x44/0x48");
 +MODULE_PARM_DESC(resv_load, "write into the 0xbe300000 VCP carveout (1 poke, 2 full image)");
 +
 +/* The carveout is behind MMuP security.  Turn it off for the write (the
@@ -9824,19 +9853,63 @@
 + * the core is released.
 + */
 +static int dapc_off;
-+module_param(dapc_off, int, 0444);
++module_param(dapc_off, int, 0644);
 +MODULE_PARM_DESC(dapc_off, "clear MMuP/DAPC security around the carveout write");
 +
 +/* Read SRAM and the core status after the failure path stopped the core. */
 +static int dump_fail;
-+module_param(dump_fail, int, 0444);
++/* Halt the VCP core for system suspend (the vendor's non-AO model).
++ *
++ * s2idle never cuts platform power, but it does not keep the firmware awake
++ * either: nothing in this driver holds the firmware's SLP_WAKE_LOCK, so the
++ * core parks on its own and the mailbox stops working.  Halting first is the
++ * sequence the vendor actually ships: the core parks at "ready to reboot"
++ * (0x34), its clocks and power domain are dropped, and resume rebuilds them
++ * and restarts the core.  With pm_halt=0 the core is left powered over the
++ * sleep and the secure monitor will not release it again afterwards.
++ */
++static int pm_halt = 1;
++module_param(dump_fail, int, 0644);
++module_param(pm_halt, int, 0644);
++MODULE_PARM_DESC(pm_halt, "halt the VCP core for system suspend (needs RESET_RELEASE(0))");
 +MODULE_PARM_DESC(dump_fail, "dump TCM and core state after a failed start");
++
++/* The core watchdog is serviced from the AP side: the firmware raises the WDT
++ * interrupt and the AP acknowledges it.  While the AP sleeps nothing does, and
++ * the timer then halts the core, which comes back parked in its "ready to
++ * reboot" loop with a dead mailbox.  Disarm it for the duration of the sleep.
++ */
++static int pm_wdt_off = 1;
++module_param(pm_wdt_off, int, 0644);
++MODULE_PARM_DESC(pm_wdt_off, "disarm the VCP watchdog while the system sleeps");
++
++/* How to release a core that was parked while the system slept.
++ *
++ * 0: the vendor's suspend release (RESET_RELEASE with argument 0).  It is the
++ *    cheap path and keeps the firmware's context, but ATF refuses it when the
++ *    MMUP was left in reset.
++ * 1: the full release (argument 1).  ATF re-runs the same init sequence the
++ *    cold boot uses before it lets the core out.
++ * 2: park the core, RESET_SET(1), then the full release.  This is the cold
++ *    restart sequence and the only form that works when the core was left
++ *    released (the status register's bit 0 still set) before the sleep.
++ *
++ * The disassembled ATF gates every release on the core having been reset:
++ * with the "released" bit set it answers -1 for both argument forms.  The
++ * cold path clears it through RESET_SET, so resume has to do the same.
++ * Measured on the tablet: form 2 plus a TCM reload is the combination that
++ * brings the firmware back with READY_1 after a suspend, and that is why it
++ * is the default.
++ */
++static int pm_reinit = 2;
++module_param(pm_reinit, int, 0644);
++MODULE_PARM_DESC(pm_reinit, "resume release: 0=arg 0, 1=arg 1, 2=halt+SET+arg 1");
 +
 +/* Stop the core a fixed time after release and dump its memory, instead of
 + * waiting for READY.  Lets a hung boot be sampled before anything times out.
 + */
 +static int stop_ms;
-+module_param(stop_ms, int, 0444);
++module_param(stop_ms, int, 0644);
 +MODULE_PARM_DESC(stop_ms, "after release, stop the core after this many ms and dump state");
 +
 +/* The bootloader arms the VCP watchdog (0xfffff ticks).  A firmware that
@@ -9844,44 +9917,42 @@
 + * bring-up diagnostic, so allow the AP to disarm it while debugging.
 + */
 +static int wdt_off;
-+module_param(wdt_off, int, 0444);
++module_param(wdt_off, int, 0644);
 +MODULE_PARM_DESC(wdt_off, "clear the VCP watchdog configuration before release");
 +
-+/* Secure reset request argument: the vendor uses 0 when the core is still
-+ * running (timeout/awake failure) and 1 once it has stopped.  vcp_assert_reset()
-+ * derives it from the GIPC handshake and retries with the other form, so the
-+ * override is only reachable when explicitly set.
++/* Bring-up debug: secure reset request argument.  The vendor uses 0 when the
++ * core is still running (timeout/awake failure) and 1 once it has stopped.
 + */
 +static int reset_arg = 1;
-+module_param(reset_arg, int, 0444);
-+MODULE_PARM_DESC(reset_arg, "argument of the VCP_RESET_SET secure call (1 stopped, 0 still running)");
++module_param(reset_arg, int, 0644);
++MODULE_PARM_DESC(reset_arg, "argument of the VCP_RESET_SET secure call");
 +
 +/* Bring-up debug: ask the firmware to halt through GIPC and never issue the
 + * secure reset, which wedges the SoC when the core was released before.
 + */
 +static int no_reset;
-+module_param(no_reset, int, 0444);
++module_param(no_reset, int, 0644);
 +MODULE_PARM_DESC(no_reset, "stop the core through GIPC only, no secure reset");
 +
 +/* Bring-up debug: assume the bootloader left a running VCP and only publish
 + * the heap, instead of resetting and booting it again.
 + */
 +static int attach;
-+module_param(attach, int, 0444);
++module_param(attach, int, 0644);
 +MODULE_PARM_DESC(attach, "attach to the bootloader's running VCP, no reset");
 +
 +/* The vendor's enable path never issues RESET_SET: it only enables DAPC and
 + * releases the core.  Skip just that call and keep the rest of the boot.
 + */
 +static int no_set;
-+module_param(no_set, int, 0444);
++module_param(no_set, int, 0644);
 +MODULE_PARM_DESC(no_set, "skip VCP_RESET_SET and only release the core");
 +
 +/* Bring-up debug: replace the loader's exception table with a first-fault
 + * logger in TCM so the real cause/pc of an early trap can be read back.
 + */
 +static int trap_probe;
-+module_param(trap_probe, int, 0444);
++module_param(trap_probe, int, 0644);
 +MODULE_PARM_DESC(trap_probe, "log the first VCP exception into TCM 0x3ff00");
 +
 +/* Bring-up debug: replace the bootloader's patched loader with the partition's
@@ -9889,7 +9960,7 @@
 + * firmware we feed the stub.
 + */
 +static int own_loader;
-+module_param(own_loader, int, 0444);
++module_param(own_loader, int, 0644);
 +MODULE_PARM_DESC(own_loader, "restore the partition loader code, keep region_info");
 +
 +/* Bring-up debug: keep MMuP security off.  With DAPC enabled the VCP may be
@@ -9897,14 +9968,14 @@
 + * of the code window into zeros.
 + */
 +static int no_dapc;
-+module_param(no_dapc, int, 0444);
++module_param(no_dapc, int, 0644);
 +MODULE_PARM_DESC(no_dapc, "do not enable MMuP security before releasing the core");
 +
 +/* Bring-up debug: argument of the VCP_RESET_RELEASE secure call.  The vendor
 + * passes 1 for a cold start and 0 to resume a suspended core.
 + */
 +static int release_arg = 1;
-+module_param(release_arg, int, 0444);
++module_param(release_arg, int, 0644);
 +MODULE_PARM_DESC(release_arg, "argument of the VCP_RESET_RELEASE secure call");
 +
 +/* Bring-up debug: the VCP uses the pseudo larb 43, which has no smi-larb
@@ -9913,7 +9984,7 @@
 + * whether the DRAM window starts translating.
 + */
 +static int fix_ports;
-+module_param(fix_ports, int, 0444);
++module_param(fix_ports, int, 0644);
 +MODULE_PARM_DESC(fix_ports, "set MMU_EN on every port of the video SMI larbs");
 +
 +/* Bring-up debug: with fix_ports, also replace the BANK_SEL field (bits
@@ -9921,7 +9992,7 @@
 + * bootloader's value.  -1 keeps it.
 + */
 +static int force_bank = -1;
-+module_param(force_bank, int, 0444);
++module_param(force_bank, int, 0644);
 +MODULE_PARM_DESC(force_bank, "BANK_SEL forced on the video larb ports (-1: keep)");
 +
 +/* Bring-up debug: put a canary into the firmware area before release.  If the
@@ -9929,8 +10000,21 @@
 + * a surviving canary proves the stores never landed.
 + */
 +static int prefill;
-+module_param(prefill, int, 0444);
++module_param(prefill, int, 0644);
 +MODULE_PARM_DESC(prefill, "fill TCM + 0x2000 with 0xdeadbeef before release");
++
++/* Bring-up: place the whole partition payload (loader copy + firmware body)
++ * at TCM + 0x2000 and skip the loader's DRAM copy, then release the core with
++ * the MMIO reset register instead of the ATF SMC.  This bypasses the broken
++ * DRAM window entirely and proves whether the firmware itself can run.
++ */
++static int tcm_load;
++module_param(tcm_load, int, 0644);
++MODULE_PARM_DESC(tcm_load, "preload firmware into TCM and skip the DRAM copy");
++
++static int manual_release;
++module_param(manual_release, int, 0644);
++MODULE_PARM_DESC(manual_release, "release core0 with SW_RSTN_CLR instead of ATF SMC");
 +#define VCP_IOMMU_ID            0x50560 /* table0, domain5, larb43, port0 */
 +/* MT6897 has a single video window (IOVA region 5, 1.5 GiB at
 + * 0x1_4000_0000) shared by the VCP, VDEC and VENC pseudo-larb 43.  The
@@ -9962,11 +10046,20 @@
 +	__le64 iova, pa, va;
 +};
 +
++/* Vendor venc_ipi_msg.h `struct venc_vcu_ipi_mem_op`: VENC_MSG_PREFIX
++ * (msg_id, ctx_id, ap_inst_addr, status, reserved) + vcodec_mem_obj +
++ * vcp_addr[2].  The encoder's shared-memory handshake is 64 bytes, unlike the
++ * decoder's; the firmware rejects (and the AP decoder path mis-parses) a
++ * 56-byte reply.
++ */
 +struct vcp_enc_mem_request {
-+	__le32 id, status;
++	__le32 id, context;
 +	__le64 instance;
++	__le32 status;
++	__le32 reserved;
 +	struct vcp_codec_mem mem;
-+	__le32 property, log;
++	/* vcp_addr[0] carries VENC_PROP, vcp_addr[1] the VENC log region. */
++	__le32 vcp_addr[2];
 +};
 +
 +struct vcp_dec_mem_request {
@@ -9975,9 +10068,9 @@
 +	struct vcp_codec_mem mem;
 +	__le32 property, log;
 +};
-+static_assert(sizeof(struct vcp_enc_mem_request) == 56);
++static_assert(sizeof(struct vcp_enc_mem_request) == 64);
 +static_assert(sizeof(struct vcp_dec_mem_request) == 64);
-+static_assert(offsetof(struct vcp_enc_mem_request, mem) == 16);
++static_assert(offsetof(struct vcp_enc_mem_request, mem) == 24);
 +static_assert(offsetof(struct vcp_dec_mem_request, mem) == 24);
 +
 +struct vcp_region_info {
@@ -10023,7 +10116,11 @@
 +	void *handler_priv[MTK_VCP_CODEC_COUNT];
 +	dma_addr_t shm_lower, shm_upper;
 +	u8 *fw_copy;
++	u8 *tcm_keep; /* persistent copy of the loader + firmware body */
 +	size_t fw_size;
++	void *ap_fw_va;
++	dma_addr_t ap_fw_pa;
++	size_t ap_fw_size;
 +	void *win_va; /* AP view of the code window, when ap_load */
 +	void *ap_dram_va;
 +	dma_addr_t ap_dram_pa;
@@ -10036,11 +10133,30 @@
 +	int wdt_irq;
 +	int boot_error;
 +	bool powered, tx_enabled, reset_confirmed, security_enabled;
-+	bool irqs_enabled, stopping, sram_metadata_verified;
++	bool irqs_enabled, stopping, booting, sram_metadata_verified;
++	/* A start attempt timed out and the core never answered; never touch
++	 * its register window again or the AP takes an SError and panics.
++	 */
++	bool core_wedged;
++	/* A resume could not bring the firmware back.  The core is parked with
++	 * no way to release it from the kernel, so the transport must stay down
++	 * until the next boot and codec users have to fall back to software.
++	 */
++	bool offline;
++	/* System suspend: `suspended` records that the notifier ran so the
++	 * device-level .suspend hook returns 0; `pm_halted` records that the
++	 * core was really halted and needs the resume release.
++	 */
++	bool suspended, pm_halted;
++	bool wdt_disarmed;
++	u32 wdt_cfg;
++	struct notifier_block pm_nb;
 +};
 +
 +static int vcp_read_metadata(struct mtk_vcp *vcp);
 +static int vcp_map_code(struct mtk_vcp *vcp, struct iommu_domain *domain);
++static int vcp_pm_notify(struct notifier_block *nb, unsigned long event,
++			 void *unused);
 +
 +static u64 vcp_unpack_iova(u32 packed)
 +{
@@ -10067,7 +10183,10 @@
 +	return 0;
 +}
 +
-+/* Both ready variants carry TCM size; only READY_1 establishes readiness. */
++/* Both ready variants carry the TCM size; the vendor driver treats READY_0
++ * and READY_1 identically, so either one establishes readiness.  MT6897 has
++ * a single core and the firmware currently raises READY_1 only.
++ */
 +static void vcp_ready(struct mtk_vcp *vcp, u32 size, bool ready1)
 +{
 +	VCPDBG("ready: ready1=%d tcm=%u\n", ready1, size);
@@ -10077,10 +10196,8 @@
 +		complete(&vcp->ready);
 +		return;
 +	}
-+	if (!ready1)
-+		return;
 +	writel(0xff, vcp->cfg + VCP_SPM_CLR);
-+	VCPDBG("ready: firmware is up\n");
++	dev_info(vcp->dev, "VCP READY_%d, TCM %#x\n", ready1, size);
 +	complete(&vcp->ready);
 +}
 +
@@ -10113,8 +10230,8 @@
 +	if (encoder) {
 +		mem = &reply.enc.mem;
 +		status = &reply.enc.status;
-+		property = &reply.enc.property;
-+		log = &reply.enc.log;
++		property = &reply.enc.vcp_addr[0];
++		log = &reply.enc.vcp_addr[1];
 +		shared_id = MTK_VCP_MEM_VENC;
 +		prop_id = MTK_VCP_MEM_VENC_PROP;
 +		log_id = MTK_VCP_MEM_VENC_LOG;
@@ -10197,39 +10314,77 @@
 +	writel(status, mbox->base + VCP_MBOX_CLR);
 +
 +	switch (mbox->index) {
-+	case 0: /* channel1: VDEC, pin 0, slot 0 */
-+		handled = BIT(0);
-+		if (status & handled)
-+			vcp_codec_receive(vcp, MTK_VCP_DECODER, &words[0]);
++	case 0: /* channel1: VDEC; reply pin 9, slot 18 */
++		handled = BIT(VCP_PIN_VDEC_REPLY);
++		if (status & handled) {
++			dev_dbg(vcp->dev,
++				 "vdec reply: id=%u len=%u %08x %08x %08x %08x %08x\n",
++				 words[VCP_SLOT_VDEC_REPLY],
++				 words[VCP_SLOT_VDEC_REPLY + 1],
++				 words[VCP_SLOT_VDEC_REPLY + 2],
++				 words[VCP_SLOT_VDEC_REPLY + 3],
++				 words[VCP_SLOT_VDEC_REPLY + 4],
++				 words[VCP_SLOT_VDEC_REPLY + 5],
++				 words[VCP_SLOT_VDEC_REPLY + 6]);
++			vcp_codec_receive(vcp, MTK_VCP_DECODER,
++					  &words[VCP_SLOT_VDEC_REPLY]);
++		}
 +		break;
-+	case 1: /* channel5: READY_0, pin 6, slot 12 */
-+		handled = BIT(6);
++	case 1: /* channel5: READY_0 pin 13 slot 26, error info pin 8 */
++		handled = BIT(VCP_PIN_READY_0);
 +		if (status & handled)
-+			vcp_ready(vcp, le32_to_cpu((__force __le32)words[12]), false);
++			vcp_ready(vcp, words[VCP_SLOT_READY_0], false);
++		if (status & BIT(VCP_PIN_ERR_0)) {
++			handled |= BIT(VCP_PIN_ERR_0);
++			dev_err(vcp->dev,
++				"mbox1 error info: %08x %08x %08x %08x\n",
++				words[VCP_SLOT_ERR_0], words[VCP_SLOT_ERR_0 + 1],
++				words[VCP_SLOT_ERR_0 + 2],
++				words[VCP_SLOT_ERR_0 + 3]);
++		}
 +		break;
-+	case 2: /* channel17: VENC, pin 0, slot 0 */
-+		handled = BIT(0);
-+		if (status & handled)
-+			vcp_codec_receive(vcp, MTK_VCP_ENCODER, &words[0]);
++	case 2: /* channel17: VENC; reply pin 11, slot 22 */
++		handled = BIT(VCP_PIN_VENC_REPLY);
++		if (status & handled) {
++			dev_dbg(vcp->dev,
++				 "venc reply: id=%u len=%u %08x %08x %08x %08x\n",
++				 words[VCP_SLOT_VENC_REPLY],
++				 words[VCP_SLOT_VENC_REPLY + 1],
++				 words[VCP_SLOT_VENC_REPLY + 2],
++				 words[VCP_SLOT_VENC_REPLY + 3],
++				 words[VCP_SLOT_VENC_REPLY + 4],
++				 words[VCP_SLOT_VENC_REPLY + 5]);
++			vcp_codec_receive(vcp, MTK_VCP_ENCODER,
++					  &words[VCP_SLOT_VENC_REPLY]);
++		}
 +		break;
-+	case 3: /* channel26: READY_1, pin 9, slot 18 */
-+		handled = BIT(9);
++	case 3: /* channel26: READY_1 pin 15 slot 30, logger ctrl pin 12 */
++		handled = BIT(VCP_PIN_READY_1);
 +		if (status & handled)
-+			vcp_ready(vcp, le32_to_cpu((__force __le32)words[18]), true);
++			vcp_ready(vcp, words[VCP_SLOT_READY_1], true);
++		if (status & BIT(VCP_PIN_LOGGER_CTRL)) {
++			handled |= BIT(VCP_PIN_LOGGER_CTRL);
++			dev_dbg(vcp->dev,
++				 "logger ctrl: %08x %08x %08x %08x %08x %08x\n",
++				 words[VCP_SLOT_LOGGER_CTRL],
++				 words[VCP_SLOT_LOGGER_CTRL + 1],
++				 words[VCP_SLOT_LOGGER_CTRL + 2],
++				 words[VCP_SLOT_LOGGER_CTRL + 3],
++				 words[VCP_SLOT_LOGGER_CTRL + 4],
++				 words[VCP_SLOT_LOGGER_CTRL + 5]);
++		}
++		if (status & BIT(VCP_PIN_ERR_1)) {
++			handled |= BIT(VCP_PIN_ERR_1);
++			dev_err(vcp->dev,
++				"mbox3 error info: %08x %08x %08x %08x\n",
++				words[VCP_SLOT_ERR_1], words[VCP_SLOT_ERR_1 + 1],
++				words[VCP_SLOT_ERR_1 + 2],
++				words[VCP_SLOT_ERR_1 + 3]);
++		}
 +		break;
 +	}
-+	/*
-+	 * Nothing here answers a codec screen, so do not invent a success
-+	 * reply.  mbox4 is registered by probe but has no case above: the
-+	 * vendor protocol has no event on that channel (it is the VCP->AP
-+	 * debug/log channel on some parts), so whatever reaches it is acked
-+	 * and reported rather than silently dropped now.
-+	 */
-+	if (mbox->index >= 4)
-+		dev_warn_ratelimited(vcp->dev,
-+				     "mbox%u: status %#x has no handler in this ABI\n",
-+				     mbox->index, status);
-+	else if (status & ~handled)
++	/* These are not codec acknowledgements. Do not invent successful replies. */
++	if (status & ~handled)
 +		dev_warn_ratelimited(vcp->dev, "unhandled mailbox%u pins %#x\n",
 +				     mbox->index, status & ~handled);
 +	VCPDBG("mbox%u: handled=%#x\n", mbox->index, status & handled);
@@ -10244,6 +10399,14 @@
 +
 +	if (!(readl(vcp->core + VCP_CORE_WDT) & BIT(0)))
 +		return IRQ_NONE;
++	if (READ_ONCE(vcp->suspended)) {
++		/* The line stays asserted while the core is parked; the resume
++		 * path deals with it, and tearing the transport down here would
++		 * turn a sleeping VCP into a permanent -EHOSTDOWN.
++		 */
++		writel(BIT(0), vcp->core + VCP_CORE_WDT);
++		return IRQ_HANDLED;
++	}
 +	VCPDBG("watchdog fired, stopping=%d\n", READ_ONCE(vcp->stopping));
 +	/* The firmware must finish its interrupt sequence before AP clears WDT. */
 +	ret = readl_poll_timeout(vcp->core + VCP_CORE_REBOOT, value,
@@ -10252,6 +10415,15 @@
 +		dev_err(vcp->dev, "watchdog handshake timed out: %#x\n", value);
 +	udelay(10);
 +	writel(BIT(0), vcp->core + VCP_CORE_WDT);
++	if (READ_ONCE(vcp->booting)) {
++		/* The loader arms the core WDT before the firmware has had a
++		 * chance to disarm it.  A fire during the boot handshake is
++		 * expected; acknowledge it and keep waiting for READY instead
++		 * of marking the whole remoteproc crashed.
++		 */
++		dev_info_ratelimited(vcp->dev, "boot: watchdog acked\n");
++		return IRQ_HANDLED;
++	}
 +	mutex_lock(&vcp->send_lock);
 +	vcp->tx_enabled = false;
 +	mutex_unlock(&vcp->send_lock);
@@ -10260,6 +10432,21 @@
 +	if (!READ_ONCE(vcp->stopping))
 +		rproc_report_crash(vcp->rproc, RPROC_WATCHDOG);
 +	return IRQ_HANDLED;
++}
++
++static int vcp_ack_thread(void *data)
++{
++	struct mtk_vcp *vcp = data;
++	int i;
++
++	for (i = 0; i < 400 && !kthread_should_stop(); i++) {
++		writel(0, vcp->sram + 0x27d98);
++		writel(0, vcp->core + 0x34); /* keep the core watchdog off */
++		if (completion_done(&vcp->ready))
++			break;
++		msleep(50);
++	}
++	return 0;
 +}
 +
 +static void vcp_disable_irqs(struct mtk_vcp *vcp)
@@ -10272,6 +10459,18 @@
 +		disable_irq(vcp->mbox[i].irq);
 +	disable_irq(vcp->wdt_irq);
 +	vcp->irqs_enabled = false;
++}
++
++static void vcp_enable_irqs(struct mtk_vcp *vcp)
++{
++	int i;
++
++	if (vcp->irqs_enabled)
++		return;
++	for (i = 0; i < VCP_MBOX_COUNT; i++)
++		enable_irq(vcp->mbox[i].irq);
++	enable_irq(vcp->wdt_irq);
++	vcp->irqs_enabled = true;
 +}
 +
 +static void vcp_free_memory(struct mtk_vcp *vcp)
@@ -10289,8 +10488,12 @@
 +
 +static int vcp_alloc_memory(struct mtk_vcp *vcp)
 +{
++	/* Vendor vcp-mem-tbl: VDEC 0x78000, VENC 0x12000, LOGGER 0x180000,
++	 * props/logs 0x400 each, GCE 0x100000.  The VENC window must be 72 KiB:
++	 * the firmware stores its capability tables near the end of it.
++	 */
 +	static const size_t sizes[MTK_VCP_MEM_COUNT] = {
-+		0x78000, 0x8000, 0x180000, 0x400, 0x400, 0x400, 0x400, 0x100000,
++		0x78000, 0x12000, 0x180000, 0x400, 0x400, 0x400, 0x400, 0x100000,
 +	};
 +	int i;
 +
@@ -10306,9 +10509,14 @@
 +			goto fail;
 +		if (mem->dma < VCP_SHM_BASE || mem->dma >= VCP_SHM_END ||
 +		    mem->size > VCP_SHM_END - mem->dma || (mem->dma & 0xf)) {
-+			dev_err(vcp->dev, "shared buffer %d outside VCP DMA domain\n", i);
-+			vcp_free_memory(vcp);
-+			return -ERANGE;
++			if (!tcm_load && !ap_load) {
++				dev_err(vcp->dev, "shared buffer %d outside VCP DMA domain\n", i);
++				vcp_free_memory(vcp);
++				return -ERANGE;
++			}
++			dev_info(vcp->dev,
++				 "cold boot: shared buffer %d iova %pad accepted outside window\n",
++				 i, &mem->dma);
 +		}
 +		memset(mem->cpu, 0, mem->size);
 +		vcp->shm_lower = min(vcp->shm_lower, mem->dma);
@@ -10353,6 +10561,15 @@
 +	__module_get(THIS_MODULE);
 +	vcp->powered = true;
 +	vcp->reset_confirmed = true; /* no shared address has been published yet */
++	if (wdt_off) {
++		/* The bootloader starts the core; if this driver is not loaded
++		 * at boot its watchdog expires and resets the whole SoC.  Keep
++		 * it disarmed from probe until ->start() takes over.
++		 */
++		writel(0, vcp->core + 0x34);
++		writel(BIT(0), vcp->core + VCP_CORE_WDT);
++		dev_info(vcp->dev, "probe: core watchdog disarmed\n");
++	}
 +	return 0;
 +power_off:
 +	pm_runtime_put_sync(vcp->dev);
@@ -10375,6 +10592,11 @@
 +		vcp->ap_dram_va = NULL;
 +	}
 +	vcp->win_va = NULL;
++	if (vcp->ap_fw_va) {
++		dma_free_coherent(vcp->dev, vcp->ap_fw_size, vcp->ap_fw_va,
++				  vcp->ap_fw_pa);
++		vcp->ap_fw_va = NULL;
++	}
 +	if (vcp->dram_fw) {
 +		release_firmware(vcp->dram_fw);
 +		vcp->dram_fw = NULL;
@@ -10442,7 +10664,7 @@
 +	    !vcp_code_range(info.dram_backup_start, info.dram_size) ||
 +	    le32_to_cpu(info.ap_loader_start_pa) < VCP_CODE_PREFIX)
 +		goto out;
-+	dev_dbg(vcp->dev,
++	dev_info(vcp->dev,
 +		 "region: loader %#x/%#x fw %#x/%#x dram %#x/%#x backup %#x struct=%#x sramlog=%#x/%#x/%#x pa=%#x dump=%#x/%#x\n",
 +		 le32_to_cpu(info.loader_start), le32_to_cpu(info.loader_size),
 +		 le32_to_cpu(info.firmware_start), le32_to_cpu(info.firmware_size),
@@ -10455,13 +10677,13 @@
 +		 le32_to_cpu(info.ap_loader_start_pa),
 +		 le32_to_cpu(info.coredump_offset),
 +		 le32_to_cpu(info.coredump_dram_offset));
-+	dev_dbg(vcp->dev,
++	dev_info(vcp->dev,
 +		 "region: log_uart=%#x task_ctx=%#x vcpctl=%#x regdump=%#x/%#x params=%#x struct=%#x\n",
 +		 le32_to_cpu(info.log_uart), le32_to_cpu(info.task_context),
 +		 le32_to_cpu(info.vcpctl), le32_to_cpu(info.regdump_start),
 +		 le32_to_cpu(info.regdump_size), le32_to_cpu(info.params_start),
 +		 le32_to_cpu(info.struct_size));
-+	dev_dbg(vcp->dev,
++	dev_info(vcp->dev,
 +		 "SRAM loader 0x54=%08x 0x60=%08x 0xd0=%08x 0x31a=%08x 0x320=%08x 0x328=%08x\n",
 +		 get_unaligned_le32(loader + 0x54),
 +		 get_unaligned_le32(loader + 0x60),
@@ -10493,20 +10715,10 @@
 +	 * for the TCM pre-fill experiment in ->start(), which runs after this
 +	 * callback and before the core is released.  ->prepare() runs earlier
 +	 * (the SRAM metadata is only readable with the VCP domain powered).
-+	 *
-+	 * ->start() copies two fixed-size pieces out of fw_copy: the
-+	 * 0x2000-byte loader at file offset 0x54 and the 0x30a00-byte payload
-+	 * at 0x54+0x54.  Validate that extent here, once, instead of only
-+	 * checking the 0x54-byte region_info prefix: a truncated image used
-+	 * to be read past its end.
 +	 */
 +	if (fw && fw->data && fw->size >= 0x54) {
 +		vcp->fw_copy = (u8 *)fw->data;
 +		vcp->fw_size = fw->size;
-+		if (fw->size < VCP_FW_MIN_SIZE)
-+			dev_warn(vcp->dev,
-+				 "firmware is %zu bytes, start needs at least %#x bytes; the loader path will refuse it\n",
-+				 fw->size, VCP_FW_MIN_SIZE);
 +	}
 +	if (!ap_load || vcp->dram_fw)
 +		return 0;
@@ -10521,41 +10733,18 @@
 +	return ret;
 +}
 +
-+/*
-+ * Ask ATF to hold the core in reset.
-+ *
-+ * VCP_RESET_SET (SMC function 0x52c, op 2) is documented by the vendor as
-+ * "stop the core"; the *argument* is the state the caller expects: 0 while
-+ * the core still runs (the caller gives up on the graceful handshake), 1
-+ * once it has stopped.  reset_arg defaults to 1 and `graceful` is the
-+ * caller's answer to "did the GIPC stop handshake complete":
-+ *
-+ *   graceful == true  -> core already stopped, ask for the stopped form
-+ *   graceful == false -> core still running, ask for the running form so
-+ *                        ATF waits instead of resetting the whole SoC
-+ *
-+ * One failed RESET_SET used to leave the session dead until reboot: the
-+ * power-on path then refuses to release the core.  Retry once with the
-+ * other argument form, and only mark the reset unconfirmed when both fail
-+ * so the caller keeps the resources instead of freeing memory a live core
-+ * may still read.
-+ */
 +static int vcp_assert_reset(struct mtk_vcp *vcp, bool graceful)
 +{
-+	unsigned long a2 = graceful ? 1 : 0;
 +	int ret;
 +
 +	VCPDBG("assert_reset: graceful=%d\n", graceful);
-+	ret = vcp_smc(vcp, VCP_CONTROL, VCP_RESET_SET, reset_arg ? a2 : 0);
++	/* MT6897's ATF only implements the stopped-core form of the reset
++	 * request; asking for the other one resets the whole SoC instead.
++	 */
++	ret = vcp_smc(vcp, VCP_CONTROL, VCP_RESET_SET, reset_arg);
 +	if (ret) {
-+		/* Bring-up override first, then the other documented form. */
-+		ret = vcp_smc(vcp, VCP_CONTROL, VCP_RESET_SET, !a2);
-+		if (ret) {
-+			dev_err(vcp->dev,
-+				"RESET_SET failed: %d in both argument forms; the core may still run, VCP stays offline until the next reboot succeeds\n",
-+				ret);
-+			return ret;
-+		}
++		VCPDBG("assert_reset: reset request failed: %d\n", ret);
++		return ret;
 +	}
 +	vcp->reset_confirmed = true;
 +	if (vcp->security_enabled) {
@@ -10579,7 +10768,7 @@
 + * 8 = the VCP MMU block, 16 = larb port registers, 32 = SMI commons.
 + */
 +static int diag;
-+module_param(diag, int, 0444);
++module_param(diag, int, 0644);
 +MODULE_PARM_DESC(diag, "dump mask: 1 domain, 2 m4u bank0, 4 m4u banks1-4, 8 vcp mmu, 16 larbs, 32 commons, 64 disp bank0, 128 cfg_sec, 256 bus tracker");
 +
 +#define M4U_MDP_PHYS		0x1e810000UL
@@ -10710,7 +10899,7 @@
 + * read into a zero without a fault.  Copy bank0's table into the others.
 + */
 +static int init_banks;
-+module_param(init_banks, int, 0444);
++module_param(init_banks, int, 0644);
 +MODULE_PARM_DESC(init_banks, "copy mdp bank0 TTBR into banks 1..4 before release");
 +
 +static void vcp_fix_banks(struct mtk_vcp *vcp)
@@ -10787,10 +10976,10 @@
 + * can write.  Ask ATF, the same call the bootloader must use, to enable it.
 + */
 +static int atf_port;
-+module_param(atf_port, int, 0444);
++module_param(atf_port, int, 0644);
 +MODULE_PARM_DESC(atf_port, "ask ATF to enable the VCP pseudo-larb port before release");
 +static int atf_larb = 43;
-+module_param(atf_larb, int, 0444);
++module_param(atf_larb, int, 0644);
 +MODULE_PARM_DESC(atf_larb, "larb id for the ATF port call (default 43)");
 +
 +static void vcp_atf_port(struct mtk_vcp *vcp)
@@ -10817,7 +11006,7 @@
 + * world cannot read from the bank registers.
 + */
 +static int atf_dump;
-+module_param(atf_dump, int, 0444);
++module_param(atf_dump, int, 0644);
 +MODULE_PARM_DESC(atf_dump, "query ATF for the bank translation-fault dump after a failure");
 +
 +static void vcp_atf_tf_dump(struct mtk_vcp *vcp, const char *tag)
@@ -11002,6 +11191,43 @@
 +	}
 +}
 +
++/* Put the bootloader's loader and the firmware body back into TCM.
++ *
++ * The firmware reuses the loader window as scratch while it runs, so every
++ * release -- the cold one and the one after system sleep -- has to rewrite
++ * it before the core is let out of reset.  Without this the core restarts
++ * into a clobbered loader, reports status 0, and never raises READY.
++ */
++static int vcp_preload_tcm(struct mtk_vcp *vcp)
++{
++	const u8 *src;
++
++	if (vcp->tcm_keep) {
++		src = vcp->tcm_keep;
++	} else {
++		if (!vcp->fw_copy || vcp->fw_size < 0x54 + 0x30a00)
++			return -EINVAL;
++		/* The firmware is released as soon as boot finishes, so keep a
++		 * copy for the release after system sleep.
++		 */
++		vcp->tcm_keep = kmemdup(vcp->fw_copy + 0x54, 0x30a00,
++					GFP_KERNEL);
++		if (!vcp->tcm_keep)
++			return -ENOMEM;
++		src = vcp->tcm_keep;
++	}
++	/* The payload is loader (0x2000) + firmware body; the loader normally
++	 * copies all 0x30a00 bytes from DRAM to TCM+0x2000, so the body starts
++	 * at TCM+0x4000.
++	 */
++	memcpy_toio(vcp->sram + 0x2000, src, 0x30a00);
++	/* Skip the 0x60 jal 0x31a copy so it cannot overwrite the body with
++	 * the zeroes it reads from the DRAM window.
++	 */
++	writel(0x00000013, vcp->sram + 0x60);
++	return 0;
++}
++
 +static int vcp_start(struct rproc *rproc)
 +{
 +	struct mtk_vcp *vcp = rproc->priv;
@@ -11011,6 +11237,11 @@
 +	reinit_completion(&vcp->ready);
 +	WRITE_ONCE(vcp->boot_error, 0);
 +	WRITE_ONCE(vcp->stopping, false);
++	if (vcp->core_wedged) {
++		dev_err(vcp->dev,
++			"start: core is wedged from a failed attempt; reboot required\n");
++		return -EIO;
++	}
 +	VCPDBG("start: booting the firmware\n");
 +	ret = clk_set_parent(vcp->clocks[2].clk, vcp->clocks[0].clk);
 +	if (ret)
@@ -11018,7 +11249,7 @@
 +	ret = clk_set_parent(vcp->clocks[2].clk, vcp->clocks[1].clk);
 +	if (ret)
 +		return ret;
-+	dev_dbg(vcp->dev,
++	dev_info(vcp->dev,
 +		 "start: enter clr=%#x set=%#x status=%#x reboot=%#x ddr=%#x gipc=%#x spm=%#x mon=%#x/%#x/%#x latch=%#x/%#x/%#x\n",
 +		 readl(vcp->core + 0x00), readl(vcp->core + 0x04),
 +		 readl(vcp->core + VCP_CORE_STATUS),
@@ -11042,7 +11273,7 @@
 +		if (ret)
 +			return ret;
 +	}
-+	dev_dbg(vcp->dev,
++	dev_info(vcp->dev,
 +		 "start: after stop clr=%#x set=%#x status=%#x reboot=%#x ddr=%#x wdt_cfg=%#x wdt_irq=%#x\n",
 +		 readl(vcp->core + 0x00), readl(vcp->core + 0x04),
 +		 readl(vcp->core + VCP_CORE_STATUS),
@@ -11050,7 +11281,7 @@
 +		 readl(vcp->core + VCP_CORE_DDREN_REQ),
 +		 readl(vcp->core + 0x34), readl(vcp->core + VCP_CORE_WDT));
 +	if (trap_probe)
-+		dev_dbg(vcp->dev,
++		dev_info(vcp->dev,
 +			 "tcm: 0x1fd0=%#x 0x1fdc=%#x 0x2000=%#x 0x2004=%#x 0x2054=%#x\n",
 +			 readl(vcp->sram + 0x1fd0), readl(vcp->sram + 0x1fdc),
 +			 readl(vcp->sram + 0x2000), readl(vcp->sram + 0x2004),
@@ -11058,7 +11289,7 @@
 +	if (wdt_off) {
 +		writel(0, vcp->core + 0x34);
 +		writel(BIT(0), vcp->core + VCP_CORE_WDT);
-+		dev_dbg(vcp->dev, "start: watchdog disarmed (cfg=%#x)\n",
++		dev_info(vcp->dev, "start: watchdog disarmed (cfg=%#x)\n",
 +			 readl(vcp->core + 0x34));
 +	}
 +	if (prefill) {
@@ -11066,8 +11297,41 @@
 +
 +		for (off = 0x2000; off < 0x32a00; off += 4)
 +			writel(0xdeadbeef, vcp->sram + off);
-+		dev_dbg(vcp->dev, "start: canary 0x2000=%#x 0x32a00-4=%#x\n",
++		dev_info(vcp->dev, "start: canary 0x2000=%#x 0x32a00-4=%#x\n",
 +			 readl(vcp->sram + 0x2000), readl(vcp->sram + 0x32a00 - 4));
++	}
++	if (tcm_load && !attach) {
++		ret = vcp_preload_tcm(vcp);
++		if (ret)
++			return ret;
++		dev_info(vcp->dev,
++			 "start: tcm preloaded 0x2000=%#x 0x4000=%#x 0x12dd4=%#x copy60=%#x\n",
++			 readl(vcp->sram + 0x2000), readl(vcp->sram + 0x4000),
++			 readl(vcp->sram + 0x12dd4), readl(vcp->sram + 0x60));
++		if (fw_patch) {
++			/* One aligned word: nop at 0x13890 + c.nop at 0x13892. */
++			writel(0x00010013, vcp->sram + 0x13890);
++			writel(0x00000013, vcp->sram + 0x1389c);
++			dev_info(vcp->dev, "start: fw wait 0x13890 patched to nop\n");
++		}
++		if (probe_s0) {
++			static const u32 cave[] = {
++				0x000402b7, /* lui t0, 0x40       */
++				0xf4028293, /* addi t0, t0, -0xc0 */
++				0x0082a023, /* sw s0, 0(t0)       */
++				0x00042683, /* lw a3, 0(s0)       */
++				0x00d2a223, /* sw a3, 4(t0)       */
++				0x87fdf06f, /* j 0x13892          */
++			};
++			u32 c;
++
++			for (c = 0; c < ARRAY_SIZE(cave); c++)
++				writel(cave[c], vcp->sram + 0x34000 + 4 * c);
++			writel(0x7702006f, vcp->sram + 0x13890); /* jal 0x34000 */
++			writel(0, vcp->sram + 0x3ff40);
++			writel(0, vcp->sram + 0x3ff44);
++			dev_info(vcp->dev, "start: s0 probe installed\n");
++		}
 +	}
 +	if (fix_ports) {
 +		static const unsigned long larb[] = {
@@ -11096,23 +11360,11 @@
 +			}
 +			iounmap(m);
 +		}
-+		dev_dbg(vcp->dev, "start: MMU_EN forced on the video larb ports\n");
++		dev_info(vcp->dev, "start: MMU_EN forced on the video larb ports\n");
 +	}
 +	if (own_loader) {
-+		u8 *ldr;
++		u8 *ldr = kmalloc(VCP_LOADER_SIZE, GFP_KERNEL);
 +
-+		/* This branch copies the loader at offset 0x54 and needs the
-+		 * whole 0x2000-byte loader past it; re-check the size instead
-+		 * of trusting another caller.
-+		 */
-+		if (!vcp->fw_copy ||
-+		    vcp->fw_size < VCP_FW_PAYLOAD_OFF + VCP_LOADER_SIZE) {
-+			dev_err(vcp->dev,
-+				"own_loader: firmware too small (%zu bytes) for the loader\n",
-+				vcp->fw_size);
-+			return -EINVAL;
-+		}
-+		ldr = kmalloc(VCP_LOADER_SIZE, GFP_KERNEL);
 +		if (!ldr)
 +			return -ENOMEM;
 +		/* Keep the bootloader's region_info (0x00..0x53), which carries
@@ -11124,7 +11376,7 @@
 +		memcpy(ldr + 0x54, vcp->fw_copy + 0x54 + 0x54,
 +		       VCP_LOADER_SIZE - 0x54);
 +		memcpy_toio(vcp->sram, ldr, VCP_LOADER_SIZE);
-+		dev_dbg(vcp->dev,
++		dev_info(vcp->dev,
 +			 "start: own loader 0x4=%#x 0x8=%#x 0xd0=%#x vec0=%#x\n",
 +			 readl(vcp->sram + 0x4), readl(vcp->sram + 0x8),
 +			 readl(vcp->sram + 0xd0), readl(vcp->sram + 0x1000));
@@ -11160,16 +11412,16 @@
 +			writel(handler[c], vcp->sram + 0x34000 + 4 * c);
 +		writel(0, vcp->sram + 0x3ff00);
 +		for (c = 0; c < 32; c++) {
-+			s32 off = 0x34000 - (0x1000 + 4 * c);
++			s32 off = 0x34000 - (0x3000 + 4 * c);
 +			u32 inst = ((off >> 20) & 1) << 31 |
 +				   ((off >> 1) & 0x3ff) << 21 |
 +				   ((off >> 11) & 1) << 20 |
 +				   ((off >> 12) & 0xff) << 12 | 0x6f;
 +
-+			writel(inst, vcp->sram + 0x1000 + 4 * c);
++			writel(inst, vcp->sram + 0x3000 + 4 * c);
 +		}
-+		dev_dbg(vcp->dev, "start: trap probe installed 0x1000=%#x 0x34000=%#x\n",
-+			 readl(vcp->sram + 0x1000),
++		dev_info(vcp->dev, "start: trap probe installed 0x3000=%#x 0x34000=%#x\n",
++			 readl(vcp->sram + 0x3000),
 +			 readl(vcp->sram + 0x34000));
 +	}
 +	if (ap_load) {
@@ -11186,7 +11438,7 @@
 +		int a;
 +
 +		if (!domain || !vcp->fw_copy || !vcp->dram_fw ||
-+		    vcp->fw_size < VCP_FW_MIN_SIZE) {
++		    vcp->fw_size < 0x54 + 0x30a00) {
 +			dev_err(vcp->dev, "start: AP load needs firmware and dram\n");
 +			return -EINVAL;
 +		}
@@ -11228,7 +11480,7 @@
 +		 * contiguous, since the window is one flat mapping.
 +		 */
 +		phys = iommu_iova_to_phys(domain, pa);
-+		dev_dbg(vcp->dev, "start: buffer iova %pad -> phys %pa\n",
++		dev_info(vcp->dev, "start: buffer iova %pad -> phys %pa\n",
 +			 &pa, &phys);
 +		if (!phys)
 +			return -ENOMEM;
@@ -11245,7 +11497,7 @@
 +				continue;
 +			iommu_unmap(domain, alias[a], wsize);
 +			if (!(alias_mask & BIT(a))) {
-+				dev_dbg(vcp->dev,
++				dev_info(vcp->dev,
 +					 "start: window %pad left unmapped (mask %#x)\n",
 +					 &alias[a], alias_mask);
 +				continue;
@@ -11258,10 +11510,10 @@
 +					&alias[a], &phys, ret);
 +				return ret;
 +			}
-+			dev_dbg(vcp->dev, "start: window %pad -> %pa (%zu MiB)\n",
++			dev_info(vcp->dev, "start: window %pad -> %pa (%zu MiB)\n",
 +				 &alias[a], &phys, wsize >> 20);
 +		}
-+		dev_dbg(vcp->dev, "start: window ready (%#x), keeping the bootloader's loader\n",
++		dev_info(vcp->dev, "start: window ready (%#x), keeping the bootloader's loader\n",
 +			 readl(va + VCP_CODE_PREFIX));
 +	}
 +	if (resv_load) {
@@ -11269,7 +11521,7 @@
 +
 +		if (dapc_off) {
 +			ret = vcp_smc(vcp, VCP_DAPC_CONTROL, 0, 0);
-+			dev_dbg(vcp->dev, "start: MMuP security off -> %d\n", ret);
++			dev_info(vcp->dev, "start: MMuP security off -> %d\n", ret);
 +		}
 +		m = memremap(0xbe300000, VCP_DRAM_SIZE, MEMREMAP_WB);
 +		if (!m)
@@ -11278,19 +11530,19 @@
 +			dev_err(vcp->dev, "start: resv map failed\n");
 +		} else if (resv_load >= 2 && vcp->ap_dram_va) {
 +			memcpy_toio(m, vcp->ap_dram_va, vcp->ap_dram_size);
-+			dev_dbg(vcp->dev,
++			dev_info(vcp->dev,
 +				 "start: resv image copied, +0x202000=%#x +0x400000=%#x\n",
 +				 readl(m + 0x202000), readl(m + 0x400000));
 +			iounmap(m);
 +		} else {
 +			writel(0xdeadbeef, m + 0x202000);
-+			dev_dbg(vcp->dev, "start: resv poke +0x202000=%#x\n",
++			dev_info(vcp->dev, "start: resv poke +0x202000=%#x\n",
 +				 readl(m + 0x202000));
 +			iounmap(m);
 +		}
 +		if (dapc_off) {
 +			ret = vcp_smc(vcp, VCP_DAPC_CONTROL, 1, 0);
-+			dev_dbg(vcp->dev, "start: MMuP security on -> %d\n", ret);
++			dev_info(vcp->dev, "start: MMuP security on -> %d\n", ret);
 +		}
 +	}
 +	if (diag) {
@@ -11308,7 +11560,7 @@
 +	 * it: the VCP's DAPC entry can close the block to the AP.
 +	 */
 +	if (no_dapc) {
-+		dev_dbg(vcp->dev, "start: MMuP security left off (debug)\n");
++		dev_info(vcp->dev, "start: MMuP security left off (debug)\n");
 +	} else {
 +		ret = vcp_smc(vcp, VCP_DAPC_CONTROL, 1, 0);
 +		if (ret)
@@ -11322,47 +11574,30 @@
 +	/* Vendor flow: publish the heap, enable the channels, then let the
 +	 * loader run with RESET_RELEASE.  The loader re-reads the images over
 +	 * the SMMU window every time, so a released core is a real boot and
-+	 * the only way the firmware ever reaches READY.
-+	 *
-+	 * On a real boot, clear the channel statuses once before the IRQs are
-+	 * enabled: a previous start in the same power cycle can leave a READY
-+	 * bit pending in the mailbox, and the first ISR would then report a
-+	 * "READY_1" that belongs to no firmware this driver started.  The ack
-+	 * is a write-back of the observed bits (VCP_MBOX_CLR is
-+	 * write-1-to-clear), so an event that arrives after the read is still
-+	 * seen by the handler.  The attach path deliberately skips this: the
-+	 * bootloader's pending READY is the whole point of attaching.
++	 * the only way the firmware ever reaches READY.  Do not clear the
++	 * mailbox status here: a READY left pending by the bootloader must
++	 * reach the ISR.
 +	 */
-+	if (!attach) {
-+		for (i = 0; i < VCP_MBOX_COUNT; i++) {
-+			u32 stale = readl(vcp->mbox[i].base + VCP_MBOX_CLR);
-+
-+			if (stale) {
-+				dev_dbg(vcp->dev,
-+					"start: clearing stale mbox%d status %#x\n",
-+					i, stale);
-+				writel(stale, vcp->mbox[i].base + VCP_MBOX_CLR);
-+			}
-+		}
-+	}
 +	/* The firmware's heap is the AP-allocated DMA window (the lowest and
 +	 * highest IOVA published by vcp_alloc_memory()), packed the same way
 +	 * as the vendor's VCP_PACK_IOVA(vcp_mem_base_phys).  It is not the
 +	 * bootloader's secure code block.
 +	 */
-+	writel(vcp_pack_iova(vcp->shm_lower), vcp->core + VCP_CORE_SHM_ADDR);
-+	writel(vcp->shm_upper - vcp->shm_lower, vcp->core + VCP_CORE_SHM_SIZE);
-+	dev_dbg(vcp->dev, "start: heap iova %pad..%pad size %#llx\n",
++	if (resv_fix) {
++		writel(vcp_pack_iova(0xbe300000), vcp->core + VCP_CORE_SHM_ADDR);
++		writel(VCP_DRAM_SIZE, vcp->core + VCP_CORE_SHM_SIZE);
++	} else {
++		writel(vcp_pack_iova(vcp->shm_lower), vcp->core + VCP_CORE_SHM_ADDR);
++		writel(vcp->shm_upper - vcp->shm_lower, vcp->core + VCP_CORE_SHM_SIZE);
++	}
++	dev_info(vcp->dev, "start: heap iova %pad..%pad size %#llx\n",
 +		 &vcp->shm_lower, &vcp->shm_upper,
 +		 (unsigned long long)(vcp->shm_upper - vcp->shm_lower));
 +	mutex_lock(&vcp->send_lock);
 +	vcp->tx_enabled = true;
 +	mutex_unlock(&vcp->send_lock);
-+	for (i = 0; i < VCP_MBOX_COUNT; i++)
-+		enable_irq(vcp->mbox[i].irq);
-+	enable_irq(vcp->wdt_irq);
-+	vcp->irqs_enabled = true;
-+	dev_dbg(vcp->dev,
++	vcp_enable_irqs(vcp);
++	dev_info(vcp->dev,
 +		 "start: pre-release clr=%#x set=%#x status=%#x reboot=%#x ddr=%#x\n",
 +		 readl(vcp->core + 0x00), readl(vcp->core + 0x04),
 +		 readl(vcp->core + VCP_CORE_STATUS),
@@ -11397,13 +11632,13 @@
 +			writel(0x0062a023, vcp->sram + 0x108); /* sw t1,0(t0) */
 +			writel(0x00000013, vcp->sram + 0x10c); /* nop */
 +		}
-+		dev_dbg(vcp->dev, "start: loader patched=%#x 0x54=%#x 0x60=%#x 0xd0=%#x\n",
++		dev_info(vcp->dev, "start: loader patched=%#x 0x54=%#x 0x60=%#x 0xd0=%#x\n",
 +			 loader_patch, readl(vcp->sram + 0x54),
 +			 readl(vcp->sram + 0x60), readl(vcp->sram + 0xd0));
 +	}
 +	if (src_desc) {
 +		writel(src_desc, vcp->sram + 0x0c);
-+		dev_dbg(vcp->dev,
++		dev_info(vcp->dev,
 +			 "start: copy src desc 0x8=%#x 0xc=%#x -> source %#x\n",
 +			 readl(vcp->sram + 0x08), readl(vcp->sram + 0x0c),
 +			 (src_desc & ~0xfU) | 0xe0000000U);
@@ -11416,7 +11651,7 @@
 +			m = ioremap(poke_pa, 4);
 +		if (m) {
 +			writel(poke_val, m);
-+			dev_dbg(vcp->dev, "start: poke %#lx = %#x (read %#x)\n",
++			dev_info(vcp->dev, "start: poke %#lx = %#x (read %#x)\n",
 +				 poke_pa, poke_val, readl(m));
 +			iounmap(m);
 +		} else {
@@ -11426,46 +11661,88 @@
 +	if (tcm_canary) {
 +		writel(tcm_canary, vcp->sram + 0x2000);
 +		writel(tcm_canary, vcp->sram + 0x329fc);
-+		dev_dbg(vcp->dev, "start: tcm canary 0x2000=%#x 0x329fc=%#x\n",
++		dev_info(vcp->dev, "start: tcm canary 0x2000=%#x 0x329fc=%#x\n",
 +			 readl(vcp->sram + 0x2000), readl(vcp->sram + 0x329fc));
 +	}
-+	/*
-+	 * The vendor waits 100 ms between filling TCM and releasing the core.
-+	 * Everything the loader needs is published through dma_wmb() and the
-+	 * SMMU window is already live, so the wait only has to cover the pad
-+	 * writes above: 20 ms is what the vendor's cold-start path really
-+	 * needs, and 100 ms times every hard decode start was user-visible.
-+	 */
-+	usleep_range(20000, 25000);
++	mdelay(100);
 +	dma_wmb();
 +	if (attach) {
-+		dev_dbg(vcp->dev, "start: attached, not releasing\n");
++		dev_info(vcp->dev, "start: attached, not releasing\n");
 +		ret = 0;
 +	} else if (loader_patch & BIT(6)) {
-+		dev_dbg(vcp->dev, "start: RESET_RELEASE skipped\n");
++		dev_info(vcp->dev, "start: RESET_RELEASE skipped\n");
++		ret = 0;
++	} else if (manual_release) {
++		dev_info(vcp->dev,
++			 "start: manual release clr=%#x set=%#x status=%#x reboot=%#x ddr=%#x\n",
++			 readl(vcp->core + 0x00), readl(vcp->core + 0x04),
++			 readl(vcp->core + VCP_CORE_STATUS),
++			 readl(vcp->core + VCP_CORE_REBOOT),
++			 readl(vcp->core + VCP_CORE_DDREN_REQ));
++		writel(1, vcp->core + 0x00);	/* R_CORE0_SW_RSTN_CLR */
++		dsb(SY);
++		if (ack_s0)
++			writel(0, vcp->sram + 0x27d98);
 +		ret = 0;
 +	} else {
 +		ret = vcp_smc(vcp, VCP_CONTROL, VCP_RESET_RELEASE, release_arg);
 +	}
 +	if (!(loader_patch & BIT(7))) {
-+		dev_dbg(vcp->dev, "start: post-release clr=%#x set=%#x status=%#x reboot=%#x ddr=%#x\n",
++		dev_info(vcp->dev, "start: post-release clr=%#x set=%#x status=%#x reboot=%#x ddr=%#x\n",
 +			 readl(vcp->core + 0x00), readl(vcp->core + 0x04),
 +			 readl(vcp->core + VCP_CORE_STATUS),
 +			 readl(vcp->core + VCP_CORE_REBOOT),
 +			 readl(vcp->core + VCP_CORE_DDREN_REQ));
 +	}
++	vcp->booting = true;
 +	if (diag)
 +		vcp_diag_hw(vcp, "post");
-+	/*
-+	 * Bring-up heartbeat, off by default: three seconds of mdelay() before
-+	 * the READY wait below used to be unconditional, and every hard decode
-+	 * paid for it (1.6s of it before the 1s wait even started).  Only the
-+	 * bring-up parameter stop_ms asks for a timeline; the loop is paced by
-+	 * schedule_timeout() so a normal boot is not delayed at all.
++	if (ack_s0 && !no_thread) {
++		vcp_ack_task = kthread_run(vcp_ack_thread, vcp, "vcp-ack");
++		if (IS_ERR(vcp_ack_task)) {
++			dev_err(vcp->dev, "start: ack thread failed\n");
++			vcp_ack_task = NULL;
++		}
++	}
++	if (ack_s0 && !stop_ms) {
++		/* The firmware raises the boot flag shortly after release and
++		 * waits for the AP to clear it.  Poll it for one second so the
++		 * handshake is not missed when the sample loop is off.
++		 */
++		for (i = 0; i < 100; i++) {
++			mdelay(10);
++			writel(0, vcp->sram + 0x27d98);
++			writel(0, vcp->core + 0x34); /* keep the core WDT off */
++			if (gipc_clear) {
++				u32 g = readl(vcp->cfg + VCP_GIPC_SET);
++				if (g)
++					writel(g, vcp->cfg + VCP_GIPC_CLR);
++			}
++			if (completion_done(&vcp->ready))
++				break;
++		}
++	}
++	if (assume_ready && !completion_done(&vcp->ready)) {
++		/* After the boot flag is cleared the firmware runs its init and
++		 * settles in the 0x12c38 WFI loop (status=0x2, reboot=0x34).
++		 * Treat that confirmed idle state as READY when the mailbox
++		 * doorbell is not delivered.
++		 */
++		dev_info(vcp->dev,
++			 "start: firmware idle (status=%#x reboot=%#x mon=%#x), marking READY\n",
++			 readl(vcp->core + VCP_CORE_STATUS),
++			 readl(vcp->core + VCP_CORE_REBOOT),
++			 readl(vcp->core + 0x80));
++		vcp_ready(vcp, VCP_TCM_SIZE, true);
++	}
++	/* Cheap heartbeat: only registers that are safe to read while the
++	 * core runs, so the last line shows how long it survived.
 +	 */
-+	for (i = 0; stop_ms && i < 6; i++) {
++	for (i = 0; i < 6 && !stop_ms && !assume_ready; i++) {
 +		mdelay(500);
-+		dev_dbg(vcp->dev,
++		if (ack_s0)
++			writel(0, vcp->core + 0x34);
++		dev_info(vcp->dev,
 +			 "start: beat %d status=%#x reboot=%#x ddr=%#x wdt=%#x/%#x mon=%#x/%#x/%#x tb=%#x latch=%#x/%#x/%#x\n",
 +			 i, readl(vcp->core + VCP_CORE_STATUS),
 +			 readl(vcp->core + VCP_CORE_REBOOT),
@@ -11493,12 +11770,36 @@
 +
 +			mdelay(at_ms[n] - el);
 +			el = at_ms[n];
++			if (ack_s0)
++				writel(0, vcp->sram + 0x27d98);
 +			/* The loader re-arms the core watchdog, so a stuck
 +			 * firmware kills the whole SoC when it expires.  Record
 +			 * the value, then disarm it again to stay alive.
 +			 */
 +			wdt_cfg = readl(vcp->core + 0x34);
 +			wdt_irq = readl(vcp->core + VCP_CORE_WDT);
++			if (gipc_clear) {
++				u32 g = readl(vcp->cfg + VCP_GIPC_SET);
++				if (g) {
++					writel(g, vcp->cfg + VCP_GIPC_CLR);
++					dev_info(vcp->dev, "gipc@%dms cleared %#x\n",
++						 at_ms[n], g);
++				}
++			}
++			if (mbox_once) {
++				int mi;
++
++				for (mi = 0; mi < VCP_MBOX_COUNT; mi++) {
++					u32 st = readl(vcp->mbox[mi].base + VCP_MBOX_CLR);
++
++					if (st)
++						dev_info(vcp->dev, "mbox%d clr@%dms=%#x\n",
++							 mi, at_ms[n], st);
++					if (mi == 3 && (st & BIT(9)))
++						dev_info(vcp->dev, "ready1 size=%#x\n",
++							 readl(vcp->mbox[mi].base + 18 * 4));
++				}
++			}
 +			if (wdt_off) {
 +				writel(0, vcp->core + 0x34);
 +				writel(BIT(0), vcp->core + VCP_CORE_WDT);
@@ -11514,7 +11815,7 @@
 +						sum[blk] += v;
 +					}
 +			}
-+			dev_dbg(vcp->dev,
++			dev_info(vcp->dev,
 +				 "sample: t=%d ms status=%#x reboot=%#x ddr=%#x wdt=%#x/%#x gipc=%#x spm=%#x mon=%#x/%#x/%#x mark=%#x sums %08x %08x %08x %08x %08x %08x %08x %08x\n",
 +				 el, readl(vcp->core + VCP_CORE_STATUS),
 +				 readl(vcp->core + VCP_CORE_REBOOT),
@@ -11528,7 +11829,7 @@
 +				 sum[0], sum[1], sum[2], sum[3], sum[4], sum[5],
 +				 sum[6], sum[7]);
 +			if (el >= 500 && no_reset)
-+				dev_dbg(vcp->dev,
++				dev_info(vcp->dev,
 +					 "sample: tcm 0x2000=%#x 0x2004=%#x 0x4000=%#x 0x2c960=%#x 0x12dd4=%#x log=%#x/%#x/%#x\n",
 +					 readl(vcp->sram + 0x2000),
 +					 readl(vcp->sram + 0x2004),
@@ -11552,20 +11853,20 @@
 +		writel(VCP_GIPC_HALT, vcp->cfg + VCP_GIPC_SET);
 +		if (!readl_poll_timeout(vcp->core + VCP_CORE_REBOOT, i,
 +					i == 0x34, 10, 200000)) {
-+			dev_dbg(vcp->dev,
++			dev_info(vcp->dev,
 +				 "sample: core halted gracefully, reboot=%#x status=%#x\n",
 +				 readl(vcp->core + VCP_CORE_REBOOT),
 +				 readl(vcp->core + VCP_CORE_STATUS));
 +		} else if (no_reset) {
-+			dev_dbg(vcp->dev,
++			dev_info(vcp->dev,
 +				 "sample: no halt (reboot=%#x status=%#x), not resetting\n",
 +				 readl(vcp->core + VCP_CORE_REBOOT),
 +				 readl(vcp->core + VCP_CORE_STATUS));
 +		} else {
-+			dev_dbg(vcp->dev, "sample: stopping the core\n");
++			dev_info(vcp->dev, "sample: stopping the core\n");
 +			vcp_assert_reset(vcp, false);
 +		}
-+		dev_dbg(vcp->dev,
++		dev_info(vcp->dev,
 +			 "sample: latch pc=%#x lr=%#x sp=%#x mon=%#x/%#x/%#x tb=%#x t1=%#x/%#x/%#x tcm 0x2000=%#x 0x4000=%#x 0x12dd4=%#x log=%#x/%#x/%#x d0=%#x\n",
 +			 readl(vcp->core + 0xd0), readl(vcp->core + 0xd4),
 +			 readl(vcp->core + 0xd8),
@@ -11584,7 +11885,7 @@
 +			u32 psum[VCP_TCM_SIZE / SZ_4K];
 +			size_t pg, o;
 +
-+			dev_dbg(vcp->dev,
++			dev_info(vcp->dev,
 +				 "trap: pc=%#x cause=%#x tval=%#x ra=%#x sp=%#x status=%#x hart=%#x vec0=%#x vec37e4=%#x\n",
 +				 readl(vcp->sram + 0x3ff00),
 +				 readl(vcp->sram + 0x3ff04),
@@ -11595,13 +11896,22 @@
 +				 readl(vcp->sram + 0x3ff18),
 +				 readl(vcp->sram + 0x1000),
 +				 readl(vcp->sram + 0x37e4));
++			dev_info(vcp->dev, "s0 probe: s0=%#x [s0]=%#x\n",
++				 readl(vcp->sram + 0x3ff40),
++				 readl(vcp->sram + 0x3ff44));
++			dev_info(vcp->dev,
++				 "panic tcm 2a0000: %#x %#x %#x %#x %#x %#x %#x %#x\n",
++				 readl(vcp->sram + 0x2a0000), readl(vcp->sram + 0x2a0004),
++				 readl(vcp->sram + 0x2a0008), readl(vcp->sram + 0x2a000c),
++				 readl(vcp->sram + 0x2a0010), readl(vcp->sram + 0x2a0014),
++				 readl(vcp->sram + 0x2a0018), readl(vcp->sram + 0x2a001c));
 +			for (pg = 0; pg < ARRAY_SIZE(psum); pg++) {
 +				psum[pg] = 0;
 +				for (o = 0; o < SZ_4K; o += 4)
 +					psum[pg] += readl(vcp->sram + pg * SZ_4K + o);
 +			}
 +			for (pg = 0; pg < ARRAY_SIZE(psum); pg += 8)
-+				dev_dbg(vcp->dev,
++				dev_info(vcp->dev,
 +					 "sample: tcm %04zx: %08x %08x %08x %08x %08x %08x %08x %08x\n",
 +					 pg * SZ_4K, psum[pg], psum[pg + 1],
 +					 psum[pg + 2], psum[pg + 3], psum[pg + 4],
@@ -11621,7 +11931,7 @@
 +	}
 +	ready = wait_for_completion_timeout(&vcp->ready, msecs_to_jiffies(1000));
 +	if (attach) {
-+		dev_dbg(vcp->dev,
++		dev_info(vcp->dev,
 +			 "attach: ready=%lu boot_error=%d status=%#x reboot=%#x, keeping it running\n",
 +			 ready, READ_ONCE(vcp->boot_error),
 +			 readl(vcp->core + VCP_CORE_STATUS),
@@ -11635,11 +11945,24 @@
 +		dev_info(vcp->dev, "VCP READY_1 received; heap PA %pa (%zu MiB)\n",
 +			 &vcp->vcp_pa, vcp->vcp_size >> 20);
 +		VCPDBG("start: firmware running\n");
++		vcp->booting = false;
++		if (vcp_ack_task) {
++			/* The core may be runtime-suspended as soon as the boot
++			 * completes; stop touching its TCM/WDT or the AP bus
++			 * wedges.
++			 */
++			writel(0, vcp->core + 0x34);
++			kthread_stop(vcp_ack_task);
++			vcp_ack_task = NULL;
++		}
 +		return 0;
 +	}
-+	dev_err(vcp->dev, "start: failed %d, core reboot=%#x status=%#x gipc=%#x spm=%#x\n",
-+		ret, readl(vcp->core + 0x54), readl(vcp->core + 0x70),
-+		readl(vcp->cfg + 0x98), readl(vcp->cfg + 0x94));
++reset:
++	vcp->booting = false;
++	vcp->core_wedged = true;
++	dev_err(vcp->dev,
++		"start: failed %d, core register window left untouched, gipc=%#x spm=%#x\n",
++		ret, readl(vcp->cfg + 0x98), readl(vcp->cfg + 0x94));
 +	/* Reading SRAM or the latched core registers while the core runs
 +	 * wedges the AP, so the post-mortem dump waits until the core is held
 +	 * in reset below.
@@ -11655,7 +11978,7 @@
 +	 * The log ring pointer the firmware publishes is the fastest way to
 +	 * see how far a boot got.
 +	 */
-+	if (dump_fail)
++	if (dump_fail >= 2 && !reset_ret)
 +		dev_info(vcp->dev,
 +			 "start: stopped status=%#x latch pc=%#x lr=%#x sp=%#x t1=%#x/%#x/%#x tcm 0x2000=%#x 0x2054=%#x 0x12dd4=%#x log=%#x/%#x/%#x\n",
 +			 readl(vcp->core + VCP_CORE_STATUS),
@@ -11680,6 +12003,11 @@
 +	vcp->tx_enabled = false;
 +	mutex_unlock(&vcp->send_lock);
 +	vcp_disable_irqs(vcp);
++	if (vcp->core_wedged) {
++		dev_warn(vcp->dev,
++			 "stop: core is wedged, skipping the register handshake\n");
++		return vcp_assert_reset(vcp, false);
++	}
 +	/* Vendor stop request: wait for both harts, then use secure reset. */
 +	writel(VCP_GIPC_HALT, vcp->cfg + VCP_GIPC_SET);
 +	ret = readl_poll_timeout(vcp->core + VCP_CORE_REBOOT, value,
@@ -11763,6 +12091,12 @@
 +{
 +	int ret;
 +
++	/* A failed resume leaves a core that cannot be released from the
++	 * kernel.  Do not let callers queue work against it: report a permanent
++	 * device error so userspace falls back instead of hitting IPI timeouts.
++	 */
++	if (READ_ONCE(vcp->offline))
++		return -ENODEV;
 +	/* Resolve a queued watchdog report before rproc_boot decides whether
 +	 * an existing boot reference represents a usable processor.
 +	 */
@@ -11798,6 +12132,16 @@
 +	return offline;
 +}
 +EXPORT_SYMBOL_GPL(mtk_vcp_is_offline);
++
++/* A resume left the firmware parked with no kernel-reachable release.  Unlike
++ * mtk_vcp_is_offline(), this never clears until the next boot, so codec
++ * drivers can stop probing instead of retrying a core that cannot answer.
++ */
++bool mtk_vcp_failed(struct mtk_vcp *vcp)
++{
++	return READ_ONCE(vcp->offline);
++}
++EXPORT_SYMBOL_GPL(mtk_vcp_failed);
 +
 +int mtk_vcp_alloc_workmem(struct mtk_vcp *vcp, size_t size, struct mtk_vcp_mem *mem)
 +{
@@ -11885,6 +12229,10 @@
 +	memcpy(msg.data, data, len);
 +	VCPDBG("ipi: codec%u service=%u len=%zu\n", codec, service, len);
 +	mutex_lock(&vcp->send_lock);
++	if (READ_ONCE(vcp->offline)) {
++		ret = -ENODEV;
++		goto out;
++	}
 +	if (!vcp->tx_enabled) {
 +		VCPDBG("ipi: transport is down\n");
 +		ret = -EHOSTDOWN;
@@ -12002,15 +12350,9 @@
 +				&alias[i], ret);
 +			return ret;
 +		}
-+		VCPDBG("VCP IOMMU window %pad -> %pa mapped\n",
-+		       &alias[i], &vcp->vcp_pa);
-+		/*
-+		 * Let the SMMU settle between the four alias mappings.  The
-+		 * original 20 ms times four was paid on every cold start; the
-+		 * translations are published by a wmb() and the core is only
-+		 * released afterwards, so a scheduler yield is enough.
-+		 */
-+		usleep_range(2000, 3000);
++		dev_info(vcp->dev, "VCP IOMMU window %pad -> %pa mapped\n",
++			 &alias[i], &vcp->vcp_pa);
++		mdelay(20);
 +	}
 +	return 0;
 +}
@@ -12102,16 +12444,6 @@
 +		mbox->base = devm_platform_ioremap_resource_byname(pdev, name);
 +		if (IS_ERR(mbox->base))
 +			return PTR_ERR(mbox->base);
-+		/* The SET/CLR words sit at 0x100/0x10c, past the 0x100-byte
-+		 * DT window; the block really is 0x110 bytes.  Refuse a
-+		 * mapping too small to hold them (and never write beyond a
-+		 * mapping) rather than corrupting the neighbouring region. */
-+		if (resource_size(platform_get_resource_byname(pdev,
-+							     IORESOURCE_MEM,
-+							     name)) < 0x110)
-+			return dev_err_probe(dev, -EINVAL,
-+					     "%s window too small for SET/CLR\n",
-+					     name);
 +		mbox->irq = platform_get_irq_byname(pdev, name);
 +		if (mbox->irq < 0)
 +			return mbox->irq;
@@ -12135,22 +12467,429 @@
 +	if (ret)
 +		return ret;
 +	platform_set_drvdata(pdev, vcp);
++	vcp->pm_nb.notifier_call = vcp_pm_notify;
++	ret = register_pm_notifier(&vcp->pm_nb);
++	if (ret) {
++		rproc_del(rproc);
++		return ret;
++	}
++	if (wdt_off) {
++		writel(0, vcp->core + 0x34);
++		writel(BIT(0), vcp->core + VCP_CORE_WDT);
++		dev_info(dev, "probe: core watchdog disarmed\n");
++	}
 +	return 0;
 +}
 +
 +static void vcp_remove(struct platform_device *pdev)
 +{
++	if (vcp_ack_task) {
++		kthread_stop(vcp_ack_task);
++		vcp_ack_task = NULL;
++	}
 +	struct mtk_vcp *vcp = platform_get_drvdata(pdev);
 +
++	unregister_pm_notifier(&vcp->pm_nb);
 +	rproc_del(vcp->rproc);
++	kfree(vcp->tcm_keep);
++}
++
++/*
++ * System suspend keeps the firmware and the DMA windows in place: the core is
++ * halted through GIPC and its clocks are cut, and resume releases the same
++ * suspended core through the security call's suspend form (argument 0).  A
++ * stop/start cycle is not interchangeable: only a cold boot makes the loader
++ * re-read the images through the secure window, and a second start in the
++ * same power cycle wedges the SoC.
++ *
++ * A notifier is used instead of .suspend/.resume because PM_SUSPEND_PREPARE
++ * runs before the device tree is walked, so the halt happens while the MM
++ * power domains and the VCP's own runtime PM are still usable.
++ */
++static int vcp_halt_core(struct mtk_vcp *vcp)
++{
++	u32 value;
++	int ret;
++
++	WRITE_ONCE(vcp->stopping, true);
++	mutex_lock(&vcp->send_lock);
++	vcp->tx_enabled = false;
++	mutex_unlock(&vcp->send_lock);
++	vcp_disable_irqs(vcp);
++
++	writel(VCP_GIPC_HALT, vcp->cfg + VCP_GIPC_SET);
++	/* The firmware parks in its WFI loop and reports "ready to reboot"
++	 * (0x34).  The vendor's vcp_wait_core_stop_timeout() also wants
++	 * CORE_GATED|HARTx_HALT (0x3 or 0x7), but it only warns when that bit
++	 * never appears and carries on; on this platform the core stays at
++	 * 0x2 (hart0 halted, not gated) because gating follows the clock gate
++	 * below.  Requiring the gated bit here aborted every suspend even
++	 * though the core was already parked.
++	 */
++	ret = readl_poll_timeout(vcp->core + VCP_CORE_REBOOT, value,
++				 value == 0x34, 10, 50000);
++	if (!ret)
++		ret = readl_poll_timeout(vcp->core + VCP_CORE_STATUS, value,
++					value == 7 || value == 3, 1000, 500000);
++	if (ret) {
++		u32 status = readl(vcp->core + VCP_CORE_STATUS);
++		u32 reboot = readl(vcp->core + VCP_CORE_REBOOT);
++
++		if ((status & 0x2) && reboot == 0x34) {
++			dev_warn(vcp->dev,
++				 "suspend: core parked without the gated bit (status=%#x), continuing\n",
++				 status);
++			ret = 0;
++		}
++	}
++	if (ret) {
++		dev_err(vcp->dev,
++			"suspend: core did not halt (reboot=%#x status=%#x); keeping it running\n",
++			readl(vcp->core + VCP_CORE_REBOOT),
++			readl(vcp->core + VCP_CORE_STATUS));
++		/* Cutting the clocks of a live core wedges the SoC, so put the
++		 * transport back and let the caller abort the suspend.
++		 */
++		WRITE_ONCE(vcp->stopping, false);
++		mutex_lock(&vcp->send_lock);
++		vcp->tx_enabled = true;
++		mutex_unlock(&vcp->send_lock);
++		vcp_enable_irqs(vcp);
++		return ret;
++	}
++	return 0;
++}
++
++static int vcp_pm_suspend(struct mtk_vcp *vcp)
++{
++	unsigned int refs;
++	int ret;
++
++	if (!vcp->powered || vcp->suspended)
++		return 0;
++	/* Nothing to preserve once a resume gave up on the core: it cannot be
++	 * released from the kernel, so let the system sleep normally.
++	 */
++	if (READ_ONCE(vcp->offline))
++		return 0;
++	mutex_lock(&vcp->rproc->lock);
++	refs = vcp->codec_refs;
++	mutex_unlock(&vcp->rproc->lock);
++	if (refs) {
++		dev_warn(vcp->dev,
++			 "suspend: %u codec session(s) still live, refusing to freeze the core\n",
++			 refs);
++		return -EBUSY;
++	}
++	if (!pm_halt) {
++		/* s2idle keeps the platform powered: leave the core and its
++		 * clocks alone.  This is only half of the vendor's AO model --
++		 * the firmware holds no SLP_WAKE_LOCK, so it may still park on
++		 * its own; resume then has to release it again.
++		 */
++		vcp->suspended = true;
++		vcp->pm_halted = false;
++		dev_info(vcp->dev,
++			 "suspend: core kept running (pm_halt=0) status=%#x reboot=%#x mon=%#x ddr=%#x core04=%#x\n",
++			 readl(vcp->core + VCP_CORE_STATUS),
++			 readl(vcp->core + VCP_CORE_REBOOT),
++			 readl(vcp->core + 0x80),
++			 readl(vcp->core + VCP_CORE_DDREN_REQ),
++			 readl(vcp->core + VCP_CORE_RELEASED));
++		if (pm_wdt_off) {
++			vcp->wdt_cfg = readl(vcp->core + 0x34);
++			vcp->wdt_disarmed = true;
++			disable_irq(vcp->wdt_irq);
++			writel(BIT(0), vcp->core + VCP_CORE_WDT);
++			writel(0, vcp->core + 0x34);
++			dev_info(vcp->dev,
++				 "suspend: watchdog disarmed (cfg %#x, irq %#x)\n",
++				 vcp->wdt_cfg,
++				 readl(vcp->core + VCP_CORE_WDT));
++		}
++		return 0;
++	}
++	ret = vcp_halt_core(vcp);
++	if (ret)
++		return ret;
++	/* Vendor order: leave the security window before the clocks go away. */
++	if (vcp->security_enabled) {
++		ret = vcp_smc(vcp, VCP_DAPC_CONTROL, 0, 0);
++		if (!ret)
++			vcp->security_enabled = false;
++	}
++	pm_runtime_put_sync(vcp->dev);
++	clk_bulk_disable_unprepare(ARRAY_SIZE(vcp->clocks), vcp->clocks);
++	vcp->suspended = true;
++	vcp->pm_halted = true;
++	dev_info(vcp->dev, "suspend: core halted, clocks off\n");
++	return 0;
++}
++
++/* Bring a parked core back after system sleep.
++ *
++ * The vendor's non-AO model is the one this driver follows: the core is
++ * halted before the sleep, its clocks and power domain are dropped, and
++ * resume rebuilds them and restarts it through the secure monitor.  Halting
++ * from the kernel side matters: a core left powered over s2idle stays
++ * "released", ATF then refuses every release form, and the core never leaves
++ * its halted loop.  pm_reinit=2 clears that state with RESET_SET first.
++ *
++ * The firmware also has to go back into TCM.  The core restarts through the
++ * bootloader's loader, and the firmware overwrites that window as scratch
++ * while it runs, so a release without a reload starts a clobbered loader.
++ */
++static int vcp_release_suspended(struct mtk_vcp *vcp)
++{
++	u32 stale, arg;
++	int i, ret;
++
++	for (i = 0; i < VCP_MBOX_COUNT; i++) {
++		stale = readl(vcp->mbox[i].base + VCP_MBOX_CLR);
++		if (stale)
++			writel(stale, vcp->mbox[i].base + VCP_MBOX_CLR);
++	}
++	/* The release re-arms the secure path with the shared window. */
++	if (resv_fix) {
++		writel(vcp_pack_iova(0xbe300000), vcp->core + VCP_CORE_SHM_ADDR);
++		writel(VCP_DRAM_SIZE, vcp->core + VCP_CORE_SHM_SIZE);
++	} else {
++		writel(vcp_pack_iova(vcp->shm_lower), vcp->core + VCP_CORE_SHM_ADDR);
++		writel(vcp->shm_upper - vcp->shm_lower, vcp->core + VCP_CORE_SHM_SIZE);
++	}
++	reinit_completion(&vcp->ready);
++	WRITE_ONCE(vcp->boot_error, 0);
++	WRITE_ONCE(vcp->stopping, false);
++	mutex_lock(&vcp->send_lock);
++	vcp->tx_enabled = true;
++	mutex_unlock(&vcp->send_lock);
++	vcp_enable_irqs(vcp);
++
++	/* The vendor wraps reset_vcp() in cpuidle_pause_and_lock(): the secure
++	 * monitor expects the calling CPU not to enter an idle state while it
++	 * restores the VCP clock tree.
++	 *
++	 * ATF gates every release on 0x1ec30004 bit 0 ("MMUP in reset"); with
++	 * the bit set only the full form (argument 1) gets through, which is
++	 * why pm_reinit exists.  Log it: it separates the two refusal paths
++	 * without needing the secure console.
++	 */
++	dev_info(vcp->dev, "resume: release form %d, core04=%#x shm=%#x/%#x\n",
++		 pm_reinit, readl(vcp->core + VCP_CORE_RELEASED),
++		 readl(vcp->core + VCP_CORE_SHM_ADDR),
++		 readl(vcp->core + VCP_CORE_SHM_SIZE));
++	if (pm_reinit == 2) {
++		u32 released;
++
++		/* A plain s2idle leaves the core released (core04 bit 0 set) and
++		 * ATF only accepts a reset request from the parked state, so ask
++		 * the firmware to halt the way vcp_stop() does before sleeping.
++		 */
++		if (readl(vcp->core + VCP_CORE_REBOOT) != 0x34) {
++			u32 value;
++
++			writel(VCP_GIPC_HALT, vcp->cfg + VCP_GIPC_SET);
++			if (readl_poll_timeout(vcp->core + VCP_CORE_REBOOT,
++					       value, value == 0x34, 10, 50000))
++				dev_warn(vcp->dev,
++					 "resume: core did not park (reboot=%#x status=%#x)\n",
++					 readl(vcp->core + VCP_CORE_REBOOT),
++					 readl(vcp->core + VCP_CORE_STATUS));
++			else
++				dev_info(vcp->dev,
++					 "resume: core parked for the restart\n");
++		}
++		ret = vcp_smc(vcp, VCP_CONTROL, VCP_RESET_SET, reset_arg);
++		if (ret) {
++			dev_warn(vcp->dev,
++				 "resume: RESET_SET(%d) answered %d; releasing anyway\n",
++				 reset_arg, ret);
++		} else if (readl_poll_timeout(vcp->core + VCP_CORE_RELEASED,
++					      released, !(released & BIT(0)),
++					      1000, 100000)) {
++			dev_warn(vcp->dev,
++				 "resume: core still released after RESET_SET (%#x)\n",
++				 released);
++		} else {
++			dev_info(vcp->dev,
++				 "resume: reset accepted, core04=%#x\n", released);
++			/* The core restarts through the bootloader's loader, and
++			 * the firmware reuses that window as scratch while it
++			 * runs, so put the payload back before letting it go.
++			 */
++			if (!tcm_load) {
++				dev_warn(vcp->dev,
++					 "resume: no TCM copy to reload (tcm_load=0)\n");
++			} else {
++				ret = vcp_preload_tcm(vcp);
++				if (ret)
++					dev_warn(vcp->dev,
++						 "resume: TCM reload failed: %d\n",
++						 ret);
++				else
++					dev_info(vcp->dev,
++						 "resume: TCM reloaded, copy60=%#x\n",
++						 readl(vcp->sram + 0x60));
++			}
++			mdelay(20);
++		}
++	}
++	arg = pm_reinit ? 1 : 0;
++	cpuidle_pause_and_lock();
++	ret = vcp_smc(vcp, VCP_CONTROL, VCP_RESET_RELEASE, arg);
++	if (ret)
++		dev_warn(vcp->dev,
++			 "resume: RESET_RELEASE(%d) answered %d; waiting for the firmware anyway\n",
++			 arg, ret);
++	for (i = 0; i < 100 && !completion_done(&vcp->ready); i++) {
++		/* Same readiness rule as the cold path: the firmware settles in
++		 * its WFI idle loop (status 0x2, reboot 0x34) and does not always
++		 * raise a mailbox message.  Only trust it when the secure monitor
++		 * accepted the release: a core that never left its old idle loop
++		 * reads exactly the same, and treating that as READY is how an
++		 * earlier build called a deaf VCP healthy.
++		 */
++		if (!ret && assume_ready &&
++		    readl(vcp->core + VCP_CORE_STATUS) == 0x2 &&
++		    readl(vcp->core + VCP_CORE_REBOOT) == 0x34) {
++			vcp_ready(vcp, VCP_TCM_SIZE, true);
++			break;
++		}
++		mdelay(10);
++	}
++	cpuidle_resume_and_unlock();
++
++	if (!completion_done(&vcp->ready))
++		return -ETIMEDOUT;
++	return READ_ONCE(vcp->boot_error);
++}
++
++static int vcp_pm_resume(struct mtk_vcp *vcp)
++{
++	int ret;
++
++	/* Undo the sleep-time watchdog disarm first: every path below needs the
++	 * transport to be usable afterwards.
++	 */
++	if (vcp->wdt_disarmed) {
++		dev_info(vcp->dev,
++			 "resume: wdt cfg=%#x irq=%#x (saved cfg %#x)\n",
++			 readl(vcp->core + 0x34),
++			 readl(vcp->core + VCP_CORE_WDT), vcp->wdt_cfg);
++		writel(BIT(0), vcp->core + VCP_CORE_WDT);
++		enable_irq(vcp->wdt_irq);
++		vcp->wdt_disarmed = false;
++	}
++	if (!vcp->suspended)
++		return 0;
++
++	if (!vcp->pm_halted) {
++		dev_info(vcp->dev,
++			 "resume: core state status=%#x reboot=%#x mon=%#x gipc=%#x spm=%#x\n",
++			 readl(vcp->core + VCP_CORE_STATUS),
++			 readl(vcp->core + VCP_CORE_REBOOT),
++			 readl(vcp->core + 0x80),
++			 readl(vcp->cfg + 0x98), readl(vcp->cfg + 0x94));
++	} else {
++		/* pm_halt=1: clocks and the security window were dropped, so
++		 * restore them before the suspend release.
++		 */
++		ret = clk_bulk_prepare_enable(ARRAY_SIZE(vcp->clocks), vcp->clocks);
++		if (ret)
++			goto failed;
++		ret = pm_runtime_resume_and_get(vcp->dev);
++		if (ret < 0)
++			goto clocks_off;
++		/* Mirror the cold boot clock setup: vcpsel's parent has to be
++		 * driven through vcp26m first and then vcpclk.  The vendor's
++		 * vcp_set_clk() does the same two clk_set_parent() calls for
++		 * exactly this reason ("guarantee status sync").
++		 */
++		ret = clk_set_parent(vcp->clocks[2].clk, vcp->clocks[0].clk);
++		if (ret)
++			goto power_off;
++		ret = clk_set_parent(vcp->clocks[2].clk, vcp->clocks[1].clk);
++		if (ret)
++			goto power_off;
++		if (!no_dapc) {
++			ret = vcp_smc(vcp, VCP_DAPC_CONTROL, 1, 0);
++			if (ret)
++				goto power_off;
++			vcp->security_enabled = true;
++		}
++		vcp->pm_halted = false;
++	}
++
++	ret = vcp_release_suspended(vcp);
++	if (ret) {
++		dev_err(vcp->dev,
++			"resume: firmware did not come back (%d), reboot=%#x status=%#x\n",
++			ret, readl(vcp->core + VCP_CORE_REBOOT),
++			readl(vcp->core + VCP_CORE_STATUS));
++		goto transport_off;
++	}
++	/* The vendor clears this SPM handshake every time the firmware reports
++	 * that it is awake again.
++	 */
++	writel(0xff, vcp->cfg + VCP_SPM_CLR);
++	vcp->suspended = false;
++	dev_info(vcp->dev, "resume: firmware READY after the suspend release\n");
++	return 0;
++
++transport_off:
++	/* Keep the transport down: senders get -EHOSTDOWN instead of timing out
++	 * against a core that never came back.
++	 */
++	mutex_lock(&vcp->send_lock);
++	vcp->tx_enabled = false;
++	mutex_unlock(&vcp->send_lock);
++	vcp_disable_irqs(vcp);
++	vcp->suspended = false;
++	WRITE_ONCE(vcp->offline, true);
++	dev_err(vcp->dev, "resume failed; VCP offline until the next boot\n");
++	return ret;
++
++power_off:
++	pm_runtime_put_sync(vcp->dev);
++clocks_off:
++	clk_bulk_disable_unprepare(ARRAY_SIZE(vcp->clocks), vcp->clocks);
++failed:
++	WRITE_ONCE(vcp->boot_error, ret);
++	vcp->suspended = false;
++	WRITE_ONCE(vcp->offline, true);
++	dev_err(vcp->dev, "resume setup failed: %d; VCP offline until the next boot\n",
++		ret);
++	return ret;
++}
++
++
++static int vcp_pm_notify(struct notifier_block *nb, unsigned long event,
++			 void *unused)
++{
++	struct mtk_vcp *vcp = container_of(nb, struct mtk_vcp, pm_nb);
++
++	switch (event) {
++	case PM_SUSPEND_PREPARE:
++		return vcp_pm_suspend(vcp) ? NOTIFY_BAD : NOTIFY_OK;
++	case PM_POST_SUSPEND:
++		vcp_pm_resume(vcp);
++		return NOTIFY_OK;
++	default:
++		return NOTIFY_DONE;
++	}
 +}
 +
 +static int vcp_suspend(struct device *dev)
 +{
 +	struct mtk_vcp *vcp = dev_get_drvdata(dev);
 +
-+	/* Suspend/resume protocol is not interchangeable with a cold secure boot. */
-+	return vcp->powered ? -EBUSY : 0;
++	/* The notifier above halts the core before the device walk; if it did
++	 * not (a live codec session, or a core that refused to halt), a running
++	 * VCP cannot be frozen and the system suspend has to be refused.
++	 */
++	if (READ_ONCE(vcp->offline))
++		return 0;
++	return vcp->powered && !vcp->suspended ? -EBUSY : 0;
 +}
 +
 +static DEFINE_SIMPLE_DEV_PM_OPS(vcp_pm_ops, vcp_suspend, NULL);
@@ -14374,7 +15113,7 @@
  struct tcpci {
  	struct device *dev;
  
-@@ -45,6 +105,51 @@
+@@ -45,6 +105,59 @@
  	struct tcpc_dev tcpc;
  	struct tcpci_data *data;
  	struct gpio_desc *orientation_gpio;
@@ -14408,6 +15147,14 @@
 +	/* bit0 is set while a transmit awaits its TX alert */
 +	unsigned long tx_pending;
 +	unsigned long tx_deadline;
++	/*
++	 * TX status bits that a context which cannot deliver them read out
++	 * of TCPC_ALERT.  tcpci_set_pd_rx() must read ALERT to see whether a
++	 * received frame is latched, and ALERT is write-1-to-clear, so those
++	 * bits would be lost; the fallback work reports them instead of
++	 * inventing TCPC_TX_FAILED.
++	 */
++	u16 tx_lost;
 +
 +	/* Bounded PD logging: this board has no DYNAMIC_DEBUG. */
 +	unsigned int rx_log_count;
@@ -14426,7 +15173,7 @@
  };
  
  struct tcpci_chip {
-@@ -73,6 +178,81 @@
+@@ -73,6 +186,94 @@
  	return regmap_raw_write(tcpci->regmap, reg, &val, sizeof(u16));
  }
  
@@ -14462,6 +15209,7 @@
 +{
 +	struct tcpci *tcpci = container_of(to_delayed_work(work),
 +					   struct tcpci, tx_fallback);
++	enum tcpm_transmit_status status;
 +
 +	if (tcpci->data->io_lock)
 +		mutex_lock(tcpci->data->io_lock);
@@ -14499,16 +15247,28 @@
 +	if (tcpci->data->io_lock)
 +		mutex_unlock(tcpci->data->io_lock);
 +
-+	dev_warn_ratelimited(tcpci->dev,
-+			     "PD TX: no completion within %d ms, reporting failed\n",
-+			     TCPCI_TX_FALLBACK_MS);
-+	tcpm_pd_transmit_complete(tcpci->port, TCPC_TX_FAILED);
++	if (tcpci->tx_lost) {
++		status = (tcpci->tx_lost & TCPC_ALERT_TX_SUCCESS) ?
++			 TCPC_TX_SUCCESS :
++			 (tcpci->tx_lost & TCPC_ALERT_TX_DISCARDED) ?
++			 TCPC_TX_DISCARDED : TCPC_TX_FAILED;
++		tcpci->tx_lost = 0;
++		dev_info_ratelimited(tcpci->dev,
++				     "PD TX: completion recovered from ALERT read (status %d)\n",
++				     status);
++	} else {
++		dev_warn_ratelimited(tcpci->dev,
++				     "PD TX: no completion within %d ms, reporting failed\n",
++				     TCPCI_TX_FALLBACK_MS);
++		status = TCPC_TX_FAILED;
++	}
++	tcpm_pd_transmit_complete(tcpci->port, status);
 +}
 +
  static int tcpci_check_std_output_cap(struct regmap *regmap, u8 mask)
  {
  	unsigned int reg;
-@@ -212,7 +392,13 @@
+@@ -212,7 +413,13 @@
  		break;
  	}
  
@@ -14523,7 +15283,7 @@
  		reg |= (FIELD_PREP(TCPC_ROLE_CTRL_CC1, TCPC_ROLE_CTRL_CC_RD)
  			| FIELD_PREP(TCPC_ROLE_CTRL_CC2, TCPC_ROLE_CTRL_CC_RD));
  	else
-@@ -221,6 +407,12 @@
+@@ -221,6 +428,12 @@
  	ret = regmap_write(tcpci->regmap, TCPC_ROLE_CTRL, reg);
  	if (ret < 0)
  		return ret;
@@ -14536,7 +15296,7 @@
  	return regmap_write(tcpci->regmap, TCPC_COMMAND,
  			    TCPC_CMD_LOOK4CONNECTION);
  }
-@@ -250,6 +442,17 @@
+@@ -250,6 +463,17 @@
  	return 0;
  }
  
@@ -14554,7 +15314,7 @@
  static int tcpci_set_polarity(struct tcpc_dev *tcpc,
  			      enum typec_cc_polarity polarity)
  {
-@@ -301,13 +504,29 @@
+@@ -301,13 +525,29 @@
  		reg |= FIELD_PREP(TCPC_ROLE_CTRL_CC1, TCPC_ROLE_CTRL_CC_OPEN);
  	else
  		reg |= FIELD_PREP(TCPC_ROLE_CTRL_CC2, TCPC_ROLE_CTRL_CC_OPEN);
@@ -14587,7 +15347,7 @@
  }
  
  static int tcpci_set_orientation(struct tcpc_dev *tcpc,
-@@ -315,6 +534,7 @@
+@@ -315,6 +555,7 @@
  {
  	struct tcpci *tcpci = tcpc_to_tcpci(tcpc);
  	unsigned int reg;
@@ -14595,7 +15355,7 @@
  
  	if (tcpci->orientation_gpio)
  		return gpiod_set_value_cansleep(tcpci->orientation_gpio,
-@@ -332,8 +552,35 @@
+@@ -332,8 +573,35 @@
  		break;
  	}
  
@@ -14633,7 +15393,7 @@
  }
  
  static void tcpci_set_partner_usb_comm_capable(struct tcpc_dev *tcpc, bool capable)
-@@ -484,6 +731,17 @@
+@@ -484,6 +752,17 @@
  	unsigned int reg = 0;
  	int ret;
  
@@ -14651,7 +15411,7 @@
  	if (enable) {
  		reg = TCPC_RX_DETECT_SOP | TCPC_RX_DETECT_HARD_RESET;
  		if (tcpci->data->cable_comm_capable)
-@@ -491,9 +749,79 @@
+@@ -491,9 +770,89 @@
  	}
  
  	tcpci->rx_type_mask = reg;
@@ -14691,10 +15451,20 @@
 +			 * tcpci_irq() consume it; tcpci_rearm_rx() puts the
 +			 * bit back after the buffer is released.
 +			 */
-+			if (!tcpci_read16(tcpci, TCPC_ALERT, &alert) &&
-+			    (alert & TCPC_ALERT_RX_STATUS)) {
-+				latched = true;
-+				break;
++			if (!tcpci_read16(tcpci, TCPC_ALERT, &alert)) {
++				/*
++				 * This read has already cleared the bit (ALERT
++				 * is write-1-to-clear), so keep any TX status
++				 * here for the fallback work instead of losing
++				 * the frame's completion.
++				 */
++				tcpci->tx_lost |= alert & (TCPC_ALERT_TX_SUCCESS |
++							   TCPC_ALERT_TX_FAILED |
++							   TCPC_ALERT_TX_DISCARDED);
++				if (alert & TCPC_ALERT_RX_STATUS) {
++					latched = true;
++					break;
++				}
 +			}
 +			ret = regmap_write(tcpci->regmap, TCPC_RX_DETECT, reg);
 +			if (ret < 0)
@@ -14734,7 +15504,7 @@
  
  	return 0;
  }
-@@ -569,15 +897,27 @@
+@@ -569,15 +928,27 @@
  	return 0;
  }
  
@@ -14764,7 +15534,7 @@
  	/**
  	 * TCPCI spec forbids direct access of TCPC_TX_DATA.
  	 * But, since some of the chipsets offer this capability,
-@@ -600,6 +940,7 @@
+@@ -600,6 +971,7 @@
  
  		pos += cnt;
  		ret = regmap_raw_write(tcpci->regmap, TCPC_TX_BYTE_CNT, buf, pos);
@@ -14772,7 +15542,7 @@
  		if (ret < 0)
  			return ret;
  	} else {
-@@ -619,18 +960,133 @@
+@@ -619,18 +991,139 @@
  	}
  
  	/* nRetryCount is 3 in PD2.0 spec where 2 in PD3.0 spec */
@@ -14861,23 +15631,25 @@
 +	mutex_lock(&tcpci->tx_lock);
 +	tcpci->discard_retries = 0;
 +
++	/*
++	 * Arm the completion bookkeeping BEFORE the kick.  tcpci_irq()
++	 * reads ALERT and samples tx_seq before it takes tx_lock, so a TX
++	 * status that arrives microseconds after the TRANSMIT write would
++	 * otherwise be sampled with the previous generation and dropped as
++	 * stale -- the frame is on the wire, its completion is thrown away
++	 * and only the fallback watchdog ever reports it.
++	 */
++	set_bit(0, &tcpci->tx_pending);
++	tcpci->tx_seq++;
++	tcpci->tx_deadline = jiffies + msecs_to_jiffies(TCPCI_TX_FALLBACK_MS);
++	tcpci->tx_lost = 0;
++
 +	t0 = ktime_get();
 +	ret = tcpci_pd_transmit_unlocked(tcpc, type, msg, negotiated_rev);
 +	if (tcpci_debug)
 +		dev_info_ratelimited(tcpci->dev, "tx: kick path %lld us\n",
 +				     ktime_us_delta(ktime_get(), t0));
 +	if (!ret) {
-+		/*
-+		 * The kick went out: guarantee tcpm hears a final status even
-+		 * if the chip's TX alert is lost (or the frame sits in a TX
-+		 * buffer that never drains).  Armed under tx_lock so a
-+		 * concurrent tcpci_irq() cannot complete the transmit between
-+		 * the kick and this arm and then be overridden by the timer.
-+		 */
-+		set_bit(0, &tcpci->tx_pending);
-+		tcpci->tx_seq++;
-+		tcpci->tx_deadline = jiffies +
-+				     msecs_to_jiffies(TCPCI_TX_FALLBACK_MS);
 +		/*
 +		 * A watchdog left over from an earlier kick re-arms itself
 +		 * for the new deadline when it runs (see
@@ -14886,6 +15658,10 @@
 +		 */
 +		schedule_delayed_work(&tcpci->tx_fallback,
 +				      msecs_to_jiffies(TCPCI_TX_FALLBACK_MS));
++	} else {
++		/* Nothing went out: withdraw the bookkeeping again. */
++		clear_bit(0, &tcpci->tx_pending);
++		tcpci->tx_seq++;
 +	}
 +
 +	mutex_unlock(&tcpci->tx_lock);
@@ -14906,7 +15682,7 @@
  static bool tcpci_cable_comm_capable(struct tcpc_dev *tcpc)
  {
  	struct tcpci *tcpci = tcpc_to_tcpci(tcpc);
-@@ -715,15 +1171,72 @@
+@@ -715,15 +1208,72 @@
  	return 0;
  }
  
@@ -14979,7 +15755,7 @@
  
  process_status:
  	/*
-@@ -741,12 +1254,17 @@
+@@ -741,12 +1291,17 @@
  		regmap_read(tcpci->regmap, TCPC_POWER_STATUS_MASK, &raw);
  		/*
  		 * If power status mask has been reset, then the TCPC
@@ -15001,7 +15777,7 @@
  	}
  
  	if (status & TCPC_ALERT_RX_STATUS) {
-@@ -755,6 +1273,126 @@
+@@ -755,6 +1310,126 @@
  		enum tcpm_transmit_type rx_type;
  		u16 header;
  
@@ -15128,7 +15904,7 @@
  		regmap_read(tcpci->regmap, TCPC_RX_BYTE_CNT, &cnt);
  		/*
  		 * 'cnt' corresponds to READABLE_BYTE_COUNT in section 4.4.14
-@@ -770,6 +1408,10 @@
+@@ -770,6 +1445,10 @@
  		tcpci_read16(tcpci, TCPC_RX_HDR, &header);
  		msg.header = cpu_to_le16(header);
  
@@ -15139,7 +15915,7 @@
  		if (WARN_ON(payload_cnt > sizeof(msg.payload)))
  			payload_cnt = sizeof(msg.payload);
  
-@@ -779,7 +1421,7 @@
+@@ -779,7 +1458,7 @@
  
  		ret = regmap_read(tcpci->regmap, TCPC_RX_BUF_FRAME_TYPE, &rx_type);
  		if (ret)
@@ -15148,7 +15924,7 @@
  
  		/* Read complete, clear RX status alert bit */
  		tcpci_write16(tcpci, TCPC_ALERT, TCPC_ALERT_RX_STATUS);
-@@ -789,6 +1431,25 @@
+@@ -789,6 +1468,25 @@
  			tcpm_pd_receive(tcpci->port, &msg, rx_type);
  	}
  
@@ -15174,7 +15950,7 @@
  	if (tcpci->data->vbus_vsafe0v && (status & TCPC_ALERT_EXTENDED_STATUS)) {
  		ret = regmap_read(tcpci->regmap, TCPC_EXTENDED_STATUS, &raw);
  		if (!ret && (raw & TCPC_EXTENDED_STATUS_VSAFE0V))
-@@ -798,18 +1459,86 @@
+@@ -798,18 +1496,86 @@
  	if (status & TCPC_ALERT_RX_HARD_RST)
  		tcpm_pd_hard_reset(tcpci->port);
  
@@ -15267,7 +16043,7 @@
  	return IRQ_RETVAL(irq_ret);
  }
  EXPORT_SYMBOL_GPL(tcpci_irq);
-@@ -854,6 +1583,8 @@
+@@ -854,6 +1620,8 @@
  	tcpci->dev = dev;
  	tcpci->data = data;
  	tcpci->regmap = data->regmap;
@@ -15276,7 +16052,7 @@
  
  	tcpci->tcpc.init = tcpci_init;
  	tcpci->tcpc.get_vbus = tcpci_get_vbus;
-@@ -861,6 +1592,7 @@
+@@ -861,6 +1629,7 @@
  	tcpci->tcpc.set_cc = tcpci_set_cc;
  	tcpci->tcpc.apply_rc = tcpci_apply_rc;
  	tcpci->tcpc.get_cc = tcpci_get_cc;
@@ -15284,7 +16060,7 @@
  	tcpci->tcpc.set_polarity = tcpci_set_polarity;
  	tcpci->tcpc.set_vconn = tcpci_set_vconn;
  	tcpci->tcpc.start_toggling = tcpci_start_toggling;
-@@ -908,6 +1640,7 @@
+@@ -908,6 +1677,7 @@
  
  void tcpci_unregister_port(struct tcpci *tcpci)
  {
@@ -16718,7 +17494,26 @@
  static int tcpm_set_pwr_role(struct tcpm_port *port, enum typec_role role)
  {
  	int ret;
-@@ -4213,6 +4403,22 @@
+@@ -4198,10 +4388,15 @@
+ 		}
+ 
+ 		/*
+-		 * If both ends believe to be DFP/host, we have a data role
+-		 * mismatch.
++		 * Both ends claiming DFP/host is the only real mismatch: two
++		 * ports that both believe they are the host cannot talk to
++		 * each other.  Two UFPs are not an error -- a dock that feeds
++		 * us power and then asks for a DR_Swap is still a UFP until
++		 * that swap completes, and treating it as a mismatch reset the
++		 * port (ERROR_RECOVERY -> PORT_RESET, partner hard reset) on
++		 * every attach.
+ 		 */
+-		if (!!(le16_to_cpu(msg->header) & PD_HEADER_DATA_ROLE) ==
++		if ((le16_to_cpu(msg->header) & PD_HEADER_DATA_ROLE) &&
+ 		    (port->data_role == TYPEC_HOST) && rx_sop_type == TCPC_TX_SOP) {
+ 			tcpm_log(port,
+ 				 "Data role mismatch, initiating error recovery");
+@@ -4213,6 +4408,22 @@
  				tcpm_pd_data_request(port, msg, rx_sop_type);
  			else
  				tcpm_pd_ctrl_request(port, msg, rx_sop_type);
@@ -16741,7 +17536,7 @@
  		}
  	}
  
-@@ -4438,6 +4644,7 @@
+@@ -4438,6 +4649,7 @@
  	unsigned int i, j, max_src_mv = 0, min_src_mv = 0, max_mw = 0,
  		     max_mv = 0, src_mw = 0, src_ma = 0, max_snk_mv = 0,
  		     min_snk_mv = 0;
@@ -16749,7 +17544,7 @@
  	int ret = -EINVAL;
  
  	port->pps_data.supported = false;
-@@ -4445,6 +4652,23 @@
+@@ -4445,6 +4657,23 @@
  	power_supply_changed(port->psy);
  
  	/*
@@ -16773,7 +17568,7 @@
  	 * Select the source PDO providing the most power which has a
  	 * matchig sink cap.
  	 */
-@@ -4475,6 +4699,18 @@
+@@ -4475,6 +4704,18 @@
  			continue;
  		}
  
@@ -16792,7 +17587,7 @@
  		switch (type) {
  		case PDO_TYPE_FIXED:
  		case PDO_TYPE_VAR:
-@@ -4938,7 +5174,10 @@
+@@ -4938,7 +5179,10 @@
  	if (enable && port->vbus_charge)
  		return -EINVAL;
  
@@ -16804,7 +17599,7 @@
  
  	ret = port->tcpc->set_vbus(port->tcpc, enable, port->vbus_charge);
  	if (ret < 0)
-@@ -5045,7 +5284,8 @@
+@@ -5045,7 +5289,8 @@
  	 * chapter 4.5.2.2.8.1 (Attached.SRC Requirements)
  	 * Enable VCONN only if the non-RD port is set to RA.
  	 */
@@ -16814,7 +17609,7 @@
  	    (polarity == TYPEC_POLARITY_CC2 && port->cc1 == TYPEC_CC_RA)) {
  		ret = tcpm_set_vconn(port, true);
  		if (ret < 0)
-@@ -5061,7 +5301,7 @@
+@@ -5061,7 +5306,7 @@
  	if (ret < 0)
  		goto out_disable_vbus;
  
@@ -16823,7 +17618,7 @@
  		ret = port->tcpc->set_pd_rx(port->tcpc, true);
  		if (ret < 0)
  			goto out_disable_mux;
-@@ -5155,6 +5395,7 @@
+@@ -5155,6 +5400,7 @@
  	tcpm_typec_disconnect(port);
  	port->attached = false;
  	port->pd_capable = false;
@@ -16831,7 +17626,7 @@
  	port->pps_data.supported = false;
  	tcpm_set_partner_usb_comm_capable(port, false);
  
-@@ -5225,7 +5466,7 @@
+@@ -5225,7 +5471,7 @@
  	tcpm_enable_auto_vbus_discharge(port, true);
  
  	ret = tcpm_set_roles(port, true, TYPEC_STATE_USB,
@@ -16840,7 +17635,7 @@
  	if (ret < 0)
  		return ret;
  
-@@ -5255,7 +5496,7 @@
+@@ -5255,7 +5501,7 @@
  		return 0;
  
  	role = tcpm_port_is_sink(port) ? TYPEC_SINK : TYPEC_SOURCE;
@@ -16849,7 +17644,7 @@
  				       : tcpm_data_role_for_source(port);
  
  	if (tcpm_port_is_audio(port))
-@@ -5501,8 +5742,14 @@
+@@ -5501,8 +5747,14 @@
  
  	case SRC_ATTACHED:
  		ret = tcpm_src_attach(port);
@@ -16865,7 +17660,7 @@
  		break;
  	case SRC_STARTUP:
  		opmode =  tcpm_get_pwr_opmode(tcpm_rp_cc(port));
-@@ -5515,11 +5762,14 @@
+@@ -5515,11 +5767,14 @@
  		port->rx_msgid = -1;
  		port->rx_msgid_prime = -1;
  		port->explicit_contract = false;
@@ -16882,7 +17677,7 @@
  			tcpm_set_state(port, SRC_READY, 0);
  			break;
  		}
-@@ -5555,6 +5805,17 @@
+@@ -5555,6 +5810,17 @@
  		break;
  	case SRC_SEND_CAPABILITIES_TIMEOUT:
  		/*
@@ -16900,7 +17695,36 @@
  		 * Error recovery for a PD_DATA_SOURCE_CAP reply timeout.
  		 *
  		 * PD 2.0 sinks are supposed to accept src-capabilities with a
-@@ -6128,7 +6389,7 @@
+@@ -5857,8 +6123,26 @@
+ 				upcoming_state = hard_reset_state(port);
+ 		}
+ 
+-		tcpm_set_state(port, upcoming_state,
+-			       port->timings.sink_wait_cap_time);
++		/*
++		 * Ask for the capabilities instead of waiting out tSinkWaitCap
++		 * for the source to announce them on its own.
++		 *
++		 * The OPD2407 dock announces Source_Capabilities ~300 ms after
++		 * VBUS and then treats the Request that answers that
++		 * announcement as a protocol error: it hard resets instead of
++		 * acknowledging the Request, the port starts over and the same
++		 * thing happens again.  Capabilities that answer a
++		 * Get_Source_Cap come from the source's request/response path
++		 * and are answered normally, so get them that way.  Only the
++		 * wait before asking is shortened here; the answer still gets
++		 * the full tSinkWaitCap in SNK_WAIT_CAPABILITIES_TIMEOUT.
++		 */
++		if (upcoming_state == SNK_WAIT_CAPABILITIES_TIMEOUT)
++			tcpm_set_state(port, upcoming_state,
++				       PD_T_SENDER_RESPONSE);
++		else
++			tcpm_set_state(port, upcoming_state,
++				       port->timings.sink_wait_cap_time);
+ 		break;
+ 	case SNK_WAIT_CAPABILITIES_TIMEOUT:
+ 		/*
+@@ -6128,7 +6412,7 @@
  		if (port->pd_capable)
  			tcpm_set_charge(port, false);
  		tcpm_set_roles(port, port->self_powered, TYPEC_STATE_USB, TYPEC_SINK,
