@@ -8,7 +8,8 @@
 > systemd 六单元 `WatchdogSec=0`）、SPMI 2.0 与 PMIC keys 中断、GPU runtime 下电（MFG 供电域）、
 > PD PPS/AVS 合同不再误跑 BC1.2（扩展坞 USB2）、sink PDO 增加 9 V/2 A 且 probe 阶段写 14.5 V
 > VBUS OVP、TCPCI TX 兜底 480→150 ms、IMU/ALS/磁力计/霍尔与 WiFi EMI 转储并入主仓。
-> `vcp/` 与 `vaapi/` 由 VENC 会话维护，本基线未改动。
+> 硬件编解码的 VENC/硬编部分此前由独立会话推进，该会话已于 2026-12-04 结束；
+> 编码侧仍缺 V4L2 M2M 前端（见 `../docs/status.md`），本基线未包含相关产物。
 
 ```text
 output/
