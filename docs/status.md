@@ -20,6 +20,7 @@
 | 内存与 swap | 可用 | `opd-zram.service` 开机创建 4 GiB（上限 RAM 75%）lz4 zram0、`swapon -p 100`，并设 `vm.swappiness=100`/`page-cluster=0`；实测 `swapon --show` 为 `/dev/zram0 4G PRIO 100`、`Swap 4095 MB`。模块或 `mkswap`/`swapon` 失败只记日志，不影响启动 |
 | CPU 调度与亲和性 | 可用（可选启用） | `opd-sched` 守护进程按 TOML 白名单接管进程；默认 `/etc/opd/sched.toml` 全部规则 `enabled=false`，不改变任何进程 |
 | 手写笔 | 可用 | OnePlus Pencil 支持 BLE 配对、电量上报及侧键通过 `uinput` 映射 |
+| 人脸解锁（前摄） | 可用 | `opdface` 用 YuNet + SFace + OCEC 做识别与眨眼活体，PAM 接入 `sudo`、KDE 锁屏与 plasmalogin，认证成功同时解锁 KWallet；对外提供 fprintd 兼容的 `net.reactivated.Fprint`，见 [`face-unlock.md`](face-unlock.md) |
 | 摄像头 | 部分可用 | 前后摄均可输出 3264×2448 @ 30 fps 画面并完成自动对焦，适配 libcamera / PipeWire / `plasma-camera`；暂不支持双摄并发 |
 | 传感器（IMU/ALS/霍尔/磁力计） | 可用 | `opd-sensors.ko`：BMI3xy（SCP SPI1）提供加速度/陀螺/温度，STK37660（SCP I2C3）提供环境光与 RGB，MXG4300（SCP I2C0 `0x0c`）提供三轴磁场（IIO `mxg4300`，Gauss）；MHA100KN 霍尔（GPIO 513）上报 `SW_LID`，`opd-powerkey` 负责合盖关背光、开盖亮屏。KWin 需把 `autoRotation` 设为 `Always`、`automaticBrightness` 设为 `true`（`~/.config/kwinoutputconfig.json`） |
 | 闪光灯 | 不支持 | vendor overlay 有 `flashlights_dunhuang` + `flash@0`，mainline 无该驱动、主 DTS 未移植 |
@@ -107,6 +108,12 @@ softdep btmtkbeif pre: mt7921soc
 r236 上按失败顺序复验通过（2026-12-04）：坞不带电接入并枚举完成后插上坞供电，下一次轮询触发 PR_Swap，约 2 s 内完成 9 V/2 A 合同，实测 8.79 V / 1.09 A，USB2 hub、鼠标、`1a86:8095` hub、读卡器与 USB3 hub + NVMe 全部在线。PR_Swap 后 tcpm 会做一次 Hard Reset 重新协商，期间出现过一次 `ERROR_RECOVERY`，随后自行恢复。坞掉电时会主动断开 CC，脚本随之回到 source 继续轮询。
 
 旧版本的 `tcpc_dump`/`usbsw_clear` 路径在 r235 重建后失效（属性挂到 MFD 子设备 `mt6375-charger.0.auto`），脚本已改为先探平台设备、再回退 i2c `5-0034`。早期“接 PD 电源后 USB 2.0 失效”的根因是 PPS/AVS 合同被误判成 legacy、跑 BC1.2 抢走 D+/D-，`e5527f2` 修复后复验正常。
+
+### 人脸解锁的安全边界
+
+前摄是普通 RGB 传感器，眨眼活体可以挡住静态照片，但挡不住对着屏幕播放的本人视频。登录口令为了让 `pam_kwallet5` 能解锁钱包，以明文存放在 `/var/lib/opdface/<user>.secret`（root 0600）。
+
+PAM 栈保留了 `pam_unix` 兜底：人脸失败或引擎不可用时仍可输入密码，不会把用户锁在门外；`pam_faillock` 的失败计数目前只覆盖密码路径。详见 [`face-unlock.md`](face-unlock.md)。
 
 ### 系统休眠（suspend）与功耗管理
 

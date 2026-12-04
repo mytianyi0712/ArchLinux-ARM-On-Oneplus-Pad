@@ -1,0 +1,17 @@
+[Unit]
+Description=OPD2407 前摄人脸认证的 fprintd 兼容 D-Bus 服务
+After=opdface.service dbus.service
+Requires=opdface.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/lib/opdface/opdface-fprint.py
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/opdface
+
+[Install]
+WantedBy=multi-user.target

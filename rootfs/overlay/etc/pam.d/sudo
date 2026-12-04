@@ -1,0 +1,8 @@
+#%PAM-1.0
+# 与发行版默认 sudo 的唯一差别：先用前摄做人脸认证，命中即 sufficient
+# 短路（不再要求密码）；未命中或不满足活体时继续走 system-auth 的密码路径。
+auth		sufficient	pam_face.so timeout=6
+auth		include		system-auth
+account		include		system-auth
+session		include		system-auth
+session		optional	pam_systemd.so class=none

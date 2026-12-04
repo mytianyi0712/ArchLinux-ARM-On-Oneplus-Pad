@@ -1,0 +1,3 @@
+#!/bin/sh
+# opdface 命令行入口；实际实现见 /usr/lib/opdface/opdface.py。
+exec /usr/bin/python3 /usr/lib/opdface/opdface.py "$@"

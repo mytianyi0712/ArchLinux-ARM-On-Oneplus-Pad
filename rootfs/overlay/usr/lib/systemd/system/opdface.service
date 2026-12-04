@@ -1,0 +1,25 @@
+[Unit]
+Description=OPD2407 前摄人脸认证引擎
+Documentation=file:/usr/lib/opdface/opdface.py
+After=systemd-udevd.service
+# 前摄只在认证时打开，服务本身不占设备
+
+[Service]
+Type=simple
+RuntimeDirectory=opdface
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/python3 /usr/lib/opdface/opdface.py serve
+Restart=on-failure
+RestartSec=2
+# 摄像头与模型读取需要 root；认证结果经 0600 unix socket 交给 PAM
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/run/opdface /var/lib/opdface
+DeviceAllow=/dev/dma_heap/* rw
+DeviceAllow=/dev/media* rw
+DeviceAllow=/dev/video* rw
+
+[Install]
+WantedBy=multi-user.target

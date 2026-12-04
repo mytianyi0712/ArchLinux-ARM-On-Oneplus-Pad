@@ -18,9 +18,15 @@ rootfs/overlay/
 ├── etc/environment            PAM 登录会话环境（含 LIBVA_DRIVER_NAME=v4l2）
 ├── etc/environment.d/         systemd 用户单元的 VA-API 驱动选择
 ├── etc/chromium-flags.conf    Chromium 的 Wayland/输入法/VCP 硬解 feature flags
+├── etc/pam.d/                 sudo / KDE 锁屏 / plasmalogin 的前摄人脸接线
+├── etc/dbus-1/system.d/       net.reactivated.Fprint（人脸冒充指纹）总线策略
+├── usr/lib/opdface/           人脸认证引擎、fprintd 兼容层与模型下载脚本
 ├── usr/local/sbin/            硬件初始化、GPU/Wi-Fi/蓝牙守护与自检脚本
 └── root/                      启动整机自检（opd-boot-check.sh）与相机脚本
 ```
+
+`src/pam_face/` 是 `pam_face.so` 的源码，在设备上 `make && make install` 安装到
+`/usr/lib/security/`；人脸认证的整体说明见 [`../docs/face-unlock.md`](../docs/face-unlock.md)。
 
 ---
 
