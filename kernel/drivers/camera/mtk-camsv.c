@@ -277,6 +277,15 @@ MODULE_PARM_DESC(inner_addr, "1 = also program the inner WDMA address/stride");
 static int park;
 module_param(park, int, 0444);
 MODULE_PARM_DESC(park, "debug: park the WDMA on a driver buffer before stopping");
+/*
+ * Some boots leave the block in a state where the first arm never raises a
+ * pass1-done: the frame arrives but the WDMA only reports OVRUN, so vb2 waits
+ * forever and the camera looks dead until the next stop (or a reboot).  Wait
+ * this long for the first frame, then reset and arm once more.  0 disables.
+ */
+static int first_frame_ms = 500;
+module_param(first_frame_ms, int, 0644);
+MODULE_PARM_DESC(first_frame_ms, "ms to wait for the first frame before re-arming (0=off)");
 static int buf_skip;
 module_param(buf_skip, int, 0444);
 MODULE_PARM_DESC(buf_skip, "1 = buf_queue returns immediately (feeding-path bisection)");
@@ -657,6 +666,18 @@ static void mtk_camsv_hw_vf_on(struct mtk_camsv *priv, dma_addr_t addr)
 		 &addr, readl(priv->base + CAMSVCENTRAL_SEN_MODE),
 		 readl(priv->base + CAMSVCENTRAL_VF_CON));
 	msleep(150);
+}
+
+static int camsv_wait_first_frame(struct mtk_camsv *priv, int ms)
+{
+	unsigned long deadline = jiffies + msecs_to_jiffies(ms);
+
+	while (time_before(jiffies, deadline)) {
+		if (READ_ONCE(priv->frames))
+			return 0;
+		usleep_range(2000, 3000);
+	}
+	return -ETIMEDOUT;
 }
 
 static void mtk_camsv_hw_toggle_db(struct mtk_camsv *priv)
@@ -1713,6 +1734,49 @@ static int mtk_camsv_start_streaming(struct vb2_queue *q, unsigned int count)
 			 priv->width, priv->height);
 	}
 
+	/*
+	 * A first arm that never completes passes no frames to vb2, so the
+	 * client blocks in DQBUF and the camera looks dead until the next
+	 * close (which sets TG_MODE_OFF) or a reboot.  Reset and arm once
+	 * more; if the hardware still does not deliver, fail the start so
+	 * userspace can retry instead of waiting forever.
+	 */
+	if (hw_steps > 5 && first_frame_ms > 0 &&
+	    camsv_wait_first_frame(priv, first_frame_ms)) {
+		dev_warn(priv->dev,
+			 "start: no frame in %d ms (sen 0x%08x vf 0x%08x dma_en 0x%08x done 0x%08x err 0x%08x), re-arming\n",
+			 first_frame_ms,
+			 readl(priv->base + CAMSVCENTRAL_SEN_MODE),
+			 readl(priv->base + CAMSVCENTRAL_VF_CON),
+			 readl(priv->base + CAMSVCENTRAL_DMA_EN_IMG),
+			 readl(priv->base + CAMSVCENTRAL_DONE_STATUS),
+			 readl(priv->inner_base + CAMSVCENTRAL_ERR_STATUS));
+		mtk_camsv_irqs_disable(priv);
+		hwret = mtk_camsv_hw_stop(priv);
+		if (hwret)
+			dev_warn(priv->dev, "start: re-arm stop failed: %d\n",
+				 hwret);
+		ret = mtk_camsv_hw_program(priv, buf->dma,
+					   min_t(int, hw_steps, 5));
+		if (ret) {
+			dev_err(priv->dev,
+				"start: re-arm programming failed: %d\n", ret);
+			goto err_stream;
+		}
+		priv->frames = 0;
+		priv->last_done = 0;
+		priv->last_err = 0;
+		mtk_camsv_irqs_enable(priv);
+		mtk_camsv_hw_vf_on(priv, buf->dma);
+		if (camsv_wait_first_frame(priv, first_frame_ms)) {
+			dev_err(priv->dev,
+				"start: still no frame after re-arm, returning -EIO\n");
+			ret = -EIO;
+			goto err_stream;
+		}
+		dev_info(priv->dev, "start: first frame recovered after re-arm\n");
+	}
+
 	if (park) {
 		ret = mtk_camsv_park_get(priv);
 		if (ret)
@@ -1723,6 +1787,22 @@ static int mtk_camsv_start_streaming(struct vb2_queue *q, unsigned int count)
 
 	camsv_af_start(priv);
 	return 0;
+
+err_stream:
+	if (priv->pipe_started) {
+		v4l2_subdev_disable_streams(&priv->subdev, CAMSV_PAD_SRC,
+					    BIT(0));
+		video_device_pipeline_stop(&priv->vdev);
+		priv->pipe_started = false;
+	}
+	mtk_camsv_irqs_disable(priv);
+	hwret = stop_hw ? mtk_camsv_hw_stop(priv) : 0;
+	if (hwret)
+		dev_err(priv->dev, "start error: CAMSV stop failed: %d\n",
+			hwret);
+	mtk_camsv_return_buffers(priv, VB2_BUF_STATE_QUEUED);
+	pm_runtime_put_sync(priv->dev);
+	return ret;
 
 err_pipeline:
 	video_device_pipeline_stop(&priv->vdev);
