@@ -1,9 +1,10 @@
 # 前摄人脸解锁
 
-OPD2407 没有指纹，也没有 TPM。这里用前摄做一套人脸认证，覆盖两个入口：
+OPD2407 没有指纹，也没有 TPM。这里用前摄做一套人脸认证，覆盖三个入口：
 
 - `sudo`（以及任何走 PAM 的提权）；
-- KDE 锁屏（kscreenlocker）。
+- KDE 锁屏（kscreenlocker 的 `kde-face`）；
+- 登录界面（plasmalogin）。
 
 密钥环暂不在这条链里：`pam_kwallet5` 的实现写死钱包名 `kdewallet`，而这台机器的
 钱包叫 `Default Keyring`，创建时又是空密码（KWallet 自己就会打开），把口令塞进
@@ -78,11 +79,12 @@ KScreenLocker 6.8 在解锁时会并行拉起三个 PAM 服务：`kde`（密码�
 “人脸”入口就会自动出现，并在锁屏后自动尝试前摄认证；`kde` 与 `kde-fingerprint`
 保持发行版原样，密码解锁不会去开摄像头。
 
-### 登录界面（可选）
+### 登录界面
 
-`/etc/pam.d/plasmalogin` 也可以照同样思路在 `include system-login` 之前加一行
-`auth sufficient pam_face.so timeout=6`，登录界面就能直接刷脸。这一项默认没有启用
-（仓库 overlay 不含该文件），因为改坏了会挡住登录；确认密码登录仍正常后再自己加。
+`etc/pam.d/plasmalogin` 在 `auth include system-login` 之前加了一行
+`auth sufficient pam_face.so timeout=10`，所以注销/开机后的登录界面也能刷脸；
+没命中或超时会落回密码，和以前一样。发行版原文件在 `/usr/lib/pam.d/plasmalogin`，
+要撤掉就删掉 `/etc/pam.d/plasmalogin`。
 
 ## fprintd 兼容接口
 

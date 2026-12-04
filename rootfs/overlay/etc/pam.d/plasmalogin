@@ -1,0 +1,23 @@
+#%PAM-1.0
+
+# SPDX-License-Identifier: CC0-1.0
+# SPDX-FileCopyrightText: none
+#
+# 在发行版原有栈前面加一行前摄人脸：命中即 sufficient 短路，不再验密码；
+# 没命中/超时/引擎不可用时落回 system-login 的密码路径。要撤掉这行就恢复
+# /usr/lib/pam.d/plasmalogin（或删掉 /etc/pam.d/plasmalogin）。
+
+auth        sufficient  pam_face.so             timeout=10
+auth        include     system-login
+-auth       optional    pam_gnome_keyring.so
+-auth       optional    pam_kwallet5.so
+
+account     include     system-login
+
+password    include     system-login
+-password   optional    pam_gnome_keyring.so    use_authtok
+
+session     optional    pam_keyinit.so          force revoke
+session     include     system-login
+-session    optional    pam_gnome_keyring.so    auto_start
+-session    optional    pam_kwallet5.so         auto_start
