@@ -1,8 +1,8 @@
 # 硬件支持状态
 
-本文档记录当前基线版本（**r221**，热管理增量；内核 `Image` 仍为 Linux 7.3.4 r206，UEFI FD r214）在 OPD2407 上的各子系统支持情况、核心验证结论以及已知遗留问题。
+本文档记录当前基线版本（**r235-s2idle**，2026-12-03：s2idle 默认可用、SPMI 2.0 + PMIC keys 中断、MFG 供电域下电；内核 Linux 7.3.4 r235，UEFI FD 仍为 r214）在 OPD2407 上的各子系统支持情况、核心验证结论以及已知遗留问题。
 
-> 2026-12-01 第二轮审计修复已上机 `boot_b`（Image `ab7acce…`、DTB `86ae86d1…`）；下表 ZRAM 与显示默认 60 Hz 按新镜像实测/落地口径记录，`output/` 发布产物仍以 r221/r206 为准，差异见 `../审计-代码缺陷.md` §21。
+> 2026-12-01 第二轮审计修复已上机 `boot_b`（Image `ab7acce…`）；2026-12-03 的 s2idle/SPMI 配方在设备上连续睡 370 s/100 s 验收。下表 ZRAM 与显示默认 60 Hz 按新镜像实测/落地口径记录；`output/` 里仍是 r224-audit 产物，尚未回灌这之后的内核，差异见 `../审计-代码缺陷.md` §22。
 
 ## 子系统支持矩阵
 
@@ -24,8 +24,8 @@
 | 传感器（IMU/ALS/霍尔/磁力计） | 可用 | `opd-sensors.ko`：BMI3xy（SCP SPI1）提供加速度/陀螺/温度，STK37660（SCP I2C3）提供环境光与 RGB，MXG4300（SCP I2C0 `0x0c`）提供三轴磁场（IIO `mxg4300`，Gauss）；MHA100KN 霍尔（GPIO 513）上报 `SW_LID`，`opd-powerkey` 负责合盖关背光、开盖亮屏。KWin 需把 `autoRotation` 设为 `Always`、`automaticBrightness` 设为 `true`（`~/.config/kwinoutputconfig.json`） |
 | 闪光灯 | 不支持 | vendor overlay 有 `flashlights_dunhuang` + `flash@0`，mainline 无该驱动、主 DTS 未移植 |
 | 振动 / NFC | 无硬件 | 本机生效 overlay（e01-id1）无 haptic/NFC 节点；`mt6368_vibr` 用作后摄 AF 电源，手机变体的 AW86927/SN220T 不适用 |
-| USB-C 扩展坞 | 部分可用 | 平板供电模式（source + host）下键鼠与 NVMe 硬盘正常；接入 PD 电源后 USB 2.0 端口会失效 |
-| 充电 | 部分可用 | 支持原厂 5 V 充电；9 V PD 与 SuperVOOC 暂不可用 |
+| USB-C 扩展坞 | 部分可用 | 平板供电模式（source + host）下键鼠与 NVMe 硬盘正常；接入 PD 电源后 USB 2.0 端口会失效。`e5527f2` 修正了 PPS/AVS 合同被误判成 legacy 而跑 BC1.2 抢走 D+/D- 的问题，待复验 |
+| 充电 | 部分可用 | 支持原厂 5 V 充电；9 V PD 已加入 sink PDO 并在 probe 阶段写 14.5 V 输入 OVP，待上机验证（带 USB 通信位的数据设备仍被限在 5 V）；SuperVOOC 暂不可用 |
 | 电量计 | 可用 | 采用原厂 ZCV 查表、IR 内阻补偿与库仑计数，电量读数与电压匹配 |
 | 关机 | 可用 | 通过 PSCI 实现完整掉电；若关机时仍插着充电线，PMIC 会按充电逻辑重新拉起开机 |
 | 系统休眠（suspend） | 可用 | s2idle：睡眠前解绑 gadget UDC、halt VCP，唤醒后重载 TCM 重新放核；超过 3 分钟的睡眠依赖 `WatchdogSec=0` drop-in，否则 systemd 会在唤醒瞬间杀掉 logind/journald |
@@ -108,7 +108,7 @@ softdep btmtkbeif pre: mt7921soc
 
 还有一条容易忽略的坑：s2idle 不冻结 `CLOCK_MONOTONIC`（`kernel/power/suspend.c` 对 `PM_SUSPEND_TO_IDLE` 直接走 `s2idle_loop()`，跳过 `syscore_suspend()`），任何超过 3 分钟的睡眠都会让 systemd 认为 logind/journald 卡死并在唤醒瞬间 SIGABRT 掉它们，桌面随即失去 DRM master。`rootfs` 覆盖层给 systemd 自带的 `logind`/`journald`/`udevd`/`timesyncd`/`localed`/`hostnamed` 加了 `WatchdogSec=0` 的 drop-in（systemd issue #9538 的通行做法），OPD2407 自己的服务不受影响。`logind` 的 `IdleAction` 仍为 `ignore`，自动睡眠交给 `opd-powerkey`。
 
-功耗优化目前完成了 GPU DVFS 与 LVTS 热节流（75/85/95 °C 依次压低 CPU 三簇与 GPU 上限）、空闲关背光（`opd-powerkey` 的 `bl_power` 路径，**不使用 DPMS**，因为停 DSI 会打死 TDDI 触摸核）、默认 60 Hz 刷新率（首次登录由 `opd-display-refresh` 一次性设定，可手动切 120 Hz）以及 4 GiB lz4 zram swap（`opd-zram.service`）。后续拟按以下顺序推进：先解决 `mtu3` 休眠阻塞打通 `s2idle`，之后跟进 GPU runtime 下电以及更细粒度的调频调压。
+功耗优化目前完成了 GPU DVFS 与 LVTS 热节流（75/85/95 °C 依次压低 CPU 三簇与 GPU 上限）、GPU runtime 下电（MFG 供电域随 panthor 静默关断）、空闲关背光（`opd-powerkey` 的 `bl_power` 路径，**不使用 DPMS**，因为停 DSI 会打死 TDDI 触摸核）、默认 60 Hz 刷新率（首次登录由 `opd-display-refresh` 一次性设定，可手动切 120 Hz）以及 4 GiB lz4 zram swap（`opd-zram.service`）。s2idle 已打通；剩下的功耗缺口是 CPU 深 idle（固件拒绝 PSCI `CPU_SUSPEND` power-down，需 UEFI 实现或移植 MTK idle 驱动）、DVFSRC，以及媒体 IP 的电源域常开。
 
 ### 硬件视频解码（VCP / VDEC）
 
