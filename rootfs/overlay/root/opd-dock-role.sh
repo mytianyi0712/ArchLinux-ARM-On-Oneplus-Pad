@@ -39,14 +39,25 @@ cc_miss=0
 
 # Bus-powered docks keep their PD chip in the sink role when a charger is
 # plugged into them after they are already attached: CC stays Rd, so tcpm has
-# no event to react to and the tablet never starts charging.  Once per
-# SWAP_TICK samples, while this port is the source, ask a PD-capable partner
-# to source instead.  With no external power it rejects in ~25 ms without
-# dropping VBUS; with power it accepts and tcpm hands the port over to sink.
-SWAP_TICK=10
+# no event to react to and the tablet never starts charging.  While this port
+# is the source, periodically ask a PD-capable partner to source instead.  With
+# no external power it rejects in ~25 ms without dropping VBUS; with power it
+# accepts and tcpm hands the port over to sink.  A dock that is never powered
+# should not cost a PR_Swap every 10 s, so the interval backs off to 30 s and
+# then 60 s while the refusals continue, and resets on any role change.
 swap_tick=0
 swap_miss=0
 was_sink=""
+
+swap_interval() {
+    if [ "$swap_miss" -lt 6 ]; then
+        echo 10
+    elif [ "$swap_miss" -lt 12 ]; then
+        echo 30
+    else
+        echo 60
+    fi
+}
 
 while :; do
     pr=$(cat /sys/class/typec/port0/power_role 2>/dev/null)
@@ -59,7 +70,7 @@ while :; do
     case "$pr" in
     *'[source]'*)
         swap_tick=$((swap_tick + 1))
-        if [ "$swap_tick" -ge "$SWAP_TICK" ]; then
+        if [ "$swap_tick" -ge "$(swap_interval)" ]; then
             swap_tick=0
             if [ "$(cat /sys/class/typec/port0-partner/supports_usb_power_delivery 2>/dev/null)" = yes ]; then
                 # The write blocks until the partner answers; a refusal is
@@ -67,6 +78,7 @@ while :; do
                 echo sink > "$PROLE" 2>/dev/null
                 if grep -q '\[sink\]' "$PROLE" 2>/dev/null; then
                     echo "$(date) partner took over sourcing, tablet charging" >> "$LOG"
+                    swap_miss=0
                     sleep 2
                     continue
                 fi
