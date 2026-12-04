@@ -50,31 +50,30 @@ mkdir -p "$outdir" || exit 1
 out="$outdir/opd-$(date +%Y%m%d-%H%M%S).mp4"
 
 echo "录制 ${width}x${height}@30 -> $out"
+
+# 定时模式用 identity 数帧发 EOS，不依赖信号；不定时模式把 shell exec 掉，
+# 让终端的 Ctrl-C 只打到 gst，由它走 EOS 写好 moov（多打一次 INT 会直接退出）。
+if [ "$secs" -gt 0 ] 2>/dev/null; then
+	frames=$((secs * 30))
+	# shellcheck disable=SC2086
+	gst-launch-1.0 -q libcamerasrc camera-name="$cam" \
+		! "video/x-raw,width=${width},height=${height},framerate=30/1" \
+		! videoconvert ! "video/x-raw,format=I420" \
+		! $enc ! identity eos-after="$frames" ! $tail \
+		! filesink location="$out"
+	rc=$?
+	if [ $rc -eq 0 ] && [ -s "$out" ]; then
+		echo "完成: $out ($(du -h "$out" | cut -f1))"
+	else
+		echo "录制失败（rc=$rc）" >&2
+		rm -f "$out"
+	fi
+	exit $rc
+fi
+
+echo "按 Ctrl-C 停止"
 # shellcheck disable=SC2086
-gst-launch-1.0 -q -e libcamerasrc camera-name="$cam" \
+exec gst-launch-1.0 -q -e libcamerasrc camera-name="$cam" \
 	! "video/x-raw,width=${width},height=${height},framerate=30/1" \
 	! videoconvert ! "video/x-raw,format=I420" \
-	! $enc ! $tail ! filesink location="$out" &
-pid=$!
-
-stop() {
-	kill -INT "$pid" 2>/dev/null
-}
-trap stop INT TERM
-
-if [ "$secs" -gt 0 ] 2>/dev/null; then
-	sleep "$secs"
-	stop
-fi
-
-wait "$pid"
-rc=$?
-trap - INT TERM
-
-if [ $rc -eq 0 ] && [ -s "$out" ]; then
-	echo "完成: $out ($(du -h "$out" | cut -f1))"
-else
-	echo "录制失败（rc=$rc）" >&2
-	[ -s "$out" ] || rm -f "$out"
-fi
-exit $rc
+	! $enc ! $tail ! filesink location="$out"
