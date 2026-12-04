@@ -133,6 +133,7 @@ H.264 硬件解码已可被常用软件直接调用：VCP 固件冷启动后发�
 
 - **色彩偏绿**：缺少 `hi846.yaml` 标定文件，当前使用 libcamera 默认软件 ISP 参数。
 - **双摄并发**：受限于 libcamera simple pipeline 单实例设计，同时打开两路会返回 `-EBUSY`。
+- **录像**：`opd-record`（`libcamerasrc` → x264 → MP4，软编）已实测 1080p30 连续录制，文件可被 `ffprobe`/播放器正常读取；需要 `gst-plugins-ugly` 提供 `x264enc`，没有时自动退回 MPEG-4。`plasma-camera` 走 Qt `QMediaRecorder`，录制入口需在图形界面里实测。硬件编码（VENC V4L2 M2M 前端）仍未实现。
 - **CAMSV A（larb14）**：目前仍无法正常写回数据，前摄已固定绕行至 CAMSV C。
 - **SMI 空指针防护**：`mtk_smi_larb_config_port_gen2_general()` 已合入 `larb->mmu == NULL` 防护（`08-iommu-memory.patch`，打印 `larb-%d has no iommu: port config skipped` 并跳过端口配置）。
 - **间歇开流硬复位（防护已上，继续观察）**：2026-12-04 17:17 一次 `s_stream(1)` 时整机复位，日志停在 `front sensor format` 之后、`route[after-stream]` 之前，无 pstore 记录；同 boot 此前每次停流都是 `seninf off ret=0`，连续开/关 70 次（含背光切换）未复现。`16-camera-hi846-stream-guard.patch` 增加两处防护：若驱动仍认为传感器在流中，先写 standby 再继续；`0x0034` 调试读改为只在 `dump_regs` 时执行（这块板子流中读寄存器会挂死 SoC）。新增 `trace_stream` 模块参数打印 `set_stream`/`power_on`/流启动各阶段。崩溃取证已落到镜像：`91-opd-debug.conf` 设 `panic=10`、hardlockup/softlockup panic，硬挂会主动 panic 并把 ramoops 落盘。

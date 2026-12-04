@@ -1,0 +1,80 @@
+#!/bin/sh
+# OPD2407 录像：libcamerasrc -> H.264(x264) -> MP4
+#
+#   opd-record              录到 Ctrl-C
+#   opd-record 10           录 10 秒
+#   opd-record 10 1280x720  指定分辨率
+#   opd-record 10 1920x1080 前   用前摄（默认后摄）
+#
+# 没有 x264enc 时退回 MPEG-4 Part 2（avenc_mpeg4），文件仍可播放。
+set -u
+
+usage() {
+	echo "用法: opd-record [秒数，0=Ctrl-C 停止] [宽x高] [前|后]" >&2
+	exit 2
+}
+
+secs=${1:-0}
+size=${2:-1920x1080}
+facing=${3:-后}
+
+case "$size" in
+	[0-9]*x[0-9]*) ;;
+	*) usage ;;
+esac
+width=${size%x*}
+height=${size#*x}
+
+case "$facing" in
+	前|front) cam=/base/soc@0/i2c@11cc1000/camera@21 ;;
+	后|rear|back) cam=/base/soc@0/i2c@11b71000/camera@20 ;;
+	*) usage ;;
+esac
+
+command -v gst-launch-1.0 >/dev/null 2>&1 || {
+	echo "缺少 gst-launch-1.0（gstreamer）" >&2
+	exit 1
+}
+
+if gst-inspect-1.0 x264enc >/dev/null 2>&1; then
+	enc="x264enc speed-preset=ultrafast tune=zerolatency bitrate=8000 key-int-max=30"
+	tail="h264parse ! mp4mux"
+else
+	echo "提示: 没有 x264enc（装 gst-plugins-ugly 可启用 H.264），改用 MPEG-4 编码" >&2
+	enc="avenc_mpeg4 bitrate=8000000"
+	tail="mp4mux"
+fi
+
+outdir=${HOME:-/root}/Videos
+mkdir -p "$outdir" || exit 1
+out="$outdir/opd-$(date +%Y%m%d-%H%M%S).mp4"
+
+echo "录制 ${width}x${height}@30 -> $out"
+# shellcheck disable=SC2086
+gst-launch-1.0 -q -e libcamerasrc camera-name="$cam" \
+	! "video/x-raw,width=${width},height=${height},framerate=30/1" \
+	! videoconvert ! "video/x-raw,format=I420" \
+	! $enc ! $tail ! filesink location="$out" &
+pid=$!
+
+stop() {
+	kill -INT "$pid" 2>/dev/null
+}
+trap stop INT TERM
+
+if [ "$secs" -gt 0 ] 2>/dev/null; then
+	sleep "$secs"
+	stop
+fi
+
+wait "$pid"
+rc=$?
+trap - INT TERM
+
+if [ $rc -eq 0 ] && [ -s "$out" ]; then
+	echo "完成: $out ($(du -h "$out" | cut -f1))"
+else
+	echo "录制失败（rc=$rc）" >&2
+	[ -s "$out" ] || rm -f "$out"
+fi
+exit $rc

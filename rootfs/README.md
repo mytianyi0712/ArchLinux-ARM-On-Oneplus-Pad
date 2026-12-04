@@ -70,6 +70,7 @@ VCP/VDEC 的二进制也不在覆盖层：`output/modules/vcp/*.ko` 装到 `/lib
 | `opd-wifi-rollback.service` | 记录只读网络状态快照用于诊断（仅快照，不做模块回滚；`WantedBy=multi-user.target`） |
 | `bt-doctor` / `bt-boot-check.service` | 启动阶段对蓝牙控制器的只读自检（若用户主动关闭蓝牙则会尊重该状态） |
 | `opd-camera.service` | 在显示管理器启动前完成相机链路模块加载并核对 media graph；`cam-libcamera.sh` 只有在 `OPD_CAMERA_ALLOW_OOPS=1` 时才临时关闭 `panic_on_oops`，退出时恢复 |
+| `usr/bin/opd-record` | 命令行录像：`libcamerasrc` → x264（无 `gst-plugins-ugly` 时退回 MPEG-4）→ MP4，默认后摄 1080p30，`opd-record 10` 录 10 秒；文件写入 `~/Videos` |
 | `opd-dock-role.service` / `opd-xhci-role.service` | 配合 USB-C 角色切换与 xHCI 状态的辅助脚本 |
 | `opd-drm-perm.service.d` / `opd-seat-fix.service.d` | 通过 drop-in 配合 udev 规则管理 DRM 设备权限，避免硬编码 `card0`（udev 规则只给 `card0` 打 `master-of-seat`） |
 | `systemd-backlight@backlight:opd-ktz8866.service.d` | 确保等待背光驱动加载完成后再恢复上次保存的屏幕亮度 |
@@ -94,7 +95,7 @@ VCP/VDEC 的二进制也不在覆盖层：`output/modules/vcp/*.ko` 装到 `/lib
 ```text
 plasma-meta kwin plasma-login-manager
 networkmanager bluez bluez-utils pipewire pipewire-pulse wireplumber
-libcamera libcamera-tools plasma-camera
+libcamera libcamera-tools plasma-camera gst-plugins-ugly
 alsa-ucm-conf iio-sensor-proxy
 ```
 
