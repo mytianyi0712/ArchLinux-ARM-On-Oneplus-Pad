@@ -1575,6 +1575,28 @@ static int mt6375_tcpm_psy_match(struct power_supply *psy, void *data)
 	return 0;
 }
 
+/*
+ * tcpm switches POWER_SUPPLY_USB_TYPE to PD_PPS (or PD_SPR_AVS /
+ * PD_PPS_SPR_AVS) as soon as the *source* offers PPS or SPR AVS, whatever
+ * the negotiated PDO is.  Those are all negotiated PD contracts; matching
+ * only POWER_SUPPLY_USB_TYPE_PD made every PPS-capable charger look like a
+ * legacy one: BC1.2 ran on it (taking D+/D- away from the SoC, which kills
+ * USB2 behind a dock) and AICR ended at aicr_dcp, above the negotiated
+ * current.
+ */
+static bool mt6375_psy_type_is_pd(int type)
+{
+	switch (type) {
+	case POWER_SUPPLY_USB_TYPE_PD:
+	case POWER_SUPPLY_USB_TYPE_PD_PPS:
+	case POWER_SUPPLY_USB_TYPE_PD_SPR_AVS:
+	case POWER_SUPPLY_USB_TYPE_PD_PPS_SPR_AVS:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static void mt6375_follow_pd(struct mt6375_chg *chip)
 {
 	union power_supply_propval online = {}, uv = {}, ua = {}, ut = {};
@@ -1602,7 +1624,7 @@ static void mt6375_follow_pd(struct mt6375_chg *chip)
 	 * contract may override the attach guard.
 	 */
 	if (online.intval <= 0 || ua.intval <= 0 ||
-	    ut.intval != POWER_SUPPLY_USB_TYPE_PD) {
+	    !mt6375_psy_type_is_pd(ut.intval)) {
 		if (chip->pd_ichg_ma && chip->pd_ichg_ma != ichg_ma) {
 			code = mt6375_ichg_code(ichg_ma);
 			if (!mt6375_update_bits(chip, MT6375_REG_ICHG, 0x3f,
@@ -1671,7 +1693,7 @@ static bool mt6375_pd_contract(struct mt6375_chg *chip)
 				      POWER_SUPPLY_PROP_USB_TYPE, &type))
 		return false;
 
-	return type.intval == POWER_SUPPLY_USB_TYPE_PD;
+	return mt6375_psy_type_is_pd(type.intval);
 }
 
 /*
@@ -3197,9 +3219,18 @@ static int mt6375_refresh(struct mt6375_chg *chip)
 			"otg: OTG_EN cleared behind our back (top1=0x%02x ic_stat=%u vbus=%d)\n",
 			top1, chip->ic_stat, chip->vbus);
 
-	chip->vbus_ma = chip->vbus ?
-		(mt6375_type_is_dcp(mt6375_usb_type(chip->port_stat)) ?
-		 aicr_dcp : aicr_sdp) : 0;
+	/*
+	 * During a PD contract mt6375_follow_pd() owns AICR; reporting the
+	 * BC1.2 estimate here would show 1 A in INPUT_CURRENT_LIMIT (BC1.2
+	 * was skipped, PORT_STAT is 0) while the hardware runs at the
+	 * contract's current.
+	 */
+	if (chip->pd_aicr_ma)
+		chip->vbus_ma = chip->pd_aicr_ma;
+	else
+		chip->vbus_ma = chip->vbus ?
+			(mt6375_type_is_dcp(mt6375_usb_type(chip->port_stat)) ?
+			 aicr_dcp : aicr_sdp) : 0;
 
 	if (adc_en) {
 		ret = mt6375_adc_mv(chip, MT6375_ADC_CH_VBUS, &chip->vbus_mv);
