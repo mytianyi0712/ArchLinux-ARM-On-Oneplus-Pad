@@ -1227,7 +1227,7 @@ dmesg | grep -iE 'failed|error|timeout|invalid|ENODATA'
 5. **不要 reset**：`device_identification_v2` 的 `RESET_ALL_DEVICES` 会影响 MCU/GPU 共用状态；生产 probe 不应无条件执行。
 6. **GPU OPP 电压**：当前 DTS 全部 750 mV，vendor 表是 900→556.25 mV；devfreq cooling 的功耗模型会偏差。若要精确热预算，需补 vendor 电压。
 7. **CPU cooling 尚未注册**：当前 `#cooling-cells` 缺失，加 DTS 后才会出现 `cpufreq-cpu*`；在加之前，thermal zone 的 CPU cooling-map 会注册失败或被忽略。
-8. **suspend**：当前系统 suspend 不可用；LVTS 驱动 no-op，不要 disable CLKEN。
+8. **suspend**：系统 s2idle 已默认可用（2026-12-03，`工作记录.md` §72），但 LVTS 驱动仍是 no-op、没有 suspend/resume 回调，休眠期间不要 disable CLKEN 去省电。
 9. **公式与主线不兼容**：任何“把 MT6897 塞进现有 `lvts_platform_ops`”的做法都会得到错误温度；必须新增 cal ops 或独立驱动。
 
 ---

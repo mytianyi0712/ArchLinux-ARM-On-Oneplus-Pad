@@ -12,7 +12,7 @@
 | 显示输出 | 可用 | `mediatek-drm` 接管 2800×2000；默认 60 Hz（首次登录 `opd-display-refresh` 一次性设定，可在系统设置切回 120 Hz）；KWin Wayland 配合 `panthor` 正常合成渲染 |
 | 触摸屏 | 可用 | Novatek NT36532 多点触控正常；每次屏幕 modeset/reset 后由驱动自动重载固件 |
 | 背光控制 | 可用 | 双 KTZ8866 驱动屏幕左右两半（`dual=1`），亮度分布均匀且支持开机恢复 |
-| Wi-Fi | 基本可用 | 支持 2.4G/5G、WPA2 与 DHCP；单跳 4 流 iperf3 实测下行 654 Mbps / 上行 519 Mbps。校准缓存（`05b`）已合入，偶发认证无响应已收敛为“有界自愈”。2026-12-01 R3 修复运行中掉线：RX 看门狗原依赖本 SoC 恒为 0 的 `MT_MIB_SDR37`，把空闲链路误判为停摆并每 30 s 整颗复位；现改为软件 RX 计数 + 仅在等回包时检查，见 `../审计-代码缺陷.md` §21.6 |
+| Wi-Fi | 基本可用 | 支持 2.4G/5G、WPA2 与 DHCP；单跳 4 流 iperf3 实测下行 654 Mbps / 上行 519 Mbps。校准缓存（`05b`）已合入，偶发认证无响应已收敛为“有界自愈”。2026-12-01 R3 修复运行中掉线：RX 看门狗原依赖本 SoC 恒为 0 的 `MT_MIB_SDR37`，把空闲链路误判为停摆并每 30 s 整颗复位；现改为软件 RX 计数 + 仅在等回包时检查，见 `../审计-代码缺陷.md` §21.6。WPA3-SAE/CCMP_256 的代码路径已就位，但环境里没有 WPA3 AP，尚未做实网验证（§21.11） |
 | 蓝牙 | 可用 | 支持 BLE 键鼠与 A2DP 音频播放；HFP 通话麦克风（SCO 数据通路）尚待测试 |
 | 音频 | 可用 | 四扬声器与双麦克风均已接通，由 PipeWire 配合 UCM 管理输出与路由 |
 | GPU | 可用 | `panthor` 配合 GPUEB 正常工作，支持 56 档 OPP 调频（空闲 443 MHz，满载 1.4 GHz）；devfreq 同时作为 `cooling_device3` 参与 GPU 温区节流 |
@@ -28,7 +28,7 @@
 | 充电 | 部分可用 | 支持原厂 5 V 充电；9 V PD 与 SuperVOOC 暂不可用 |
 | 电量计 | 可用 | 采用原厂 ZCV 查表、IR 内阻补偿与库仑计数，电量读数与电压匹配 |
 | 关机 | 可用 | 通过 PSCI 实现完整掉电；若关机时仍插着充电线，PMIC 会按充电逻辑重新拉起开机 |
-| 系统休眠（suspend） | 不可用 | `mtu3` 在休眠流程中返回 `-EBUSY` 并触发看门狗复位，当前系统已屏蔽相关 target |
+| 系统休眠（suspend） | 可用 | s2idle：睡眠前解绑 gadget UDC、halt VCP，唤醒后重载 TCM 重新放核；超过 3 分钟的睡眠依赖 `WatchdogSec=0` drop-in，否则 systemd 会在唤醒瞬间杀掉 logind/journald |
 | 硬件视频解码 | 可用（H.264 ≤ 1080p） | VCP 冷启动、`/dev/video2` 注册；ffmpeg（`h264_v4l2m2m` / VA-API）、GStreamer（`v4l2h264dec`）与 Chromium（`V4L2VideoDecoder`）均能直接调用，1080p 450 帧稳定；HEVC/VP9、≥ 4K 与硬件编码仍是缺口，见 [`vcp-decode.md`](vcp-decode.md) |
 | 双摄同时开启 | 不支持 | 受限于 libcamera simple pipeline 的单实例限制 |
 
@@ -104,7 +104,9 @@ softdep btmtkbeif pre: mt7921soc
 
 ### 系统休眠（suspend）与功耗管理
 
-当前执行 `systemctl suspend` 会因 `mtu3` 返回 `-EBUSY` 导致流程中止并触发硬件看门狗复位，因此 `rootfs` 覆盖层已经 mask 了 `sleep` / `suspend` / `hibernate` 相关服务，同时将 `logind` 的 `IdleAction` 设为 `ignore`。
+系统挂起默认可用。`mtu3` 的真正问题是「有 gadget 绑定时 IP sleep 握手返回 `-EBUSY`」，所以 `opd-usb-sleep.service` 在 `sleep.target` 之前把 configfs gadget 的 UDC 解绑、唤醒后再绑回，硬件看门狗复位那条路就不会再走到。VCP 在挂起前主动 halt 核并关时钟，唤醒后重载 TCM、重新放核，硬解随之恢复（`工作记录.md` §71/§72）。
+
+还有一条容易忽略的坑：s2idle 不冻结 `CLOCK_MONOTONIC`（`kernel/power/suspend.c` 对 `PM_SUSPEND_TO_IDLE` 直接走 `s2idle_loop()`，跳过 `syscore_suspend()`），任何超过 3 分钟的睡眠都会让 systemd 认为 logind/journald 卡死并在唤醒瞬间 SIGABRT 掉它们，桌面随即失去 DRM master。`rootfs` 覆盖层给 systemd 自带的 `logind`/`journald`/`udevd`/`timesyncd`/`localed`/`hostnamed` 加了 `WatchdogSec=0` 的 drop-in（systemd issue #9538 的通行做法），OPD2407 自己的服务不受影响。`logind` 的 `IdleAction` 仍为 `ignore`，自动睡眠交给 `opd-powerkey`。
 
 功耗优化目前完成了 GPU DVFS 与 LVTS 热节流（75/85/95 °C 依次压低 CPU 三簇与 GPU 上限）、空闲关背光（`opd-powerkey` 的 `bl_power` 路径，**不使用 DPMS**，因为停 DSI 会打死 TDDI 触摸核）、默认 60 Hz 刷新率（首次登录由 `opd-display-refresh` 一次性设定，可手动切 120 Hz）以及 4 GiB lz4 zram swap（`opd-zram.service`）。后续拟按以下顺序推进：先解决 `mtu3` 休眠阻塞打通 `s2idle`，之后跟进 GPU runtime 下电以及更细粒度的调频调压。
 

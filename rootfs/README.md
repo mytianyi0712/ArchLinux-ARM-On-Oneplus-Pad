@@ -37,7 +37,8 @@ ssh root@<tablet-ip> 'systemctl daemon-reload && systemctl enable --now \
   opd-sched.service opd-gpu.service opd-gpu-display-env.service \
   opd-touch-bringup.service bt-boot-check.service wifi-boot-diag.service \
   opd-charger.service opd-dock-role.service opd-xhci-role.service \
-  opd-vcp.service opd-set-kpoc-flag.service opd-kill-serial-shell.service'
+  opd-vcp.service opd-set-kpoc-flag.service opd-kill-serial-shell.service \
+  opd-usb-sleep.service'
 ```
 
 `opd-drm-perm.service` 与 `opd-seat-fix.service` 由 `opd-rootfix.sh` 生成并直接写入 `graphical.target.wants`，不需要手工 enable。**不要** enable `opd-power.service`、`opd-keys.service`、`opd-touch.service`（早期 GNOME 时代遗留，脚本已移除）与 `opd-wifi-capture.service`（仅调试采集，需 `/etc/opd-wifi-capture.campaign` 才运行）。`opd-powerkey.service` 由 `userspace/powerkey/install.sh` 单独安装并 enable。

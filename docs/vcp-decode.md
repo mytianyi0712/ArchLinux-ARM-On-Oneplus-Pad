@@ -34,13 +34,59 @@ VA-API 两种方式）、GStreamer（`v4l2h264dec`）、Chromium（V4L2 后端�
 |---|---|
 | `/lib/modules/7.3.4/kernel/drivers/media/platform/mediatek/vcodec/vcp/mtk-vcp-vdec.ko` | VDEC V4L2 前端；注册 `/dev/video2` |
 | `/lib/modules/7.3.4/kernel/drivers/remoteproc/mtk_vcp.ko` | VCP 冷启动与 IPI |
-| `/etc/modprobe.d/90-opd-vcp.conf` | `mtk_vcp` 启动参数（`tcm_load=1 ack_s0=1 assume_ready=1 no_thread=1 gipc_clear=1 stop_ms=0`；`wdt_off/no_reset/dump_fail` 为调试开关，已移到 `zz-opd-vcp-debug.conf.example`，默认不启用） |
+| `/etc/modprobe.d/90-opd-vcp.conf` | `mtk_vcp` 启动参数（`tcm_load=1 ack_s0=1 assume_ready=1 no_thread=1 gipc_clear=1 stop_ms=0`；`wdt_off/no_reset/dump_fail/manual_release/pm_reinit` 为调试开关，已移到 `zz-opd-vcp-debug.conf.example`，**默认不启用**） |
 | `/etc/modprobe.d/zz-vcp-noload.conf` | 关闭 udev 自动加载，改由 `opd-vcp.service` 按顺序加载 |
 | `/etc/systemd/system/opd-vcp.service` | 启动 VCP、等待 `remoteproc0` running，再加载 `mtk-vcp-vdec` |
 | `/usr/lib/dri/v4l2_drv_video.so` | libva-v4l2 桥（VA-API on V4L2 stateful M2M），世界可读 |
 | `/etc/environment.d/90-opd-vaapi.conf` | `LIBVA_DRIVER_NAME=v4l2`（systemd 用户单元） |
 | `/etc/environment` | 同上，覆盖 PAM 登录会话（SDDM → Plasma）；两处取值必须一致 |
 | `/etc/chromium-flags.conf` | Chromium 的 Wayland/输入法与硬解 feature flags |
+
+**不要启用 `manual_release=1`**。它只写 `SW_RSTN_CLR` 把核放出来，跳过 ATF
+`RESET_RELEASE` 在安全窗口里的初始化（`0x1eca5004=1`、SHM addr/size、
+`0x1eca5080=0xdd`、`0x1eca5088=1`、`0x1ec30000=1`）。后果很隐蔽：固件会跑进
+WFI idle、`remoteproc0` 显示 running，但邮箱完全不通——不会发 READY，也不会取
+AP 发来的消息，VDEC 初始化一律 `-110`。开机日志里如果同时出现
+`start: firmware idle (...), marking READY`，说明那次 READY 是 `assume_ready`
+合成的，不是固件真的发出来的。
+
+### 系统挂起之后
+
+系统挂起默认可用：`opd-rootfix.sh` 不再屏蔽 `sleep.target`/`suspend.target`（只保留 hibernate 系列），`opd-usb-sleep.service` 负责在睡眠前后解绑/绑回 gadget UDC。唤醒之后 VCP 能自己回来，不需要重启。
+
+固件不是「一直跑着等门铃」的模型。默认 `pm_halt=1` 会在挂起前主动把核 halt 掉、
+关掉 VCP 时钟并让电源域下落，和厂商非 `vcp_ao` 模式在 `PM_SUSPEND_PREPARE` 里做
+的事一致；唤醒时 `pm_reinit=2` 重新取时钟和电源，用 `RESET_SET(1)` 把 MMUP 的
+复位态清掉（这是 ATF 放行的条件），重载 TCM 里的 loader 与固件，再用
+`RESET_RELEASE(1)` 放核。日志大致是这样：
+
+```
+suspend: core halted, clocks off
+resume: release form 2, core04=0xff01 shm=...
+resume: reset accepted, core04=0xff00
+resume: TCM reloaded, copy60=...
+VCP READY_1, TCM 0x40000
+resume: firmware READY after the suspend release
+```
+
+看到 `VCP READY_1`、并且 `mbox3` 的中断计数加一，就说明固件真的回来了；这时
+`ffmpeg -c:v h264_v4l2m2m` 和冷启动一样正常出帧。
+
+两个不能省的前提：
+
+- **挂起前必须 halt**。把核留在运行状态过 s2idle（`pm_halt=0`）时，固件会自己
+  park 进停机循环，ATF 之后以 `mmup not reset set !` 拒绝释放；即使先用
+  `RESET_SET` 过了这道门，核的时钟和电源也没断过，固件不会重新启动，唤醒后只能
+  停在 `status=0`、一条 mailbox 中断都不发。
+- **必须重载 TCM**。`tcm_load` 写的那块 bootloader loader 窗口在运行期会被固件当
+  scratch 覆盖，不重载就放核，等于让核跑一段被清掉的 loader。`tcm_load=0` 时驱动
+  会打印 `resume: no TCM copy to reload` 提示这一点。
+
+唤醒仍然失败时，驱动会把 VCP 标记为离线：`/dev/video2` 还在，但
+`VIDIOC_STREAMON` 直接返回 `-ENODEV`，浏览器/播放器据此回落软解，不会再出现
+IPI 超时、`crashed` 或 `-EHOSTDOWN` 刷屏；离线状态到下一次重启才清除。
+`pm_reinit=0/1` 保留给对比测试，分别对应 vendor 的 `RESET_RELEASE(0)` 与
+`RESET_RELEASE(1)`。
 
 对应仓库位置：`rootfs/overlay/etc/`、`output/modules/vcp/`、`output/modules/vaapi/`。
 `v4l2_drv_video.so` 必须放在世界可读路径；放在 `/root` 下时普通用户

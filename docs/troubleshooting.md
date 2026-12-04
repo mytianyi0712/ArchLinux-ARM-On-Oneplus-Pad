@@ -41,7 +41,7 @@ dd if=/dev/disk/by-partlabel/expdb bs=1M count=8 2>/dev/null | strings | grep -E
 
 若日志中出现 `wdt_status:0x6`，说明设备触发了硬件看门狗复位，通常并非电源供电不足所致。常见诱因包括：
 
-- **尝试系统休眠**：`mtu3` 在 suspend 阶段返回 `-EBUSY` 卡死流程（请确认 `sleep.target` 等处于 masked 状态）。
+- **进入系统休眠**：s2idle 默认启用。长时间睡眠后若出现 `wdt_status`，先看 `journalctl -b -1 | grep -E "PM: suspend|vcp: (suspend|resume)"` 和 `/sys/power/suspend_stats`；`mtu3` 在 gadget UDC 仍绑定时会返回 `-EBUSY`，确认 `opd-usb-sleep.service` 为 enabled 且 `pre` 步骤没有报错。解码会话存在时挂起会被主动拒绝（`suspend: N codec session(s) still live`），关掉播放器即可重试。
 - **Wi-Fi DMA 窗口耗尽**：大流量下载触发 `DMA window full`，检查 `dmesg | grep "DMA window"` 以及环形队列/TCP 缓冲配置。
 - **非法物理地址访问**：在内核或用户态读取了安全世界独占的内存或寄存器（避免直接操作 `/dev/mem`）。
 - **相机 IOMMU / LARB 配置错误**：检查 `dmesg` 中是否正常出现 `1e810000.iommu: bound`；若未绑定，唤醒 larb29 时会触发空指针 oops。
@@ -124,6 +124,19 @@ journalctl -u opd-wifi.service -u opd-wifi-doctor.service -b
 取证（regulator/PMIC RC/固件队列/完整 journal），并按那里的判读区分“WiFi auth 失败”
 与“内核 hang/整机复位”。完整根因与矩阵见 [`审计-代码缺陷.md`](../../审计-代码缺陷.md)
 §21.7 与 [`wifi-calibration-cache.md`](wifi-calibration-cache.md)。
+
+### connsys EMI 只读转储（`opd-wifi-dump`）
+
+怀疑固件下载或 WiFi/BT 共享 EMI 交接有问题时，可以 dump 一段 connsys EMI：
+
+```bash
+modprobe opd-wifi-dump            # 模块在 output/modules/wifi/
+dmesg | grep 'wifi-dump:'
+```
+
+模块只读 DRAM（`0x8ca00000`，12 MiB），**刻意不碰寄存器**——WF 侧断电时读寄存器会把
+总线挂死。init 末尾返回 `-EINVAL`，所以 dump 完会自己卸载，不会常驻；也不需要任何参数。
+源码在 [`kernel/drivers/wifi/opd-wifi-dump.c`](../kernel/drivers/wifi/opd-wifi-dump.c)。
 
 ---
 

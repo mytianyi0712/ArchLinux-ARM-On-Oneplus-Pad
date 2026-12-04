@@ -189,5 +189,5 @@ fastboot reboot
 - 不要在没有完整备份时修改 `misc`、`vbmeta`、`dtbo`、`vendor_boot` 或 `init_boot`。
 - 不要在刷机时只更新其中一个槽位，请保持 `boot_a` 与 `boot_b` 完全一致。
 - 不要在用户态通过 `/dev/mem` 直接读写未知的物理寄存器地址，误读安全保留区会导致整机立即挂死。
-- 在 `mtu3` 休眠问题解决前，不要解除 `sleep.target` / `suspend.target` 的屏蔽状态。
+- 系统挂起（s2idle）默认可用，但依赖两处配套：`opd-usb-sleep.service` 必须 enabled（睡眠前解绑 gadget UDC，否则 `mtu3` 返回 `-EBUSY`），以及 `systemd-*.service.d/99-opd-s2idle-watchdog.conf` 里的 `WatchdogSec=0`（sleep 超过 3 分钟时 systemd 会误杀 logind/journald）。这两项都在 `rootfs` 覆盖层里，不要单独删除。
 - 手动编译内核时切勿遗漏 `ARCH=arm64 LLVM=1`。

@@ -159,6 +159,24 @@ ACTION=="add|change", SUBSYSTEM=="iio", ATTR{name}=="bmi3xy", \
 `0,1,0;-1,0,0;0,0,1` 把 sensor X 映射到 device -Y、sensor Y 映射到 device +X。
 加上后横向持握时代理报 `normal`，KWin 保持原生横向；转到竖屏时正常切换。
 
+### 自动亮度的学习曲线
+
+Plasma 6.8 的自动亮度是**学习式**的：`autoBrightnessCurve` 是一组
+`[照度(lux), 亮度(0–1)]` 采样点，KWin 在你手动拖亮度滑块时，把“当前照度 → 你选的亮度”
+记成一个点，再用这些点插值。所以：
+
+- **只有一两个点时，亮度几乎不随光照变化**——这不是驱动问题，而是曲线还没长出来。
+- 训练方法：在几种明显不同的光照下（全黑房间、室内、窗边、强光下）各手动调一次到舒服的
+  亮度。每次调整都会新增/更新一个点，之后就会自己跟。
+- 想重来：停掉 KWin，删掉 `~/.config/kwinoutputconfig.json` 里该输出的
+  `autoBrightnessCurve`（或整个 `data[]` 项），再启动会话。
+
+本机 2026-12-02 实测：`iio-sensor-proxy` 报 `ambient light 4.15 lux`，
+`autoBrightnessCurve` 已有 4 个点
+`[0.085, 0] [0.28, 0.45] [3.95, 0.6] [252, 1]`，自动亮度在跟。整条链路
+（STK37660 → `opd-sensors` → `iio-sensor-proxy` → KWin）是通的；
+如果哪天又“不跟”，先看 `monitor-sensor` 有没有 `Has ambient light sensor`。
+
 ## 9. 未完成
 
 - **闪光灯 `flashlights_dunhuang`**：vendor 是 PWM + GPIO 的 V4L2 subdev（引脚 GPIO16 EN、
