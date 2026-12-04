@@ -3189,7 +3189,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_drv.c
-@@ -0,0 +1,3466 @@
+@@ -0,0 +1,3476 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Stateful V4L2 decoding through the MT6895 VCP firmware. */
 +#include <linux/atomic.h>
@@ -5874,6 +5874,16 @@
 +
 +	VCPDBG("start_streaming: %s count=%u\n",
 +	       is_output(q->type) ? "output" : "capture", count);
++	/* A resume that gave up on the core leaves no way to release it from
++	 * the kernel.  Fail the queue with -ENODEV so the client can fall back
++	 * to software decoding instead of waiting for an IPI that never comes.
++	 */
++	if (mtk_vcp_failed(c->dev->vcp)) {
++		dev_info_once(c->dev->dev,
++			      "VCP did not survive system sleep; decoder unavailable until reboot\n");
++		ret = -ENODEV;
++		goto return_buffers;
++	}
 +	/* CAPTURE restart must not revive a failed firmware session. OUTPUT
 +	 * STREAMOFF tears it down; only then may OUTPUT start clear the fault.
 +	 */

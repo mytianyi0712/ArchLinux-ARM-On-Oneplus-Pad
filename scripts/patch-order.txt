@@ -21,3 +21,6 @@
 10-docs.patch
 11-drivers-other.patch
 12-thermal-dvfs.patch
+13-rtc-pm-relax.patch
+14-spmi-mt6897.patch
+15-spmi-keys-irq.patch

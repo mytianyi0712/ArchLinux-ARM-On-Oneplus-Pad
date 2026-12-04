@@ -45,9 +45,10 @@ declare -A OUTDIR=(
     [charger]=core
     [thermal-probe]=thermal
     [sensors]=sensors
+    [wifi]=wifi
 )
 # touch is deliberately absent: see the header.
-MODULE_DIRS=(camera gpu backlight charger thermal-probe sensors)
+MODULE_DIRS=(camera gpu backlight charger thermal-probe sensors wifi)
 
 KREL="$(make -s -C "$KDIR" ARCH=arm64 kernelrelease 2>/dev/null || true)"
 [ -n "$KREL" ] && echo "kernel release: $KREL"

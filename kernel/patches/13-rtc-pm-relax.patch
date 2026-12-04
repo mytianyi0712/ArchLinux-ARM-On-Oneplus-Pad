@@ -1,0 +1,23 @@
+rtc: interface: drop the wakeup vote when reading the time fails
+
+rtc_timer_do_work() runs with a pm_stay_awake() reference taken by
+rtc_set_time()/rtc_timer_start() and releases it with pm_relax() at the end.
+When __rtc_read_time() fails it returns early without relaxing, so the
+wakeup source stays active forever.
+
+On OPD2407 the rtc-efi device returns -EIO (its EFI time is invalid), which
+leaves rtc-efi.0 permanently active; /sys/power/wakeup_count then blocks
+forever and systemd-sleep hangs before it can suspend.
+
+Relax before returning on the error path.
+
+--- a/drivers/rtc/interface.c
++++ b/drivers/rtc/interface.c
+@@ -981,6 +981,7 @@ void rtc_timer_do_work(struct work_struct *work)
+ 	err = __rtc_read_time(rtc, &tm);
+ 	if (err) {
+ 		mutex_unlock(&rtc->ops_lock);
++		pm_relax(rtc->dev.parent);
+ 		return;
+ 	}
+ 	now = rtc_tm_to_ktime(tm);

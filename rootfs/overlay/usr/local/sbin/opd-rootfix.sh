@@ -102,11 +102,17 @@ fi
 # 6. udev must not stay masked (it was masked in an early image).
 rm -f /etc/systemd/system/systemd-udevd.service
 
-# 7. No suspend: mtu3 suspend returns -EBUSY and hangs the kernel, the
-#    watchdog then reboots after ~31 s (§18.5, §19.5).
-for t in sleep suspend hibernate hybrid-sleep; do
+# 7. Suspend.  s2idle used to be masked here because mtu3 returned -EBUSY
+#    with a gadget bound and the kernel watchdog then rebooted the tablet
+#    (§18.5, §19.5).  opd-usb-sleep.service now releases the UDC before
+#    sleep.target and binds it back on the way out, and the VCP driver halts
+#    and re-releases its core around the same transition, so the real targets
+#    may stay enabled.  The hibernate flavours stay masked: this image has no
+#    swap and resume-from-disk is not part of the target.
+for t in hibernate hybrid-sleep; do
   ln -sf /dev/null /etc/systemd/system/$t.target
 done
+rm -f /etc/systemd/system/sleep.target /etc/systemd/system/suspend.target
 mkdir -p /etc/systemd/logind.conf.d
 cat > /etc/systemd/logind.conf.d/99-opd-no-idle.conf <<'EOL'
 [Login]

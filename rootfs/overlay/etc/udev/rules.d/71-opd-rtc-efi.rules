@@ -1,0 +1,10 @@
+# The EFI RTC on this port returns an invalid date (day=0 in /proc/driver/rtc),
+# so __rtc_read_time() fails.  rtc_timer_do_work() returns early on that error
+# without calling pm_relax(), which leaves rtc-efi.0 permanently active and
+# makes /sys/power/wakeup_count block forever -- every s2idle attempt hangs
+# before it starts.
+#
+# The alarm side is broken as well (GetWakeupTime() fails, so rtc0 has no
+# wakealarm attribute), so this source cannot wake the device anyway.  Keep it
+# disabled until the EFI RTC and the kernel's error path are both fixed.
+ACTION=="add", SUBSYSTEM=="platform", KERNEL=="rtc-efi.0", ATTR{power/wakeup}="disabled"

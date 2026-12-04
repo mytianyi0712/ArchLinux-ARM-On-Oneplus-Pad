@@ -1,0 +1,16 @@
+[Unit]
+Description=Release the USB gadget around system sleep
+Documentation=man:systemd.special(7)
+# mtu3 cannot enter its IP sleep while a gadget is bound to the UDC, so the
+# UDC is released before sleep.target and bound back on the way out.
+Before=sleep.target
+After=opd-vcp.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/opd-usb-sleep.sh pre
+ExecStop=/usr/local/sbin/opd-usb-sleep.sh post
+
+[Install]
+WantedBy=sleep.target

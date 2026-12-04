@@ -912,7 +912,7 @@
 +#endif /* __LINUX_REGULATOR_MT6368_H */
 --- a/include/linux/remoteproc/mtk_vcp.h
 +++ b/include/linux/remoteproc/mtk_vcp.h
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,68 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef __LINUX_MTK_VCP_H
 +#define __LINUX_MTK_VCP_H
@@ -961,6 +961,10 @@
 +int mtk_vcp_boot(struct mtk_vcp *vcp);
 +int mtk_vcp_shutdown(struct mtk_vcp *vcp);
 +bool mtk_vcp_is_offline(struct mtk_vcp *vcp);
++/* True once a failed resume left the firmware unreachable; permanent until
++ * reboot.  Callers should fail with -ENODEV instead of waiting for an IPI.
++ */
++bool mtk_vcp_failed(struct mtk_vcp *vcp);
 +/* The caller holds a boot reference during allocation and retains the
 + * returned record until firmware release or confirmed processor shutdown.
 + */
