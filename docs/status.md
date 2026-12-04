@@ -102,7 +102,9 @@ softdep btmtkbeif pre: mt7921soc
 
 扩展坞接入后，平板先以 `source + host` 给坞供电，键鼠、读卡器和 NVMe 正常工作。如果此时才把充电器插进坞的供电口，坞的 PD 控制器不会主动发 PR_Swap、也不改变 CC 终结，tcpm 收不到任何事件，平板就一直不充电；反过来先给坞供电再插坞则正常。
 
-`rootfs/overlay/root/opd-dock-role.sh` 现在会在这个状态下每隔约 10 s 发一次 `echo sink > power_role`。坞没电时 24 ms 内回 Reject，VBUS 不动、设备不掉线；坞一上电就接受，平板转为 sink 并开始充电，9 V 合同下坞上设备仍全部在线。坞掉电时会主动断开 CC，脚本随之回到 source 继续轮询。
+`rootfs/overlay/root/opd-dock-role.sh` 现在会在这个状态下发 `echo sink > power_role`：前 6 次失败保持 10 s 一次，之后退到 30 s、60 s，角色变化或成功接管即清零。坞没电时约 25 ms 内回 Reject，VBUS 不动、设备不掉线；坞一上电就接受，平板转为 sink 并开始充电。
+
+r236 上按失败顺序复验通过（2026-12-04）：坞不带电接入并枚举完成后插上坞供电，下一次轮询触发 PR_Swap，约 2 s 内完成 9 V/2 A 合同，实测 8.79 V / 1.09 A，USB2 hub、鼠标、`1a86:8095` hub、读卡器与 USB3 hub + NVMe 全部在线。PR_Swap 后 tcpm 会做一次 Hard Reset 重新协商，期间出现过一次 `ERROR_RECOVERY`，随后自行恢复。坞掉电时会主动断开 CC，脚本随之回到 source 继续轮询。
 
 旧版本的 `tcpc_dump`/`usbsw_clear` 路径在 r235 重建后失效（属性挂到 MFD 子设备 `mt6375-charger.0.auto`），脚本已改为先探平台设备、再回退 i2c `5-0034`。早期“接 PD 电源后 USB 2.0 失效”的根因是 PPS/AVS 合同被误判成 legacy、跑 BC1.2 抢走 D+/D-，`e5527f2` 修复后复验正常。
 
