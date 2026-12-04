@@ -41,6 +41,9 @@
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
+#include <linux/pm_domain.h>
+#include <linux/pm_runtime.h>
 #include <linux/seq_file.h>
 
 /* ------------------------------------------------------------------ */
@@ -109,6 +112,8 @@ struct opd_gpueb {
 	u32 last_req_hz;
 	u32 last_set_hz;
 	int last_oppidx;
+	u32 pm_suspend_count;	/* runtime power-domain drops */
+	u32 pm_resume_count;	/* runtime power-domain restores */
 };
 
 static struct opd_gpueb *opd_gpueb;
@@ -210,6 +215,124 @@ static int opd_gpueb_power_on(struct opd_gpueb *g)
 		dev_warn(g->dev, "GPUEB reports no active GPU frequency\n");
 
 	return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Runtime power domain: MFG power around panthor's PM callbacks      */
+/* ------------------------------------------------------------------ */
+/*
+ * panthor's runtime resume/suspend only gate the MFG clocks; the MFG power
+ * domain itself stays on, so an idle GPU still burns its leakage.  Attach a
+ * dev_pm_domain to the GPU device: its suspend callback runs after panthor has
+ * quiesced the GPU (pm_generic_runtime_suspend) and asks GPUEB to drop the
+ * domain; resume powers it back before panthor touches any register.
+ *
+ * A dev_pm_domain (rather than a genpd) is enough here because the GPU node
+ * has no power-domains property of its own, and it keeps the change entirely
+ * inside this module.
+ */
+static int opd_gpu_power_control(struct opd_gpueb *g, bool on)
+{
+	s32 rv = 0;
+	int ret;
+
+	if (!g)
+		return 0;
+
+	mutex_lock(&g->ipi_lock);
+	ret = opd_gpueb_send_ipi(g, CMD_POWER_CONTROL, 0, on ? 1 : 0,
+				 0, 0, &rv);
+	mutex_unlock(&g->ipi_lock);
+
+	if (ret)
+		return ret;
+	if (rv < 0) {
+		dev_err(g->dev, "POWER_CONTROL(%d) failed: %d\n", on, rv);
+		return -EPROTO;
+	}
+
+	if (on)
+		g->pm_resume_count++;
+	else
+		g->pm_suspend_count++;
+
+	return 0;
+}
+
+static int opd_gpu_pm_suspend(struct device *dev)
+{
+	struct opd_gpueb *g = READ_ONCE(opd_gpueb);
+	int ret;
+
+	/* Let panthor quiesce the firmware and gate its clocks first. */
+	ret = pm_generic_runtime_suspend(dev);
+	if (ret)
+		return ret;
+
+	ret = opd_gpu_power_control(g, false);
+	if (ret) {
+		/* Keep the driver and the hardware in the same state. */
+		pm_generic_runtime_resume(dev);
+		return ret;
+	}
+
+	return 0;
+}
+
+static int opd_gpu_pm_resume(struct device *dev)
+{
+	struct opd_gpueb *g = READ_ONCE(opd_gpueb);
+	int ret;
+
+	/* Power the domain before panthor restores its registers. */
+	ret = opd_gpu_power_control(g, true);
+	if (ret)
+		return ret;
+
+	ret = pm_generic_runtime_resume(dev);
+	if (ret) {
+		opd_gpu_power_control(g, false);
+		return ret;
+	}
+	return 0;
+}
+
+static const struct dev_pm_ops opd_gpu_pm_ops = {
+	.runtime_suspend	= opd_gpu_pm_suspend,
+	.runtime_resume		= opd_gpu_pm_resume,
+	.suspend		= pm_generic_suspend,
+	.resume			= pm_generic_resume,
+	.freeze			= pm_generic_freeze,
+	.thaw			= pm_generic_thaw,
+	.poweroff		= pm_generic_poweroff,
+	.restore		= pm_generic_restore,
+};
+
+static struct dev_pm_domain opd_gpu_pm_domain = {
+	.ops = opd_gpu_pm_ops,
+};
+
+static void opd_gpu_attach_pm_domain(void)
+{
+	struct device_node *np;
+	struct platform_device *gpu;
+
+	np = of_find_compatible_node(NULL, NULL, "arm,mali-valhall-csf");
+	if (!np)
+		return;
+	gpu = of_find_device_by_node(np);
+	of_node_put(np);
+	if (!gpu)
+		return;
+
+	if (device_is_bound(&gpu->dev))
+		dev_warn(&gpu->dev,
+			 "already bound; MFG power domain not attached\n");
+	else
+		dev_pm_domain_set(&gpu->dev, &opd_gpu_pm_domain);
+
+	dev_info(&gpu->dev, "MFG power domain attached (GPUEB power control)\n");
+	put_device(&gpu->dev);
 }
 
 /*
@@ -335,6 +458,8 @@ static int opd_gpueb_status_show(struct seq_file *s, void *unused)
 	seq_printf(s, "last_oppidx %d\n", g->last_oppidx);
 	seq_printf(s, "ipi_count %u\n", g->ipi_count);
 	seq_printf(s, "ipi_errors %u\n", g->ipi_errors);
+	seq_printf(s, "pm_suspend_count %u\n", g->pm_suspend_count);
+	seq_printf(s, "pm_resume_count %u\n", g->pm_resume_count);
 	for (i = 0; i < g->num_opps; i++)
 		seq_printf(s, "opp %u %u %u\n", g->opps[i].index,
 			   g->opps[i].freq_hz / 1000, g->opps[i].volt_uv);
@@ -714,6 +839,13 @@ MODULE_PARM_DESC(allow_unload, "permit rmmod even though panthor depends on this
 static int __init opd_gpu_pwr_init(void)
 {
 	int ret;
+
+	/*
+	 * Attach before panthor can bind: the GPU device exists as soon as the
+	 * DT is populated, and udev is not allowed to auto-probe panthor
+	 * (opd-gpu-blacklist.conf), so it is still unbound here.
+	 */
+	opd_gpu_attach_pm_domain();
 
 	ret = platform_driver_register(&opd_mfg_driver);
 	if (ret) {
