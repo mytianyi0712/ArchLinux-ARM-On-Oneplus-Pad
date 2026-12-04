@@ -17278,19 +17278,19 @@
 +#define OPD_SRC_ATTACH_WATCHDOG_MS	2000
 +
 +/*
-+ * Board quirk for the VL822 dock used with the OPD2407.  The dock keeps
-+ * its downstream 5 V rail (USB2 hub and the NVMe adapter behind the
-+ * VL822) alive only while the tablet sinks 5 V: at the 9 V contract both
-+ * devices disappear, and a 12 V request makes the dock drop VBUS
-+ * altogether.  A PD source that sets the "USB Communications Capable"
-+ * bit is a data partner (dock, hub, PC), so stay at 5 V for it.  A plain
-+ * wall charger leaves that bit clear and may still negotiate 9 V.
-+ * Runtime writable so an A/B needs no reboot.
++ * Board quirk for the VL822 dock used with the OPD2407.  It used to be
++ * capped at 5 V because bring-up saw the dock's downstream 5 V rail
++ * (USB2 hub, NVMe) die at 9 V.  Re-tested 2026-12-04 on r235 with the
++ * 100 W charger on the dock input: 9 V / 2 A keeps the hub, mouse,
++ * reader and NVMe up and holds 8.5 V / 1.78 A, while the same dock on a
++ * Thunderbolt laptop takes 20 V for minutes without dropping ports.
++ * So the cap is off by default; usb_partner_5v=1 restores it for a dock
++ * revision that still loses its rail above 5 V.
 + */
-+static bool usb_partner_5v = true;	/* vendor VSAFE5V: sink-pdos has no >5 V entry */
++static bool usb_partner_5v;
 +module_param(usb_partner_5v, bool, 0644);
 +MODULE_PARM_DESC(usb_partner_5v,
-+		 "cap sink voltage at 5 V when the PD source advertises USB communication (default: on)");
++		 "cap sink voltage at 5 V when the PD source advertises USB communication (default: off)");
 +
 +/*
 + * Board policy for the OPD2407: the dock (VIA Labs VL822, upstream port
