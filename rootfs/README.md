@@ -18,7 +18,7 @@ rootfs/overlay/
 ├── etc/environment            PAM 登录会话环境（含 LIBVA_DRIVER_NAME=v4l2）
 ├── etc/environment.d/         systemd 用户单元的 VA-API 驱动选择
 ├── etc/chromium-flags.conf    Chromium 的 Wayland/输入法/VCP 硬解 feature flags
-├── etc/pam.d/                 sudo / KDE 锁屏 / plasmalogin 的前摄人脸接线
+├── etc/pam.d/                 sudo 与 KDE 锁屏（kde-face）的前摄人脸接线
 ├── etc/dbus-1/system.d/       net.reactivated.Fprint（人脸冒充指纹）总线策略
 ├── usr/lib/opdface/           人脸认证引擎、fprintd 兼容层与模型下载脚本
 ├── usr/local/sbin/            硬件初始化、GPU/Wi-Fi/蓝牙守护与自检脚本

@@ -94,18 +94,12 @@ def state_of(user):
     return False
 
 
-def engine_verify(user, timeout=8.0):
-    """与 opdface 守护进程对话；失败返回 reason 字符串。"""
+def engine_call(req, timeout=8.0):
+    """与 opdface 守护进程对话；失败返回带 reason 的字典。"""
     try:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(timeout + 4)
+        sock.settimeout(timeout + 6)
         sock.connect(CTL_SOCKET)
-        req = {
-            "cmd": "verify",
-            "user": user,
-            "timeout": timeout,
-            "liveness": True,
-        }
         sock.sendall((json.dumps(req) + "\n").encode())
         data = b""
         while b"\n" not in data:
@@ -119,11 +113,22 @@ def engine_verify(user, timeout=8.0):
         return {"ok": False, "reason": "engine-error", "detail": repr(exc)}
 
 
+def engine_verify(user, timeout=8.0):
+    return engine_call({
+        "cmd": "verify",
+        "user": user,
+        "timeout": timeout,
+        "liveness": True,
+    }, timeout)
+
+
 class Device:
     def __init__(self, conn):
         self.conn = conn
         self.claimed = None       # 已 Claim 的用户名
         self.verifying = False
+        self.enrolling = False
+        self.finger_needed = False
         self.stop_event = threading.Event()
 
     # ---- properties -----------------------------------------------------
@@ -137,8 +142,25 @@ class Device:
         if prop == "finger-present":
             return GLib.Variant("b", False)
         if prop == "finger-needed":
-            return GLib.Variant("b", False)
+            return GLib.Variant("b", self.finger_needed)
         return None
+
+    def set_finger_needed(self, value):
+        if self.finger_needed == value:
+            return
+        self.finger_needed = value
+        try:
+            self.conn.emit_signal(
+                None, DEVICE_PATH,
+                "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                GLib.Variant("(sa{sv}as)", (
+                    "net.reactivated.Fprint.Device",
+                    {"finger-needed": GLib.Variant("b", value)},
+                    [],
+                )),
+            )
+        except Exception as exc:
+            sys.stderr.write("opdface-fprint: props changed failed: %r\n" % exc)
 
     # ---- helpers --------------------------------------------------------
     def emit(self, signal, *args):
@@ -154,6 +176,26 @@ class Device:
 
     def emit_status(self, result, done=True):
         self.emit("VerifyStatus", result, done)
+
+    def emit_enroll_status(self, result, done):
+        self.emit("EnrollStatus", result, done)
+
+    def run_enroll(self):
+        user = self.claimed
+        self.set_finger_needed(True)
+        result = engine_call(
+            {"cmd": "enroll", "user": user, "timeout": 5.0}, timeout=5.0
+        )
+        self.set_finger_needed(False)
+        if self.stop_event.is_set():
+            self.enrolling = False
+            return
+        if result.get("ok"):
+            self.emit_enroll_status("enroll-stage-passed", False)
+            self.emit_enroll_status("enroll-completed", True)
+        else:
+            self.emit_enroll_status("enroll-failed", True)
+        self.enrolling = False
 
     def run_verify(self):
         user = self.claimed
@@ -222,11 +264,26 @@ class Device:
             elif method == "VerifyStop":
                 self.stop_event.set()
                 invocation.return_value(None)
-            elif method in ("EnrollStart", "EnrollStop"):
-                invocation.return_dbus_error(
-                    "net.reactivated.Fprint.Error.NotSupported",
-                    "登记请运行 opdface enroll",
-                )
+            elif method == "EnrollStart":
+                if not self.claimed:
+                    invocation.return_dbus_error(
+                        "net.reactivated.Fprint.Error.NoEnrolledPrints",
+                        "先 Claim 再 EnrollStart",
+                    )
+                    return
+                if self.enrolling or self.verifying:
+                    invocation.return_dbus_error(
+                        "net.reactivated.Fprint.Error.AlreadyInUse",
+                        "设备正忙",
+                    )
+                    return
+                self.enrolling = True
+                self.stop_event.clear()
+                threading.Thread(target=self.run_enroll, daemon=True).start()
+                invocation.return_value(None)
+            elif method == "EnrollStop":
+                self.stop_event.set()
+                invocation.return_value(None)
             elif method == "ListEnrolledFingers":
                 (user,) = params.unpack()
                 invocation.return_value(

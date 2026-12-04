@@ -18,7 +18,7 @@ OPD2407 没有指纹，也没有 TPM。这里用前摄做一套人脸认证，�
 | `usr/lib/systemd/system/opdface.service` | 常驻引擎，监听 `/run/opdface/ctl.sock`（0600） |
 | `usr/lib/systemd/system/opdface-fprint.service` | D-Bus 兼容层 |
 | `src/pam_face/pam_face.c` | PAM 模块：连引擎、命中后把口令放进 `PAM_AUTHTOK` |
-| `etc/pam.d/sudo`、`etc/pam.d/kde`、`etc/pam.d/kde-fingerprint` | 三个入口的 PAM 接线 |
+| `etc/pam.d/sudo`、`etc/pam.d/kde-face` | sudo 与 KDE 锁屏人脸入口的 PAM 接线 |
 
 ## 识别与活体
 
@@ -31,13 +31,29 @@ OPD2407 没有指纹，也没有 TPM。这里用前摄做一套人脸认证，�
 
 ## 登记
 
-登记要同时采集人脸模板和登录口令（口令只用于 `pam_kwallet5` 解锁钱包，存在 `/var/lib/opdface/<user>.secret`，root 0600）：
+有两条路，写的是同一份 `/var/lib/opdface/<user>.json`：
+
+**1. 命令行（推荐，能一次把钱包口令也存好）**
 
 ```bash
 sudo opdface enroll mytianyi
 ```
 
-流程会提示两次：先正对前摄睁眼约 3 秒，再按要求眨两下眼；最后输入两遍登录口令。采集到的睁眼/闭眼基准和极性一起写进 `/var/lib/opdface/<user>.json`，所以 OCEC 输出方向反过来也能自适应。
+会提示两次：先正对前摄睁眼约 3 秒，再按要求眨两下眼；最后输入两遍登录口令。口令存在 `/var/lib/opdface/<user>.secret`（root 0600），只用于 `pam_kwallet5` 解锁钱包。采集到的睁眼/闭眼基准和极性一起写进档案，所以 OCEC 输出方向反过来也能自适应。
+
+**2. KDE 系统设置（可被桌面自动发现）**
+
+“系统设置 → 用户 → 指纹”会通过 `net.reactivated.Fprint` 枚举设备，看到
+“OPD2407 front camera”；点“添加指纹”时它走 `Claim` + `EnrollStart`，引擎采 4 秒
+人脸后回 `enroll-completed`。这条路没有输入口令的地方，所以钱包不会自动解锁，
+需要再执行一次：
+
+```bash
+sudo opdface set-secret mytianyi
+```
+
+只登记人脸、不设口令也完全可用：`pam_face` 会给 `PAM_AUTHTOK` 一个随机占位值，
+`sufficient` 照样短路，`sudo` 和锁屏都能刷脸，只是钱包要手动开。
 
 删掉登记就是删除这两个文件；`opdface status` 可以看已登记用户。
 
@@ -49,9 +65,21 @@ sudo opdface enroll mytianyi
 auth    sufficient    pam_face.so timeout=6
 ```
 
-命中即 sufficient 短路，不再要求密码；没命中、超时或引擎不可用时返回 `PAM_IGNORE`/`PAM_AUTH_ERR`，继续走原来的密码路径，密码永远可用。`/etc/pam.d/kde` 与 `kde-fingerprint` 用同样的方式覆盖 kscreenlocker 的默认服务。
+命中即 sufficient 短路，不再要求密码；没命中、超时或引擎不可用时返回 `PAM_IGNORE`/`PAM_AUTH_ERR`，继续走原来的密码路径，密码永远可用。锁屏的人脸入口是单独的服务 `kde-face`，见下文。
 
-`/etc/pam.d/plasmalogin` 也已按同样思路覆盖（登录界面可直接刷脸），但这台机器日常用 plasmalogin 的密码登录，第一次改动后要确认还能正常登录再依赖它。
+### KDE 锁屏的人脸服务
+
+KScreenLocker 6.8 在解锁时会并行拉起三个 PAM 服务：`kde`（密码框）、
+`kde-fingerprint`、`kde-face`。后两个是它内置的认证类型，但发行版只随包提供了
+前两个（`kde-face` 只有二进制里的名字）。这里补上 `etc/pam.d/kde-face`，锁屏的
+“人脸”入口就会自动出现，并在锁屏后自动尝试前摄认证；`kde` 与 `kde-fingerprint`
+保持发行版原样，密码解锁不会去开摄像头。
+
+### 登录界面（可选）
+
+`/etc/pam.d/plasmalogin` 也可以照同样思路在 `include system-login` 之前加一行
+`auth sufficient pam_face.so timeout=6`，登录界面就能直接刷脸。这一项默认没有启用
+（仓库 overlay 不含该文件），因为改坏了会挡住登录；确认密码登录仍正常后再自己加。
 
 ## fprintd 兼容接口
 

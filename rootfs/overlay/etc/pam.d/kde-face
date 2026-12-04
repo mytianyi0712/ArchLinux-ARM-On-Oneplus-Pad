@@ -1,0 +1,16 @@
+#%PAM-1.0
+# KScreenLocker 6.8 的“人脸”认证服务（二进制里会拉起 kde-face，但发行版
+# 没有随包提供这个文件）。把前摄人脸放在最前面，命中即 sufficient；没命中
+# 或超时则继续走 system-local-login 的密码栈。
+#
+# timeout 比 sudo 长：锁屏是“人走过来看镜头”的场景，6 s 太短容易刚坐下就
+# 过期（KDE bug 469951 说的就是这个问题）。
+auth       sufficient                  pam_face.so timeout=15
+auth       include                     system-local-login
+
+account    include                     system-local-login
+
+password   include                     system-local-login
+
+session    include                     system-local-login
+session    optional                    pam_kwallet5.so auto_start

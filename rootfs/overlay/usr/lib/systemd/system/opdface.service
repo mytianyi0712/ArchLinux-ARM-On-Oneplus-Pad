@@ -15,11 +15,8 @@ RestartSec=2
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=yes
-ProtectSystem=strict
+ProtectSystem=full
 ReadWritePaths=/run/opdface /var/lib/opdface
-DeviceAllow=/dev/dma_heap/* rw
-DeviceAllow=/dev/media* rw
-DeviceAllow=/dev/video* rw
 
 [Install]
 WantedBy=multi-user.target

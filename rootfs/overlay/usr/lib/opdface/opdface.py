@@ -377,6 +377,51 @@ def enroll(user):
 
 # ---------------------------------------------------------------- serve ----
 
+def enroll_quick(user, models=None, seconds=4.0, min_frames=8):
+    """D-Bus 登记路径：只采人脸模板，不要求眨眼、不读口令。
+
+    KDE 的“用户→指纹”向导没有命令行交互，也没有地方输入登录口令；它调
+    EnrollStart 时我们就走这条路径。睁闭眼基准用默认值（OCEC 实测高=睁眼），
+    之后可以用 `opdface set-secret` 补上口令，钱包才会跟着解锁。
+    """
+    models = models or Models()
+    cam = Camera()
+    cam.open()
+    embs, opens = [], []
+    try:
+        warm = time.time() + 1.2
+        while time.time() < warm:
+            cam.frame(400)
+        deadline = time.time() + seconds
+        while time.time() < deadline and len(embs) < 30:
+            frame = cam.frame(800)
+            if frame is None:
+                continue
+            face = models.detect(frame)
+            if face is None:
+                continue
+            embs.append(models.embedding(frame, face))
+            opens.append(models.eye_open(frame, face))
+    finally:
+        cam.close()
+    if len(embs) < min_frames:
+        return None, len(embs)
+    emb = np.mean(np.stack(embs), axis=0)
+    emb /= np.linalg.norm(emb)
+    open_ref = [float(v) for v in np.mean(np.stack(opens), axis=0)]
+    save_profile(user, {
+        "embedding": emb,
+        "open_ref": open_ref,
+        "close_ref": [max(0.0, v - 0.5) for v in open_ref],
+        "polarity": 1.0,
+        "threshold": MATCH_THRESHOLD,
+        "created": int(time.time()),
+        "camera": CAMERA,
+        "source": "dbus-enroll",
+    })
+    return {"open_ref": open_ref, "frames": len(embs)}, len(embs)
+
+
 def serve(socket_path=SOCKET):
     if os.geteuid() != 0:
         log("需要 root 运行")
@@ -404,8 +449,23 @@ def serve(socket_path=SOCKET):
             req = json.loads(line.decode("utf-8", "replace"))
             cmd = req.get("cmd")
             user = str(req.get("user", ""))
-            if cmd != "verify" or not valid_user(user):
+            if not valid_user(user) or cmd not in ("verify", "enroll"):
                 resp = {"ok": False, "reason": "bad-request"}
+            elif cmd == "enroll":
+                with lock:
+                    if models is None:
+                        models = Models()
+                    try:
+                        info, frames = enroll_quick(
+                            user, models=models,
+                            seconds=float(req.get("timeout", 4.0)),
+                        )
+                    except Exception as exc:
+                        log("enroll failed: %r" % (exc,))
+                        info, frames = None, 0
+                resp = ({"ok": True, "frames": frames,
+                         "open_ref": info["open_ref"]} if info else
+                        {"ok": False, "reason": "no-face", "frames": frames})
             elif not os.path.exists(profile_path(user)):
                 resp = {"ok": False, "reason": "not-enrolled"}
             else:
@@ -457,11 +517,36 @@ def verify_image(user, path, models=None):
     }
 
 
+def set_secret(user):
+    """单独设置登录口令；D-Bus/图形界面登记后用它补齐 KWallet 解锁。"""
+    if os.geteuid() != 0:
+        log("需要 root 运行")
+        return 1
+    if not valid_user(user) or not os.path.exists(profile_path(user)):
+        log("用户未登记")
+        return 1
+    pw1 = getpass.getpass("请输入 %s 的登录口令（用于解锁密钥环）：" % user)
+    pw2 = getpass.getpass("再输入一次：")
+    if pw1 != pw2 or not pw1:
+        log("两次口令不一致或为空")
+        return 1
+    path = secret_path(user)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(pw1 + "\n")
+    os.replace(tmp, path)
+    print("已保存 %s 的口令" % user)
+    return 0
+
+
 def main(argv):
     ap = argparse.ArgumentParser(prog="opdface")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("serve")
     p = sub.add_parser("enroll")
+    p.add_argument("user")
+    p = sub.add_parser("set-secret")
     p.add_argument("user")
     p = sub.add_parser("verify")
     p.add_argument("user")
@@ -475,6 +560,8 @@ def main(argv):
         return serve()
     if args.cmd == "enroll":
         return enroll(args.user)
+    if args.cmd == "set-secret":
+        return set_secret(args.user)
     if args.cmd == "verify":
         if args.image:
             result = verify_image(args.user, args.image)

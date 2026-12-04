@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <syslog.h>
@@ -158,9 +159,24 @@ PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc,
     }
 
     if (read_secret(user, secret, sizeof(secret)) < 0) {
-        pam_syslog(pamh, LOG_ERR, "pam_face: secret for %s unreadable: %m",
+        /* 图形界面登记（KDE 的“用户→指纹”）不会收集登录口令；没有口令
+         * 时给 AUTHTOK 一个随机占位，sufficient 仍然短路，sudo/锁屏照常，
+         * 只是 pam_kwallet5 拿不到真口令、钱包不会自动解锁。 */
+        unsigned char raw[24];
+        int i;
+        if (getrandom(raw, sizeof(raw), 0) != (ssize_t)sizeof(raw)) {
+            for (i = 0; i < (int)sizeof(raw); i++)
+                raw[i] = (unsigned char)(random() & 0xff);
+        }
+        for (i = 0; i < (int)sizeof(raw); i++)
+            snprintf(secret + i * 2, 3, "%02x", raw[i]);
+        pam_syslog(pamh, LOG_INFO,
+                   "pam_face: %s has no stored password, using placeholder",
                    user);
-        return PAM_IGNORE;
+        if (pam_set_item(pamh, PAM_AUTHTOK, secret) != PAM_SUCCESS)
+            return PAM_IGNORE;
+        explicit_bzero(secret, sizeof(secret));
+        return PAM_SUCCESS;
     }
 
     if (pam_set_item(pamh, PAM_AUTHTOK, secret) != PAM_SUCCESS) {
