@@ -47,7 +47,7 @@ c5813fb7d5dffab925040f65127ee14238424be62230946c0ba528c55b606af3  ./modules/audi
 c6e9799bbb8c6e14a762a41c3c821006938454614752d62b2e9ecb2c7070fdee  ./modules/bt/btmtkbeif.ko
 c5698308e01eb962651fd8d2cf9142069f9f423f24ba2fc2a2b7817d35609e58  ./modules/camera/gt9779.ko
 06752287ef5114ea153e3e8ee4a79b12f69fa115e605d3d8eb875194dbf47e3e  ./modules/camera/hi846.ko
-5a147858c0a060399a43b3b6091836b4ac3b489fc7b62ed8de81a315eb44c18d  ./modules/camera/mtk-camsv.ko
+3a7fede1bb8119eb39fe7c3f28b546966ca0c315b8e0be5a7130463364224ee4  ./modules/camera/mtk-camsv.ko
 24d88bc98bc2563efc4ee65ee25a79daa17b423f1c937e4f7dbbdc31ca5d6f1d  ./modules/camera/mtk-seninf.ko
 af24fac610c74fa9749f07451800b0207d484858a40d80db8c7f1d95d7995c6f  ./modules/core/backlight.ko
 bd58c9904170407acd54bfd80aee419630213be4fce394a8e18937e6df7eb970  ./modules/core/mtk-spmi-keys-r233-spmi.ko

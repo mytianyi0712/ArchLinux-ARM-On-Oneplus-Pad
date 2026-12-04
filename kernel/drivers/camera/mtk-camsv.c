@@ -977,26 +977,22 @@ static u32 camsv_af_metric(struct mtk_camsv *priv, struct mtk_camsv_buf *buf)
 	unsigned int step, x, y, x0, x1, y0, y1;
 	u64 grad = 0, sum = 0;
 	u32 count = 0, metric = 0;
-	size_t bytes = priv->bytesperline * priv->height;
-	struct vb2_queue *q = buf->vb.vb2_buf.vb2_queue;
-	bool sync = q && !q->non_coherent_mem;
+	size_t bytes = (size_t)priv->bytesperline * priv->height;
+	size_t plane = vb2_plane_size(&buf->vb.vb2_buf, 0);
 
-	if (packed)
+	if (packed || bytes > plane)
 		return 0;
 
 	/*
-	 * The DMA wrote this buffer; the CPU mapping may still hold stale
-	 * cache lines.  vb2 only syncs on prepare()/finish(), which happen
-	 * around the queue, not while the driver peeks at a completed frame
-	 * from the interrupt.  Sync explicitly (a no-op for the coherent
-	 * dma-contig buffers this queue allocates) and hand the buffer back
-	 * to the device afterwards so the next prepare()/finish() pair sees a
-	 * consistent state.  A non-coherent queue needs an sgtable sync,
-	 * which only vb2 itself can do, so leave that case to prepare/finish.
+	 * These buffers come from vb2-dma-contig, which allocates coherent
+	 * memory: a completed frame can be read from the CPU without cache
+	 * maintenance.  Do not issue a manual dma_sync here.  For an imported
+	 * dma-buf the sg dma address belongs to the exporter's mapping in
+	 * another IOMMU domain; iommu_dma_sync_single_for_cpu() then resolves
+	 * it to a bogus physical address and faults inside the cache flush,
+	 * which is what took the tablet down in this function.  Imported
+	 * buffers are filtered out in mtk_camsv_done_irq().
 	 */
-	if (sync)
-		dma_sync_single_for_cpu(priv->dev, buf->dma, bytes,
-					DMA_FROM_DEVICE);
 
 	base = vb2_plane_vaddr(&buf->vb.vb2_buf, 0);
 	if (!base)
@@ -1027,9 +1023,6 @@ static u32 camsv_af_metric(struct mtk_camsv *priv, struct mtk_camsv_buf *buf)
 		metric = (u32)((grad * 1000) / (sum + (u64)count * 8 + 1));
 
 out:
-	if (sync)
-		dma_sync_single_for_device(priv->dev, buf->dma, bytes,
-					   DMA_FROM_DEVICE);
 	return metric;
 }
 
@@ -1221,6 +1214,22 @@ static void camsv_af_stop(struct mtk_camsv *priv)
 	priv->af_state = CAMSV_AF_OFF;
 }
 
+/*
+ * Contrast AF peeks at the frame from the completion IRQ.  That is only safe
+ * for buffers the driver allocated itself: vb2-dma-contig memory is coherent,
+ * so the CPU may read it without cache maintenance.  An imported dma-buf
+ * carries a dma address from the exporter's mapping (usually another IOMMU
+ * domain); handing it to dma_sync_single_for_cpu() translates to a bogus
+ * physical address and faults in the cache flush.  Skip those buffers and
+ * leave focusing to the application's AF when it supplies its own buffers.
+ */
+static bool camsv_af_sample_buffer(struct mtk_camsv_buf *buf)
+{
+	struct vb2_queue *q = buf->vb.vb2_buf.vb2_queue;
+
+	return q && q->memory == VB2_MEMORY_MMAP;
+}
+
 static irqreturn_t mtk_camsv_done_irq(int irq, void *data)
 {
 	struct mtk_camsv *priv = data;
@@ -1273,7 +1282,8 @@ static irqreturn_t mtk_camsv_done_irq(int irq, void *data)
 		buf->vb.sequence = priv->sequence++;
 		buf->vb.vb2_buf.timestamp = ktime_get_ns();
 	}
-	af_sample = !(priv->frames & 1) && READ_ONCE(priv->af_running);
+	af_sample = !(priv->frames & 1) && READ_ONCE(priv->af_running) &&
+		    buf && camsv_af_sample_buffer(buf);
 	priv->frames++;
 	spin_unlock_irqrestore(&priv->slock, flags);
 
