@@ -1244,9 +1244,9 @@
 			clocks = <0x13 0x14 0x15>;
 			clock-names = "pmif_sys_ck", "pmif_tmr_ck", "spmimst_clk_mux";
 			interrupts-extended = <0x16 0xf8 0x04>;
-			interrupt-names = "rcs_irq";
+			interrupt-names = "rcs";
 			interrupt-controller;
-			#interrupt-cells = <0x01>;
+			#interrupt-cells = <0x03>;
 			#address-cells = <0x02>;
 			#size-cells = <0x00>;
 			status = "okay";
@@ -1254,11 +1254,14 @@
 			pmic@4 {
 				compatible = "mediatek,mt6363";
 				reg = <0x04 0x00>;
+				interrupts = <0x04 0x40 0x04>;
 				interrupt-controller;
 				#interrupt-cells = <0x02>;
 
 				mt6363keys {
 					compatible = "mediatek,mt6363-keys";
+					interrupts = <0x30 0x04>, <0x31 0x04>,
+						     <0x33 0x04>, <0x34 0x04>;
 
 					power {
 						linux,keycodes = <0x74>;
@@ -1303,6 +1306,7 @@
 			second_pmic@5 {
 				compatible = "mediatek,mt6368";
 				reg = <0x05 0x00>;
+				interrupts = <0x05 0x30 0x04>;
 				interrupt-controller;
 				#interrupt-cells = <0x02>;
 
@@ -2169,7 +2173,7 @@
 	};
 
 	chosen {
-		bootargs = "console=tty0 ignore_loglevel cpuidle.off=1 clk_ignore_unused panic=0 nt36xxx_ts.accept_unknown_chip=1 iomem=relaxed efi=debug usbcore.autosuspend=-1";
+		bootargs = "console=tty0 ignore_loglevel clk_ignore_unused panic=0 nt36xxx_ts.accept_unknown_chip=1 iomem=relaxed efi=debug usbcore.autosuspend=-1";
 		stdout-path = "/soc@0/serial@11001000";
 	};
 

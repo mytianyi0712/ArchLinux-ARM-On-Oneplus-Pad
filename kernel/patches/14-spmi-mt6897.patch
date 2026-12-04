@@ -1,0 +1,54 @@
+# OPD2407 Linux 7.3.4 patch series: 14-spmi-mt6897
+#
+# MT6897's SPMI controller is version 2.0: the arbiter also arbitrates the
+# interrupts of the SPMI-connected PMICs into one RCS line per bus.  The main
+# driver only creates that IRQ domain when the SoC data says spmi_ver = 2, so
+# until now the DT node fell back to mt8195_pmif_arb (spmi_ver = 0), the RCS
+# IRQ was never taken, and every PMIC sub-device ran without interrupts
+# (regulators fault-blinded, keys polled at 100 ms, "Cannot get IRQ" in the
+# log).  Adding the DT interrupts alone cannot fix that: with an IRQ parent
+# that never appears, mtk-spmi-pmic and everything below it stays in deferred
+# probe and takes consys/WiFi with it (r231).
+#
+# The register layout is not guessed: the vendor 6.1 kernel uses its
+# mt6xxx_regs/mt6853_spmi_regs tables for this SoC
+# (kernel_device_modules-6.1/drivers/spmi/spmi-mtk-pmif-core.c, compatible
+# "mediatek,mt6897-spmi"), and those offsets are identical to mt8195_regs and
+# mt8195_spmi_regs in this driver.  MT6897 has one SPMI bus described by the
+# node itself ("pmif"/"spmimst"); the node's "pmif-p"/"spmimst-p" ranges are
+# the second bus pair the board does not use, so num_spmi_buses stays 0.
+--- a/drivers/spmi/spmi-mtk-pmif.c
++++ b/drivers/spmi/spmi-mtk-pmif.c
+@@ -673,6 +673,22 @@
+ 	.num_spmi_buses = 2,
+ };
+ 
++/*
++ * MT6897 is SPMI 2.0 with the same PMIF and SPMI master register layout as
++ * MT8195/MT8196 (the vendor 6.1 driver uses its mt6xxx/mt6853 tables for this
++ * SoC; their offsets are identical to mt8195_regs/mt8195_spmi_regs here).
++ *
++ * Unlike MT8196 it exposes a single bus whose node carries the MMIO ranges
++ * directly, so num_spmi_buses stays 0 and the node itself is bus 0.  The
++ * second range pair ("pmif-p"/"spmimst-p") is unused on this board.
++ */
++static const struct pmif_data mt6897_pmif_arb = {
++	.regs = mt8195_regs,
++	.spmimst_regs = mt8195_spmi_regs,
++	.soc_chan = 2,
++	.spmi_ver = 2,
++};
++
+ static int mtk_spmi_irq_init(struct device_node *node,
+ 			     const struct pmif_data *pdata,
+ 			     struct pmif_bus *pbus)
+@@ -880,6 +896,9 @@
+ 		.compatible = "mediatek,mt8196-spmi",
+ 		.data = &mt8196_pmif_arb,
+ 	}, {
++		.compatible = "mediatek,mt6897-spmi",
++		.data = &mt6897_pmif_arb,
++	}, {
+ 		/* sentinel */
+ 	},
+ };
