@@ -223,6 +223,12 @@ class Device:
 
     # ---- method dispatch ------------------------------------------------
     def call(self, conn, sender, path, iface, method, params, invocation):
+        if method not in ("GetDevices", "GetDefaultDevice"):
+            sys.stderr.write(
+                "opdface-fprint: %s from uid %s (claimed=%s)\n"
+                % (method, self._caller_uid(conn, sender), self.claimed)
+            )
+            sys.stderr.flush()
         try:
             if method == "Claim":
                 (user,) = params.unpack()
@@ -367,6 +373,12 @@ def main():
             raise GLib.Error("unknown property")
         return v
 
+    # fprintd 把 Manager 放在 /net/reactivated/Fprint/Manager；KDE 的
+    # kcm_users 只认这个路径（挂在根上时报 "Object does not exist at path"）。
+    conn.register_object(
+        MANAGER_PATH + "/Manager", node_mgr.interfaces[0], on_manager_call, None, None
+    )
+    # 根路径保留，旧脚本和文档里用的都是它。
     conn.register_object(
         MANAGER_PATH, node_mgr.interfaces[0], on_manager_call, None, None
     )
