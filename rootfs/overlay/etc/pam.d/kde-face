@@ -13,4 +13,7 @@ account    include                     system-local-login
 password   include                     system-local-login
 
 session    include                     system-local-login
-session    optional                    pam_kwallet5.so auto_start
+# 不挂 pam_kwallet5：它的实现写死 kwalletd/kdewallet，而本机钱包叫
+# “Default Keyring”，而且创建时是空密码、KWallet 自己会打开。等真的需要
+# 钱包随刷脸解锁时，要么把钱包改成 kdewallet 且密码与 AUTHTOK 一致，要么
+# 另做一条能指定钱包名的解锁路径。

@@ -1,10 +1,13 @@
 # 前摄人脸解锁
 
-OPD2407 没有指纹，也没有 TPM。这里用前摄做一套人脸认证，覆盖三个入口：
+OPD2407 没有指纹，也没有 TPM。这里用前摄做一套人脸认证，覆盖两个入口：
 
 - `sudo`（以及任何走 PAM 的提权）；
-- KDE 锁屏（kscreenlocker）；
-- KWallet 解锁——PAM 认证成功时把登录口令写进 `PAM_AUTHTOK`，`pam_kwallet5` 直接拿来开钱包。
+- KDE 锁屏（kscreenlocker）。
+
+密钥环暂不在这条链里：`pam_kwallet5` 的实现写死钱包名 `kdewallet`，而这台机器的
+钱包叫 `Default Keyring`，创建时又是空密码（KWallet 自己就会打开），把口令塞进
+`PAM_AUTHTOK` 并不会碰到它。真要接的话，见文末“密钥环”一节。
 
 对外还提供一层 **fprintd 兼容的 D-Bus 接口**（`net.reactivated.Fprint`），凡是支持“指纹解锁”的现有程序，不需要改代码就能把前摄当成生物识别设备使用。
 
@@ -39,7 +42,7 @@ OPD2407 没有指纹，也没有 TPM。这里用前摄做一套人脸认证，�
 sudo opdface enroll mytianyi
 ```
 
-会提示两次：先正对前摄睁眼约 3 秒，再按要求眨两下眼；最后输入两遍登录口令。口令存在 `/var/lib/opdface/<user>.secret`（root 0600），只用于 `pam_kwallet5` 解锁钱包。采集到的睁眼/闭眼基准和极性一起写进档案，所以 OCEC 输出方向反过来也能自适应。
+会提示两次：先正对前摄睁眼约 3 秒，再按要求眨两下眼；最后输入两遍登录口令。口令存在 `/var/lib/opdface/<user>.secret`（root 0600），留给需要 `PAM_AUTHTOK` 的后续模块；当前的 sudo 与锁屏栈里没有这样的模块，所以这份文件可以删掉不影响刷脸。采集到的睁眼/闭眼基准和极性一起写进档案，所以 OCEC 输出方向反过来也能自适应。
 
 **2. KDE 系统设置（可被桌面自动发现）**
 
@@ -111,3 +114,15 @@ journalctl -t sudo -b | grep pam_face
 ```
 
 常见结果：`not-enrolled` 表示没登记；`no-face` 是没检测到脸；`no-blink` 是特征匹配了但没看到眨眼；`no-match` 是相似度不够（换个角度或光线重试）。
+
+## 密钥环（默认不接）
+
+`pam_kwallet5` 只认文件名 `kdewallet`（源码里写死 `kwalletd/kdewallet.salt`），所以
+它无法解锁本机的 `Default Keyring`。如果以后确实想让刷脸连带解锁钱包，有两条路：
+
+1. 把钱包换成 `kdewallet`、密码设成与登录口令一致，然后在 `kde-face` 的 session
+   段加 `session optional pam_kwallet5.so auto_start`；
+2. 或者保持 `Default Keyring`，另外写一个能指定钱包名的解锁小工具（kwalletd 的
+   D-Bus 接口本身不接收口令，需要走 `PAM_KWALLET5_LOGIN` 那条 socket 协议，成本较高）。
+
+空密码钱包不需要这一步：KWallet 在会话里会直接打开它。

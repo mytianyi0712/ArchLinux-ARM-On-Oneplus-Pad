@@ -224,15 +224,22 @@ class Device:
     # ---- method dispatch ------------------------------------------------
     def call(self, conn, sender, path, iface, method, params, invocation):
         if method not in ("GetDevices", "GetDefaultDevice"):
+            try:
+                extra = " args=%r" % (params.unpack(),)
+            except Exception:
+                extra = ""
             sys.stderr.write(
-                "opdface-fprint: %s from uid %s (claimed=%s)\n"
-                % (method, self._caller_uid(conn, sender), self.claimed)
+                "opdface-fprint: %s from uid %s (claimed=%s)%s\n"
+                % (method, self._caller_uid(conn, sender), self.claimed, extra)
             )
             sys.stderr.flush()
         try:
             if method == "Claim":
                 (user,) = params.unpack()
                 uid = self._caller_uid(conn, sender)
+                # KDE 的 kcm_users 传的是空串（它的用户对象 RealName 为空），
+                # fprintd 客户端也常把“当前用户”留空；这里按调用者补全。
+                user = user or self._name_of_uid(uid)
                 if uid not in (0,) and uid != self._uid_of(user):
                     invocation.return_dbus_error(
                         "net.reactivated.Fprint.Error.PermissionDenied",
@@ -292,6 +299,7 @@ class Device:
                 invocation.return_value(None)
             elif method == "ListEnrolledFingers":
                 (user,) = params.unpack()
+                user = user or self._name_of_uid(self._caller_uid(conn, sender))
                 invocation.return_value(
                     GLib.Variant("(as)", (["any"] if state_of(user) else [],))
                 )
@@ -346,6 +354,15 @@ class Device:
             return pwd.getpwnam(user).pw_uid
         except Exception:
             return -1
+
+    @staticmethod
+    def _name_of_uid(uid):
+        try:
+            import pwd
+
+            return pwd.getpwuid(uid).pw_name
+        except Exception:
+            return ""
 
 
 def main():
