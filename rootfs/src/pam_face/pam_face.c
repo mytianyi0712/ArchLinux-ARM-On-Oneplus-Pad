@@ -84,8 +84,11 @@ static int write_all(int fd, const char *buf, size_t len)
     return 0;
 }
 
-PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc,
-                                   const char **argv)
+#define PAM_FACE_EXPORT __attribute__((visibility("default")))
+
+PAM_FACE_EXPORT PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh,
+                                                   int flags, int argc,
+                                                   const char **argv)
 {
     const char *user = NULL;
     const char *opt_user = NULL;
@@ -190,8 +193,8 @@ PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc,
     return PAM_SUCCESS;
 }
 
-PAM_EXTERN int pam_sm_setcred(pam_handle_t *pamh, int flags, int argc,
-                              const char **argv)
+PAM_FACE_EXPORT PAM_EXTERN int pam_sm_setcred(pam_handle_t *pamh, int flags,
+                                              int argc, const char **argv)
 {
     (void)pamh;
     (void)flags;
