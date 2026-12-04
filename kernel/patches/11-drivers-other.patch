@@ -15105,10 +15105,10 @@
 + * Upper bound for a transmit that never reports TX_SUCCESS/FAILED/DISCARDED.
 + * tcpm blocks for PD_T_TCPC_TX_TIMEOUT (500 ms) on the completion; without
 + * this fallback a lost ALERT or a failed retransmit leaves the state machine
-+ * parked for the whole budget.  Stay just inside it so tcpm always receives
-+ * a final status instead of -ETIMEDOUT.
++ * parked for the whole budget.  Fail well inside it (150 ms is ample for one
++ * SPMI/I2C transfer) so tcpm can retry instead of parking for 500 ms.
 + */
-+#define TCPCI_TX_FALLBACK_MS	480
++#define TCPCI_TX_FALLBACK_MS	150
 +
  struct tcpci {
  	struct device *dev;
@@ -17287,7 +17287,7 @@
 + * wall charger leaves that bit clear and may still negotiate 9 V.
 + * Runtime writable so an A/B needs no reboot.
 + */
-+static bool usb_partner_5v;	/* vendor VSAFE5V: sink-pdos has no >5 V entry */
++static bool usb_partner_5v = true;	/* vendor VSAFE5V: sink-pdos has no >5 V entry */
 +module_param(usb_partner_5v, bool, 0644);
 +MODULE_PARM_DESC(usb_partner_5v,
 +		 "cap sink voltage at 5 V when the PD source advertises USB communication (default: on)");

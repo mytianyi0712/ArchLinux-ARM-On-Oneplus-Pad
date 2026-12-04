@@ -374,6 +374,16 @@ def main():
                 "\t\t\t\t\t\t     <0x33 0x04>, <0x34 0x04>;\n")
     text = must_replace(text, keys_old, keys_new, "mt6363 keys interrupts")
 
+    # PD 9 V for dedicated chargers.  The sink capability list only carried
+    # 5 V/2 A, so tcpm could never request a higher fixed PDO even when the
+    # source offered one.  Data partners (dock/hub/PC) stay at 5 V through the
+    # usb_partner_5v policy in tcpm; this entry only helps a wall charger.
+    # 0x2d0c8 = 9000 mV (0xb4 << 10) | 2000 mA (0xc8).
+    text = must_replace(text,
+                        "\t\t\t\t\tsink-pdos = <0x190c8>;",
+                        "\t\t\t\t\tsink-pdos = <0x190c8 0x2d0c8>;",
+                        "sink PDO 9 V")
+
     # Append the root-level LVTS providers and thermal-zones before the
     # final closing brace of the tree.
     root_close = text.rfind("\n};")

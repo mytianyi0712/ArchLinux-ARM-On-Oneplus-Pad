@@ -2241,7 +2241,7 @@
 					data-role = "dual";
 					try-power-role = "sink";
 					source-pdos = <0x19064>;
-					sink-pdos = <0x190c8>;
+					sink-pdos = <0x190c8 0x2d0c8>;
 					op-sink-microwatt = <0x989680>;
 					typec-power-opmode = "3A";
 
