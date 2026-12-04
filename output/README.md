@@ -47,6 +47,7 @@ output/
 | `dtb/opd2407-r224-audit.dtb` | `86ae86d1a69d1b97190db6455fce350ef821c3f9180657d909ce34515ac4206f` | 64,487 B |
 | `modules/gpu/opd_gpu_pwr.ko` | `1f6e1bbb6ee9b27ef6589314f12b6b6881aeeb42796d27525236bec1bef3d19c` | `opd-gpu.service` 必需（旧 output 缺失） |
 | `modules/wifi/mt7921soc.ko` | `0bec373ad03f66a588d754f67f21d5e68d9e0fd96ff84a391b4010870143ebf1` | R3 RX 看门狗修复 |
+| `modules/wifi/opd-wifi-dump.ko` | `136ae779819cc8381d3acca53877c9fd8bc8a49fdc6a0742b0a55f77915a6ffa` | 只读 connsys EMI 诊断（`modprobe` 打点后自卸载，不常驻） |
 | `modules/bt/btmtkbeif.ko` | `c6e9799bbb8c6e14a762a41c3c821006938454614752d62b2e9ecb2c7070fdee` | 与 `softdep` 配套 |
 | `modules/core/zram.ko` | `3f36d0344a5b7e90431ef532bed742d3ea7db7bcc0a78d953616a09324c91a75` | zram 压缩交换 |
 | `modules/core/zsmalloc.ko` | `3fad828bf71c0718df592c91146cb992e48b40984801dd334b0387f6b18a2df8` | zram 分配器 |
@@ -55,6 +56,92 @@ output/
 | `modules/thermal/opd_lvts_probe.ko` | `b50ab89ee86e95b716003198b58b1e306531a2a1d41d5208b952d0b5d2fbb6b3` | 只读寄存器探针（不参与生产加载） |
 
 两个 boot 变体的内核与 DTB 载荷相同，仅内嵌 UEFI FD 不同（分别沿用 `boot_b` / `boot_a` 原值），不能用一个文件覆盖两槽。
+
+## 续航实验（r229/r230，2026-12-02）
+
+| 文件 | SHA256 | 用途 |
+|---|---|---|
+| `images/boot-r230-teo.img` | `45cb22c9a76ac320fbfd55846b4beb48217ed60b0b548a07d3c5a573741a71da` | 刷 `boot_b`；TEO governor + PSCI idle-states |
+| `images/Image-r230-teo` | `40cdd700f1d718aa23e225f531fe39a38ab382c2268e0f70a9f28c9ec94e6663` | 内核 Image（`CONFIG_CPU_IDLE_GOV_TEO=y`，45,656,576 B） |
+| `dtb/opd2407-r230-teo.dtb` | `8cba9e37499417a32eef07851a9e98ce8972464bd799107e883a43a2a2b82c65` | `/cpus/idle-states`（`min-residency-us=800`） |
+| `images/boot-r229-cpuidle.img` | `0e2421855eddadf1c41c3aea925fa9f802be803838fd363d3afd5c3b5966597c` | 中间实验：只换 DTB（menu + idle-states） |
+| `dtb/opd2407-r229-cpuidle.dtb` | `8cba9e37499417a32eef07851a9e98ce8972464bd799107e883a43a2a2b82c65` | 与 r230 同一 DTB |
+
+r230 实测 `psci_idle` 已注册、`teo` 已接管，但 `state1/usage` 仍为 0：本机唤醒周期
+（state0 平均 0.8–3.5 ms，TEO 的 intercept 统计）短于深状态的实际收益点，所以深 idle
+没有真正进入。回滚到 r228-f3：`images/boot-r228-f3.img`（`0e2a1de9…`）。
+
+> **发布口径**：r229/r230 是续航实验镜像，只用于上机验证，**未回灌 `output/` 发布清单**；
+> 发布基线仍是 r224-audit。下一轮 PMIC IRQ/唤醒源改动完成后，再决定是否把新的内核/DTB
+> 回灌成正式基线（届时需同步 `output/SHA256SUMS`、`scripts/release.txt` 与 `make check`）。
+
+## SPMI 2.0 实验（r232-spmi，2026-12-02）
+
+MT6897 的 SPMI 是 2.0：修好 arbiter 的 IRQ domain 之后，PMIC 子设备才有中断。这一组
+文件必须**成套使用**——新 DTB 配旧 `spmi-mtk-pmif.ko` 会让 PMIC 永久 deferred probe
+（r231 的故障），旧 DTB 配新模块则等于没改。
+
+| 文件 | SHA256 | 用途 |
+|---|---|---|
+| `images/boot-r232-spmi.img` | `dc2f2286961761858694f0ae9edc06d1fc182b42706f6fce7b344e3348b85f74` | 刷 `boot_b`；r230-teo Image + 新 DTB |
+| `dtb/opd2407-r232-spmi.dtb` | `84e5f04d3d038beb97757044e42da5c0d1576d389319f33ccc30d74fbd139bf7` | `#interrupt-cells=<3>`、`rcs`、两个 PMIC 的 `interrupts` |
+| `modules/wifi/spmi-mtk-pmif-r232-spmi.ko` | `0d1f2f26517453419da3bc46ac97216824a1e55968d3fa7cde25bfa258f0b3ac` | 装上后覆盖 `/usr/lib/modules/7.3.4/extra/wifi/spmi-mtk-pmif.ko` |
+
+实测：PMIC 不再打印 `Cannot get IRQ`；`/sys/kernel/irq/` 下出现 59 个
+`chip_name=mtk-spmi-pmic` 的子中断，上游 `rcs` 链是 `mt-eint` hwirq 248（virq 153，
+level）；WiFi `connected`、`systemctl --failed` 为空、无 regulator 报错、子中断计数为 0
+（还没人开 PMIC 中断源，属预期）。回滚：`/root/spmi-mtk-pmif-r230.ko`
+（`1cac084d…`）+ `images/boot-r230-teo.img`。
+
+下一步（未做）：给 `mtk-spmi-keys` 加 IRQ 路径（PSC 组 hwirq 48/49 按下、51/52 释放）
+并 `enable_irq_wake()`，电源键才能作为 s2idle 唤醒源。
+
+### r233-spmi：按键中断 + 唤醒（2026-12-02）
+
+接着 r232 做 Stage B：`mtk-spmi-keys` 从纯轮询改成中断驱动，并把电源键接成真正的
+唤醒源。新 DTB 与 `mtk-spmi-keys.ko` 要一起换；`spmi-mtk-pmif.ko` 沿用 r232。
+
+| 文件 | SHA256 | 用途 |
+|---|---|---|
+| `images/boot-r233-spmi.img` | `a9e73178e18a9f81e8fc6b5d3dbceac0b873b4ab5229c915a5a404c16f9d9f28` | 刷 `boot_b`；r232 基础上 keys 节点加 PSC 中断 |
+| `dtb/opd2407-r233-spmi.dtb` | `3bc78c78710b2900ff455f214954b6a80370a0fc493a983e85eceb351c397756` | `mt6363keys` 的 `interrupts = <48 4>,<49 4>,<51 4>,<52 4>` |
+| `modules/core/mtk-spmi-keys-r233-spmi.ko` | `bd58c9904170407acd54bfd80aee419630213be4fce394a8e18937e6df7eb970` | 覆盖 `/usr/lib/modules/7.3.4/extra/opd-keys/mtk-spmi-keys.ko` |
+
+实测：`probed 2 keys, interrupt driven (Poll every 2000 ms)`；按一次电源键后
+`hwirq 48`（按下）与 `hwirq 51`（释放）各 +2，Home 组 0 次；`irq 233` `wake=enabled`，
+`wakeup_sources` 出现 `…mt6363keys`；`opd-powerkey` 正常收到 `code=143` 并开关背光。
+轮询降为 2 s 兜底。注意手动 `insmod` 会丢掉 `/etc/modprobe.d/opd-powerkey.conf` 里的
+`power_keycode=143`，要用 `modprobe mtk_spmi_keys` 加载。
+
+回滚：`/root/mtk-spmi-keys-r232.ko`（`7891fe23…`）+ `images/boot-r232-spmi.img`。
+
+**仍未做**：s2idle 本身仍卡在 VCP `-EBUSY`，"按键把机器从 sleep 唤醒"这一条要等
+suspend 能进得去才能验。
+
+## 续航止血（r234-wfi，2026-12-02）
+
+短唤醒源审计发现 `cpu-sleep`（PSCI `CPU_SUSPEND` powerdown）**不是选不中，而是选了进不去**：
+8 个 CPU 的 `state1/usage` 一直是 0，`state1/rejected` 却以每秒 9k–23k 增长，说明固件拒绝
+进入、`do_idle()` 立刻重试。每次失败仍要付一遍 tick broadcast + genpd runtime PM + SMC
+（约 20 µs），实测每个 CPU 有 26–45% 记在 idle 里的时间其实在醒着空转。完整数据见
+`tmp/audit-fix/reports/wakeup-audit-20261202.md`。
+
+r234 直接从 DT 里去掉 `/cpus/idle-states`：`cpuidle-psci` 的 `dt_init_idle_driver()` 拿不到
+状态就不注册任何 idle state，内核回到 arch WFI 路径，也不再产生失败重试。注意
+`cpuidle.off=1` 这个 bootarg 在本树里没有任何读取代码，靠它达不到同样效果。
+
+| 文件 | SHA256 | 用途 |
+|---|---|---|
+| `images/boot-r234-wfi.img` | `ef5a1a6ec35411ebcb331c8ee78e2f077bfb896babf8a8778437c3ab377ba3fe` | 刷 `boot_b`；r233 的全部内容 + 无 idle-states 的 DTB |
+| `dtb/opd2407-r234-wfi.dtb` | `fb4d80c708a141730b62c9c58e31ed64fa865d977e1dbfaa828fac5aadbf6172` | 64,559 B，相对 r233 只删掉 `idle-states` 与 8 条 `cpu-idle-states` |
+
+实测（刷入并重启后）：`/sys/devices/system/cpu/cpu*/cpuidle` **整个不存在**，DT 的
+`/cpus/` 下也没有 `idle-states`；30 s 窗口 `IPI4`（tick broadcast）增量 **0**（止血前
+47/s），每个 CPU 的 idle 记帐 27–30 s/30 s；WiFi `connected`、`systemctl --failed` 为空、
+`power_keycode=143`、`irq 233 wake=enabled`、GPU `suspended`。
+
+回滚：`images/boot-r233-spmi.img`（`a9e73178…`）。续航代价是深 idle 仍然没有——本来也没
+进去过，现在只是不再空转。
 
 ## 上一基线校验和（r221，可回滚）
 
