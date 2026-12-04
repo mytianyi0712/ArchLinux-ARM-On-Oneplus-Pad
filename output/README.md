@@ -2,17 +2,19 @@
 
 本目录用于存放**当前基线版本**的最终预编译产物（镜像、DTB 与内核模块），方便直接刷机、校验或留作回滚基线。由于二进制文件体积较大，除本说明文件与校验清单外，其余产物均已加入 `.gitignore`，不进入 Git 仓库追踪。
 
-当前基线为 **r224-audit**（2026-12-01/02 代码审计 R2/R3 + WiFi 冷启动顺序修复）：`Image`、DTB 与 `modules/` 下的驱动来自同一棵已上机验收的 7.3.4 树，boot 镜像按槽位分为保留各自 UEFI FD 的两个变体；r221（LVTS 热管理）与 r220 保留为回滚基线。
+当前基线为 **r235-s2idle**（2026-12-03/04：s2idle 默认可用、SPMI 2.0 + PMIC keys 中断、MFG 供电域下电、PD PPS 判定与 9 V sink PDO）：`kernel/Image`、`dtb/opd2407-r235-s2idle.dtb`、`images/boot-r235-s2idle*.img` 与 `modules/` 下的驱动来自同一棵已上机验收的 7.3.4 树，boot 镜像按槽位分为保留各自 UEFI FD 的两个变体。r224/r221/r220 保留为回滚基线。
 
-> 与 r221 的差异：WiFi 改用 `rx_seen` 软件计数看门狗并修掉“重启上限关死 WF”（§21.6），
-> WiFi/BT 共享 connsys 由 rootfs 的 `softdep btmtkbeif pre: mt7921soc` 保证 WiFi 先上电（§21.7），
-> 显示/触摸、USB-C/PMIC、相机/VDEC、热管理/IOMMU 等 R2 修复全部进入本基线；`output/modules/`
-> 由 11-28 的旧版整体更新，并补上 `gpu/opd_gpu_pwr.ko`（`opd-gpu.service` 必需）与
-> `thermal/opd_lvts_probe.ko`（只读探针）。`vcp/` 与 `vaapi/` 由 VENC 会话维护，本基线未改动。
+> 与 r224 的差异：s2idle 打通（VCP `pm_halt=1`/`pm_reinit=2`、`opd-usb-sleep`、
+> systemd 六单元 `WatchdogSec=0`）、SPMI 2.0 与 PMIC keys 中断、GPU runtime 下电（MFG 供电域）、
+> PD PPS/AVS 合同不再误跑 BC1.2（扩展坞 USB2）、sink PDO 增加 9 V/2 A 且 probe 阶段写 14.5 V
+> VBUS OVP、TCPCI TX 兜底 480→150 ms、IMU/ALS/磁力计/霍尔与 WiFi EMI 转储并入主仓。
+> `vcp/` 与 `vaapi/` 由 VENC 会话维护，本基线未改动。
 
 ```text
 output/
 ├── images/
+│   ├── boot-r235-s2idle.img              r235-s2idle boot 镜像（保留 boot_b 原 UEFI FD，64 MiB）
+│   ├── boot-r235-s2idle-a.img            r235-s2idle boot 镜像（保留 boot_a 原 UEFI FD，64 MiB）
 │   ├── boot-r224-audit.img               r224-audit boot 镜像（保留 boot_b 原 UEFI FD，64 MiB）
 │   ├── boot-r224-audit-a.img             r224-audit boot 镜像（保留 boot_a 原 UEFI FD，64 MiB）
 │   ├── Image-r224-audit                  r224-audit 内核 Image（两槽相同）
@@ -21,9 +23,12 @@ output/
 │   ├── boot-r220-larb29.img              r220 回滚 boot 镜像（A/B 通用，64 MiB）
 │   ├── SILICIUM_UEFI-opd2407-r214.fd     UEFI FD 固件（2 MiB，调试参考）
 │   └── Image-r206                        基线内核 Image（两槽相同）
+├── kernel/
+│   └── Image                              r235-s2idle 内核 Image（44 MiB，两槽相同）
 ├── arch-initramfs.cpio                   已发布基线的 initramfs 归档（构建时嵌入的是 build/ 下的重建版）
 ├── dtb/
-│   ├── opd2407-r224-audit.dtb            r224-audit 设备树（64,487 B，含 R2/R3 全部 DTS 修复）
+│   ├── opd2407-r235-s2idle.dtb            r235-s2idle 设备树（含 SPMI 2.0、WFI-only idle、9 V sink PDO）
+│   ├── opd2407-r224-audit.dtb            r224-audit 设备树（回滚基线）
 │   ├── opd2407-r221.dtb                  r221 设备树（含 30 个 LVTS 温区）
 │   └── opd2407-r220.dtb                  r220 回滚设备树
 ├── modules/                              与当前内核配套的内核模块
@@ -35,25 +40,22 @@ output/
 └── SHA256SUMS                            校验和清单（含 r224-audit、r221/r220 与 VCP/VDEC 产物）
 ```
 
-`SHA256SUMS` 已并入 r224-audit 基线、r221/r220 回滚基线以及 VCP/VDEC 相关产物（`vcp/`、`vaapi/` 与 `images/boot-r223-iommu.img`），`make check` 会一起校验。硬解的调用方式见 [`../docs/vcp-decode.md`](../docs/vcp-decode.md)。
+`SHA256SUMS` 已并入 r235-s2idle 产物、r224/r221/r220 回滚基线以及 VCP/VDEC 相关产物（`vcp/`、`vaapi/` 与 `images/boot-r223-iommu.img`），`make check` 会一起校验。硬解的调用方式见 [`../docs/vcp-decode.md`](../docs/vcp-decode.md)。
 
-## 当前基线校验和（r224-audit）
+## 当前基线校验和（r235-s2idle）
 
 | 文件 | SHA256 | 用途 |
 |---|---|---|
-| `images/boot-r224-audit.img` | `7d67278572b5a84458989520db23483901d270f663ed6db92ade6388ff4b9567` | 刷 `boot_b` |
-| `images/boot-r224-audit-a.img` | `4c7851d06a1c7c4bd68a941474d43d5e43390b27bf47ad0fad7c99fce1901db9` | 刷 `boot_a` |
-| `images/Image-r224-audit` | `ab7acce55442a5d9e86be71ac99c53975dae745f052ca74c0b26dc4060689fd6` | 内核 Image（两槽相同，45,656,576 B） |
-| `dtb/opd2407-r224-audit.dtb` | `86ae86d1a69d1b97190db6455fce350ef821c3f9180657d909ce34515ac4206f` | 64,487 B |
-| `modules/gpu/opd_gpu_pwr.ko` | `1f6e1bbb6ee9b27ef6589314f12b6b6881aeeb42796d27525236bec1bef3d19c` | `opd-gpu.service` 必需（旧 output 缺失） |
-| `modules/wifi/mt7921soc.ko` | `0bec373ad03f66a588d754f67f21d5e68d9e0fd96ff84a391b4010870143ebf1` | R3 RX 看门狗修复 |
-| `modules/wifi/opd-wifi-dump.ko` | `136ae779819cc8381d3acca53877c9fd8bc8a49fdc6a0742b0a55f77915a6ffa` | 只读 connsys EMI 诊断（`modprobe` 打点后自卸载，不常驻） |
-| `modules/bt/btmtkbeif.ko` | `c6e9799bbb8c6e14a762a41c3c821006938454614752d62b2e9ecb2c7070fdee` | 与 `softdep` 配套 |
-| `modules/core/zram.ko` | `3f36d0344a5b7e90431ef532bed742d3ea7db7bcc0a78d953616a09324c91a75` | zram 压缩交换 |
-| `modules/core/zsmalloc.ko` | `3fad828bf71c0718df592c91146cb992e48b40984801dd334b0387f6b18a2df8` | zram 分配器 |
-| `modules/sensors/opd-sensors.ko` | `e6064bf1d5a21c2c387fc58a53edbfc86154b230277e45746cf569820304c5ce` | BMI3xy IMU + STK37660 ALS + MXG4300 磁力计 |
-| `modules/thermal/lvts_thermal.ko` | `6db00284a1cb2eb9e93abe04dea9f8ab5905cc8b8144aff05d3e48acf4a2d0f0` | 热管理 |
-| `modules/thermal/opd_lvts_probe.ko` | `b50ab89ee86e95b716003198b58b1e306531a2a1d41d5208b952d0b5d2fbb6b3` | 只读寄存器探针（不参与生产加载） |
+| `kernel/Image` | `48653467aba03e34fa750ee298193c250ddc45d42c767c964127eed490b17cca` | 内核 Image（45,525,504 B，两槽相同） |
+| `dtb/opd2407-r235-s2idle.dtb` | `5e2657c89be9e75c5f7f9392968b43c7819906c86ed4c6f33e44d9195b4a7bbc` | 64,563 B |
+| `modules/core/opd-mt6375.ko` | `89bd46adff3848c10686441838222e19c4b0b8568fa77992fc2169904897fa98` | charger/OTG，probe 阶段写 14.5 V OVP |
+| `modules/gpu/opd_gpu_pwr.ko` | `10b8ab59f872a509fa86cdb929495f5e08a14d94457253ee9d2a9a6715431105` | GPU runtime 关断 MFG 供电域 |
+| `modules/sensors/opd-sensors.ko` | `72c1c251f94c7a2a968c20b76b6bbd96951cb4365dd88b110101a7fb28e1c096` | BMI3xy IMU + STK37660 ALS + MXG4300 磁力计 |
+| `modules/thermal/lvts_thermal.ko` | `a0519c8e879ac0fc92ea8fc5b11286f3d03d38a4a86fa0aa47cee9228573f111` | 热管理 |
+| `modules/wifi/opd-wifi-dump.ko` | `f3c90d84365e8751c1a12e421e718ef8a7ba71098dd79176d806f14daccb47fb` | 只读 connsys EMI 诊断（`modprobe` 打点后自卸载，不常驻） |
+| `images/boot-r235-s2idle.img` | `7f901f54227b44325e8225b2c5f0a39c52f5ea0e382a1696cd666cb4db959377` | 刷 `boot_b` |
+| `images/boot-r235-s2idle-a.img` | `c1e9ad387d55d18e17c10c47a63a4e24eafe8c0ae58c6bea685e9dc4ed88f8f9` | 刷 `boot_a` |
+| `images/boot-r224-audit.img` | `7d67278572b5a84458989520db23483901d270f663ed6db92ade6388ff4b9567` | r224 回滚镜像（`boot_b`） |
 
 两个 boot 变体的内核与 DTB 载荷相同，仅内嵌 UEFI FD 不同（分别沿用 `boot_b` / `boot_a` 原值），不能用一个文件覆盖两槽。
 
