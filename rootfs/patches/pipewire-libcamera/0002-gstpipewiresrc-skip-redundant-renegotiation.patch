@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000002 Mon Sep 17 00:00:00 2001
+From: OPD2407 Port <opd2407@localhost>
+Date: Fri, 5 Dec 2026 21:50:00 +0800
+Subject: [PATCH] gstpipewiresrc: skip renegotiation when the running caps still fit
+
+camerabin relinks its video branch when recording starts.  pipewiresrc
+received a new set_caps with the same (still ranged) peer caps and always
+tore down and reconnected the PipeWire stream; the libcamera source then
+needed about two seconds to restart, which showed up as a hole at the
+beginning of every recording.  Compare against the full constraint set
+instead of only the first (unfixed) structure.
+
+---
+--- a/src/gst/gstpipewiresrc.c
++++ b/src/gst/gstpipewiresrc.c
+@@ -1151,10 +1151,15 @@
+     current_caps = gst_pad_get_current_caps (GST_BASE_SRC_PAD (pwsrc));
+     preferred_new_caps = gst_caps_copy_nth (possible_caps, 0);
+ 
+-    if (current_caps && gst_caps_is_equal (current_caps, preferred_new_caps)) {
++    /* The peer caps are usually still ranges at this point, so the fixed
++     * current caps will never compare equal to the first unfixed structure.
++     * Skip the reconnect whenever the running stream already satisfies the
++     * new constraints; a downstream converter handles format differences. */
++    if (current_caps && (gst_caps_is_equal (current_caps, preferred_new_caps) ||
++                        gst_caps_is_subset (current_caps, possible_caps))) {
+       GST_DEBUG_OBJECT (pwsrc,
+-                        "Stream running and new caps equal current ones. "
+-                        "Skipping renegotiation.");
++                        "Stream running and current caps still satisfy the new "
++                        "constraints. Skipping renegotiation.");
+       goto no_nego_needed;
+     }
+   }

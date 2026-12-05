@@ -71,6 +71,7 @@ VCP/VDEC 的二进制也不在覆盖层：`output/modules/vcp/*.ko` 装到 `/lib
 | `bt-doctor` / `bt-boot-check.service` | 启动阶段对蓝牙控制器的只读自检（若用户主动关闭蓝牙则会尊重该状态） |
 | `opd-camera.service` | 在显示管理器启动前完成相机链路模块加载并核对 media graph；`cam-libcamera.sh` 只有在 `OPD_CAMERA_ALLOW_OOPS=1` 时才临时关闭 `panic_on_oops`，退出时恢复 |
 | `usr/bin/opd-record` | 命令行录像：`libcamerasrc` → x264（无 `gst-plugins-ugly` 时退回 MPEG-4）→ MP4，默认后摄 1080p30，`opd-record 10` 录 10 秒；文件写入 `~/Videos` |
+| `etc/environment.d/90-opd-gst-rank.conf` | 把 `v4l2h264enc` 的 rank 降到 0（`mtk-vcp-venc` 的 V4L2 M2M 前端在 GStreamer 里取不到 buffer），让 camerabin/kamoso 选 `x264enc`；完整链路见 [`docs/camera-recording.md`](../docs/camera-recording.md) |
 | `opd-dock-role.service` / `opd-xhci-role.service` | 配合 USB-C 角色切换与 xHCI 状态的辅助脚本 |
 | `usr/local/sbin/opd-ota` / `opd-slot-successful.service` | A/B 槽运维：写非活动槽并整分区校验、切换 `misc` 的 `bootloader_control`、启动后标记成功、手动回滚；说明见 [`docs/ota.md`](../docs/ota.md) |
 | `opd-drm-perm.service.d` / `opd-seat-fix.service.d` | 通过 drop-in 配合 udev 规则管理 DRM 设备权限，避免硬编码 `card0`（udev 规则只给 `card0` 打 `master-of-seat`） |
@@ -96,7 +97,7 @@ VCP/VDEC 的二进制也不在覆盖层：`output/modules/vcp/*.ko` 装到 `/lib
 ```text
 plasma-meta kwin plasma-login-manager
 networkmanager bluez bluez-utils pipewire pipewire-pulse wireplumber
-libcamera libcamera-tools plasma-camera gst-plugins-ugly
+libcamera libcamera-tools plasma-camera kamoso gst-plugins-ugly
 alsa-ucm-conf iio-sensor-proxy
 ```
 

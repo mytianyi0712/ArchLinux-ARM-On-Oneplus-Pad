@@ -1,13 +1,11 @@
-# 相机录像：PipeWire libcamera 节点的帧率与画幅
+# 相机录像：全画幅、平滑的 H.264 输出
 
 ## 现象
 
 `kamoso` 录制出来的文件扩展名是 `.mkv`，容器其实是 Ogg/Theora，视频流只有
-**1 个 Theora 包**，`duration` 是 `2147483647` 秒；普通播放器打开后立即结束。
-同一块板子上 `opd-record`（`libcamerasrc` 直接取流）却能正常录 1080p。
-
-修好帧率之后又暴露出第二个问题：`kamoso` / `camerabin` 录制 640x480 时画面
-是**中心裁切**，不是整幅缩放。用户拿到的取景范围比预览窄了一圈。
+**1 个 Theora 包**，`duration` 是 `2147483647` 秒。修好之后又暴露出两个问题：
+低分辨率录像是**中心裁切**而不是整幅缩放；每次按下录制，文件开头有约 **2 秒**
+的空洞或卡顿。
 
 ## 链路
 
@@ -24,17 +22,17 @@ wireplumber.profiles = { main = { monitor.v4l2 = disabled; monitor.libcamera = r
 `webcamcontrol.cpp` 用 `gst_device_create_element()` 拿到这个元素，再交给
 `wrappercamerabinsrc` + `camerabin`，自己并不设置任何 caps。
 
-## 根因一：节点不报帧率
+## 根因
+
+### 1. 节点不报帧率
 
 `pipewire-libcamera`（SPA 插件 `spa/plugins/libcamera/libcamera-source.cpp`）
 在构建 `EnumFormat` 时只写 `format`、`size` 和颜色属性，**从不写
-`SPA_FORMAT_VIDEO_framerate`**。
+`SPA_FORMAT_VIDEO_framerate`**。`camerabin` 的采集分支拿不到源的真实帧率，
+编码器的 caps 被 fixate 到支持范围的最小值 `1/2147483647`；每帧 duration 因此
+是 `INT32_MAX` 秒，第二帧 PTS 回绕成负数，编码器只写出第一帧。
 
-`camerabin` 的采集分支拿不到源的真实帧率，编码器（`theoraenc`）的 caps
-被 fixate 到支持范围的最小值 `1/2147483647`；每帧 duration 因此是
-`INT32_MAX` 秒，第二帧 PTS 回绕成负数，编码器只写出第一帧。
-
-## 根因二：CAMSV / 软件 ISP 不会缩放
+### 2. CAMSV / 软件 ISP 不会缩放
 
 `hi846` 的 `supported_modes[]` 里，640x480 与 1280x720 都是**裁剪窗口**：
 
@@ -45,61 +43,82 @@ wireplumber.profiles = { main = { monitor.v4l2 = disabled; monitor.libcamera = r
 | 1632x1224 | 3264x2448 @ (0,0)，2x2 binning | 是 |
 | 3264x2448 | 3264x2448，8 MP 原生 | 是（本板当前不可用，见下）|
 
-libcamera 的 simple pipeline 只会挑“能装下请求尺寸的最小传感器模式”，
-软件 ISP 的 `DebayerCpu` 对小于输入的输出是**中心裁剪**而不是缩放。
-于是请求 640x480 时，链路拿 1632x1224 的全幅帧、先 2x2 binning 到
-816x612，再裁中心 640x480 输出——画面只剩约 78% 的视野。实测把 640x480
-的录像与 1632x1224 的整帧做特征匹配，尺度为 0.50，正好对应 1280x960 的
-中心窗口。
+libcamera 的 simple pipeline 只挑“能装下请求尺寸的最小传感器模式”，软件 ISP 的
+`DebayerCpu` 对小于输入的输出是**中心裁剪**而不是缩放。请求 640x480 时，链路
+拿 1280x720 或 1632x1224 的窗口再裁中心，画面只剩约 78% 的视野。
+
+### 3. 录制开始时重连了 PipeWire 流
+
+`camerabin` 在 `start-capture` 时把视频分支接到 tee 上，`pipewiresrc` 会收到一次
+caps 重协商。它当时只比较“新 caps 是否与当前 caps 完全相等”，而新的 caps 仍是
+范围（width/height 未固定），永远不相等，于是**无条件断开并重连** PipeWire 流。
+libcamera 重新起流要约 1.8 秒，这就是文件开头空洞/卡顿的来源。
 
 ## 修复
 
-补丁 `main/rootfs/patches/pipewire-libcamera/0001-libcamera-source-full-fov.patch`：
+三个补丁：
 
-1. 每种格式补上 `SPA_FORMAT_VIDEO_framerate = 30/1`；
-2. `EnumFormat` 只列出**全画幅**尺寸：816x612（首选）、1632x1224、408x306；
-   不再列出 640x480、1280x720 等会被裁切的尺寸。
+1. `rootfs/patches/pipewire-libcamera/0001-libcamera-source-full-fov.patch`
+   - 补上 `SPA_FORMAT_VIDEO_framerate = 24/1`；
+   - `EnumFormat` 只列出 **1632x1224**（唯一的全画幅模式），不再列出任何会被
+     裁切的尺寸。需要 640x480/816x612 的程序由 GStreamer 从 1632x1224 缩小，
+     是真正的降采样。
+2. `rootfs/patches/pipewire-libcamera/0002-gstpipewiresrc-skip-redundant-renegotiation.patch`
+   - 只要当前 caps 仍然满足新的约束（`gst_caps_is_subset`），就跳过断开重连。
+     格式差异交给下游的 `videoconvert`。
+3. `rootfs/patches/gst-camerabin/0001-camerabin-full-fov-h264.patch`
+   - 默认录像 profile 改为 **Matroska + H.264（x264enc ultrafast、zerolatency）
+     + Vorbis**，并设 variable-framerate，避免 `videorate` 补帧；
+   - `start-capture` 不再把源 caps 重置为 ANY、也不再查询 allowed caps
+     （那次查询会阻塞流线程直到编码分支就绪）；
+   - 仅在模式真正变化时要求重协商。
 
-这样标准客户端拿到的都是全画幅画面；需要 640x480 的程序由 GStreamer
-（`videoscale`，camerabin 的 digitalzoom 里就有）从 816x612 自行缩小，
-是真正的降采样而不是裁切。
-
-代价是 kamoso 现在录 816x612（全画幅），不再有 640x480 这个被裁切的选项。
-816x612 实测能跑满 30 fps（camerabin 录制 7.8 秒 234 个视频包）。
+另外 `rootfs/overlay/etc/environment.d/90-opd-gst-rank.conf` 把
+`v4l2h264enc` 的 rank 降到 0：`mtk-vcp-venc` 的 V4L2 M2M 前端在 GStreamer 的
+`v4l2h264enc` 里 `REQBUFS` 返回 0 个 buffer（ffmpeg 的 `h264_v4l2m2m` 正常），
+降级后 camerabin 会选 `x264enc`。
 
 ## 构建与安装
 
-在目标机上执行，版本需与已安装的 pipewire 一致（当前为 1.6.11）：
+在目标机上执行，版本需与已安装的包一致（pipewire 1.6.11、gst-plugins-bad
+1.28.9）：
 
 ```sh
+# PipeWire 的 SPA 节点与 GStreamer 源插件
 curl -LO https://gitlab.freedesktop.org/pipewire/pipewire/-/archive/1.6.11/pipewire-1.6.11.tar.gz
 tar xzf pipewire-1.6.11.tar.gz
-
 ./scripts/build-pipewire-libcamera.sh pipewire-1.6.11 --install
+
+# camerabin
+curl -LO https://gstreamer.freedesktop.org/src/gst-plugins-bad/gst-plugins-bad-1.28.9.tar.xz
+tar xf gst-plugins-bad-1.28.9.tar.xz
+./scripts/build-gst-camerabin.sh gst-plugins-bad-1.28.9 --install
+
+# WirePlumber 是用户服务
 systemctl --user restart wireplumber
 ```
 
-脚本会先备份发行版原来的 `libspa-libcamera.so` 为 `.dist`，再用本地编译的
-版本覆盖。升级 pipewire 包后需要按新版本重新编译，否则 ABI 不匹配。
+脚本会先把发行版原来的 `.so` 备份为 `.dist`。升级 pipewire 或
+gst-plugins-bad 后需要按新版本重新编译，否则 ABI 不匹配。
 
 ## 验证
 
 ```sh
-# 节点应只列出 816x612 / 1632x1224 / 408x306，且带 30/1
+# 节点应只列出 1632x1224，且带 24/1
 pw-cli enum-params <camera-node-id> EnumFormat | head -12
 
-# 用 kamoso 的同款管线（camerabin + pipewiresrc）录 8 秒
-ffprobe -v error -count_packets -select_streams v \
-	-show_entries stream=nb_read_packets,width,height,r_frame_rate,duration \
+# kamoso 录 8 秒后
+ffprobe -v error -count_frames -select_streams v \
+	-show_entries stream=codec_name,width,height,r_frame_rate,nb_read_frames \
 	-of default=nw=1 out.mkv
 ```
 
-修复后输出 816x612、`r_frame_rate=30/1`，8 秒约 234 个视频包，画面与
-1632x1224 直出帧缩放后的整幅一致（RMSE 约 7%，只差曝光/白平衡）。
+修复后输出 `h264`、1632x1224、`24/1`，8 秒约 180 帧；帧间隔最大 34 ms，第一帧
+PTS 为 0，按下录制那一刻的画面就在文件里。
 
 ## 已知限制
 
-- 3264x2448（8 MP 原生）模式目前申请会立刻失败（`flow-return -4`），
-  原生分辨率还不能用；可用上限是 1632x1224 的 2x2 binning 全幅。
-- 软 ISP + 软件编码仍是性能上限：816x612 可跑 30 fps，1632x1224 约 5 fps；
-  高分辨率请用 `opd-record`（`libcamerasrc` + `x264enc`，1080p30）。
+- 3264x2448（8 MP 原生）模式目前申请会立刻失败（`flow-return -4`），原生分辨率
+  还不能用；可用上限是 1632x1224 的 2x2 binning 全幅。
+- 软 ISP + x264 在 1632x1224 下约 26 fps，节点对外报 24 fps；`opd-record`
+  仍可用于 1080p30 的快速录制。

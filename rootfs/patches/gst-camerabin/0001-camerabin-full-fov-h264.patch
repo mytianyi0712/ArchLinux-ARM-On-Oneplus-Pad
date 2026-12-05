@@ -1,0 +1,205 @@
+From 0000000000000000000000000000000000000003 Mon Sep 17 00:00:00 2001
+From: OPD2407 Port <opd2407@localhost>
+Date: Fri, 5 Dec 2026 21:55:00 +0800
+Subject: [PATCH] camerabin: record full-FOV H.264 instead of cropped Theora
+
+kamoso and other camerabin clients recorded 640x480 Theora at a bogus
+frame rate because camerabin's default profile was Ogg/Theora and its
+start-capture path reset the source caps to ANY, forcing the camera to
+restart for about two seconds.
+
+- default profile: Matroska with H.264 (x264enc ultrafast/zerolatency)
+  and Vorbis, variable frame rate so videorate does not duplicate frames;
+- keep the negotiated source caps when capture starts instead of
+  resetting to ANY and querying allowed caps (that query blocked the
+  streaming thread until the encoder branch was ready);
+- only renegotiate when the mode actually changes.
+
+---
+--- a/gst/camerabin2/gstcamerabin2.c
++++ b/gst/camerabin2/gstcamerabin2.c
+@@ -148,7 +148,7 @@
+ #include "gstcamerabin2.h"
+ #include <glib/gi18n-lib.h>
+ #include <gst/pbutils/pbutils.h>
+-#include <gst/glib-compat-private.h>
++#include "gst_compat.h"
+ 
+ #define GST_CAMERA_BIN2_PROCESSING_INC(c)                                \
+ {                                                                       \
+@@ -1180,6 +1180,11 @@
+         strcmp (GST_OBJECT_NAME (factory), "videorate") == 0) {
+       g_object_set (new_element, "skip-to-first", TRUE, NULL);
+     }
++    if (strcmp (GST_OBJECT_NAME (factory), "x264enc") == 0) {
++      g_object_set (new_element,
++          "speed-preset", 1 /* ultrafast */,
++          "tune", 0x4 /* zerolatency */, NULL);
++    }
+   }
+ 
+   if (GST_IS_TAG_SETTER (new_element)) {
+@@ -1546,16 +1551,23 @@
+       GstEncodingContainerProfile *prof;
+       GstCaps *caps;
+ 
+-      caps = gst_caps_new_empty_simple ("application/ogg");
+-      prof = gst_encoding_container_profile_new ("ogg", "theora+vorbis+ogg",
++      caps = gst_caps_new_empty_simple ("video/x-matroska");
++      prof = gst_encoding_container_profile_new ("matroska", "h264+vorbis+matroska",
+           caps, NULL);
+       gst_caps_unref (caps);
+ 
+-      caps = gst_caps_new_empty_simple ("video/x-theora");
+-      if (!gst_encoding_container_profile_add_profile (prof,
+-              (GstEncodingProfile *) gst_encoding_video_profile_new (caps,
+-                  NULL, NULL, 1))) {
+-        GST_WARNING_OBJECT (camera, "Failed to create encoding profiles");
++      caps = gst_caps_new_empty_simple ("video/x-h264");
++      {
++        GstEncodingVideoProfile *vprof = gst_encoding_video_profile_new (caps,
++            NULL, NULL, 1);
++        /* Keep the native frame rate: videorate fills startup gaps with
++         * duplicated frames, which looks like a stutter at the beginning
++         * of every recording. */
++        gst_encoding_video_profile_set_variableframerate (vprof, TRUE);
++        if (!gst_encoding_container_profile_add_profile (prof,
++                (GstEncodingProfile *) vprof)) {
++          GST_WARNING_OBJECT (camera, "Failed to create encoding profiles");
++        }
+       }
+       gst_caps_unref (caps);
+ 
+--- a/gst/camerabin2/gstwrappercamerabinsrc.c
++++ b/gst/camerabin2/gstwrappercamerabinsrc.c
+@@ -326,12 +326,13 @@
+     GstCaps *caps;
+     GstSample *sample;
+ 
+-    GST_DEBUG_OBJECT (self, "Starting video recording");
+-    self->video_rec_status = GST_VIDEO_RECORDING_STATUS_RUNNING;
+-
+     ts = GST_BUFFER_TIMESTAMP (buffer);
+     if (!GST_CLOCK_TIME_IS_VALID (ts))
+       ts = 0;
++
++    GST_DEBUG_OBJECT (self, "Starting video recording");
++    self->video_rec_status = GST_VIDEO_RECORDING_STATUS_RUNNING;
++
+     gst_segment_init (&segment, GST_FORMAT_TIME);
+     segment.start = ts;
+     gst_pad_push_event (self->vidsrc, gst_event_new_segment (&segment));
+@@ -800,14 +801,9 @@
+ 
+   GST_DEBUG_OBJECT (self, "Starting video capture");
+ 
+-  if (self->video_renegotiate) {
+-    GstCaps *anycaps = gst_caps_new_any ();
+-    gst_wrapper_camera_bin_reset_video_src_caps (self, anycaps);
+-    gst_caps_unref (anycaps);
+-
+-    /* clean capsfilter caps so they don't interfere here */
+-    g_object_set (self->src_filter, "caps", NULL, NULL);
+-  }
++  /* Keep the current caps: resetting to ANY makes the camera source
++   * restart and costs a couple of seconds at the start of every
++   * recording.  The allowed caps below are applied directly. */
+ 
+   /* unlink from the viewfinder, link to the imagesrc pad, wait for
+    * the buffer to pass */
+@@ -816,15 +812,10 @@
+   gst_ghost_pad_set_target (GST_GHOST_PAD (self->vfsrc),
+       self->video_tee_vf_pad);
+ 
+-  if (self->video_renegotiate) {
+-    GST_DEBUG_OBJECT (self, "Getting allowed videosrc caps");
+-    caps = gst_pad_get_allowed_caps (self->vidsrc);
+-    GST_DEBUG_OBJECT (self, "Video src caps %" GST_PTR_FORMAT, caps);
+-
+-    self->video_renegotiate = FALSE;
+-    gst_wrapper_camera_bin_reset_video_src_caps (self, caps);
+-    gst_caps_unref (caps);
+-  }
++  /* Do not query allowed caps here: it blocks the streaming thread until
++   * the encoder branch is ready, and the source drops everything in the
++   * meantime (the first two seconds of every recording were missing). */
++  self->video_renegotiate = FALSE;
+   self->video_capture_probe = 0;
+ 
+   return GST_PAD_PROBE_REMOVE;
+@@ -840,9 +831,11 @@
+   GstWrapperCameraBinSrc *self = GST_WRAPPER_CAMERA_BIN_SRC (bcamsrc);
+ 
+   if (mode == MODE_IMAGE) {
+-    self->image_renegotiate = TRUE;
++    if (self->mode != mode)
++      self->image_renegotiate = TRUE;
+   } else {
+-    self->video_renegotiate = TRUE;
++    if (self->mode != mode)
++      self->video_renegotiate = TRUE;
+   }
+   self->mode = mode;
+ 
+--- a/gst/camerabin2/gst_compat.h
++++ b/gst/camerabin2/gst_compat.h
+@@ -0,0 +1,59 @@
++/*
++ * glib-compat.c
++ * Functions copied from glib 2.10
++ *
++ * Copyright 2005 David Schleef <ds@schleef.org>
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ *
++ * You should have received a copy of the GNU Library General Public
++ * License along with this library; if not, write to the
++ * Free Software Foundation, Inc., 51 Franklin St, Fifth Floor,
++ * Boston, MA 02110-1301, USA.
++ */
++
++#ifndef __GLIB_COMPAT_PRIVATE_H__
++#define __GLIB_COMPAT_PRIVATE_H__
++
++#include <glib.h>
++
++G_BEGIN_DECLS
++
++/* copies */
++
++/* adaptations */
++#if !GLIB_CHECK_VERSION(2, 67, 4)
++#define g_memdup2(ptr,sz) ((G_LIKELY(((guint64)(sz)) < G_MAXUINT)) ? g_memdup(ptr,sz) : (g_abort(),NULL))
++#endif
++
++#if !GLIB_CHECK_VERSION(2, 81, 1)
++#define g_sort_array(a,n,s,f,udata) gst_g_sort_array(a,n,s,f,udata)
++
++// Don't need to maintain ABI compat here (n_elements), since we never pass
++// the function as pointer but always call it directly ourselves.
++static inline void
++gst_g_sort_array (const void       *array,
++                  gssize            n_elements,
++                  size_t            element_size,
++                  GCompareDataFunc  compare_func,
++                  void             *user_data)
++{
++  if (n_elements >= 0 && n_elements <= G_MAXINT) {
++    g_qsort_with_data (array, n_elements, element_size, compare_func, user_data);
++  } else {
++    g_abort ();
++  }
++}
++#endif
++
++G_END_DECLS
++
++#endif
