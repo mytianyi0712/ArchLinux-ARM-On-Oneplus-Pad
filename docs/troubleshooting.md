@@ -180,9 +180,17 @@ dmesg | grep -E 'mt6897-afe|mt6368|aw88261'
 
 ---
 
-## 10. 扩展坞接入供电后 USB 2.0 失效
+## 10. 扩展坞接入供电后不充电或 USB 2.0 掉线（已修）
 
-在插入扩展坞外接 PD 电源后，如果 `lsusb` 只能看到 USB 3.0 设备而键盘、鼠标等 USB 2.0 设备掉线，这是当前角色切换（`sink + host`）触发 xHCI 重建导致的已知问题。拔掉扩展坞外接电源（回到 `source + host`）即可恢复；目前需避免在该状态下反复插拔调试。
+r235 之前，接入扩展坞后再给坞供电，平板可能不协商充电，或 `lsusb` 只剩 USB 3.0
+设备。根因有两处：PPS/AVS 合同被误判成 legacy 后跑 BC1.2 抢走 D+/D-；以及坞上电
+后不会主动发 PR_Swap。r236 起 `opd-dock-role` 会主动请求 `sink` 角色，9 V PD 与
+两种插拔顺序都已复验。
+
+如果仍遇到：先看 `systemctl status opd-dock-role` 与 `journalctl -u opd-dock-role`，
+再确认 `cat /sys/class/typec/port0/power_role`；需要临时强制时执行
+`echo sink > /sys/class/typec/port0/power_role`（坞无电时会返回 `not supported`，
+属正常拒绝）。
 
 ---
 

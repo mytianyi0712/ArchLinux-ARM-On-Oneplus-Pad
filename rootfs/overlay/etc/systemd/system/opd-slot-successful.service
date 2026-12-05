@@ -1,6 +1,5 @@
 [Unit]
 Description=Mark the current A/B slot successful
-Documentation=file:/usr/share/doc/opd/ota.md
 After=local-fs.target
 ConditionPathExists=/dev/disk/by-partlabel/misc
 

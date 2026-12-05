@@ -8,6 +8,7 @@
 >
 > 该设备的 Bootloader 不支持 `fastboot boot` 临时启动，所有测试均需直接刷写 `boot_a` / `boot_b` 分区。错误的镜像或槽位操作可能导致设备无法启动。
 > 在进行任何刷机操作前，请务必先完整备份原厂分区（参见 [`docs/install.md`](docs/install.md)），并确认手头有一台可正常使用 `fastboot` 的电脑。
+> 日常内核/DTB 更新可用系统内的 `opd-ota` 写非活动槽并切换，见 [`docs/ota.md`](docs/ota.md)；自动回滚尚未实现，失败时需手动 `rollback` 或走 fastboot。
 
 ---
 

@@ -167,12 +167,11 @@ ffmpeg -hwaccel vaapi -hwaccel_output_format vaapi \
    只出 1 帧，固件不再发布 display 事件（无 `decode failed`）。按实测，
    单帧约 10.5 MiB 以内可靠，超过即失败。浏览器播放 4K 会选中硬解但画面
    停在首帧，这是当前固件限制，不是驱动崩溃。
-4. **硬件编码（OBS 录屏）**：本树的 `mtk_vcp_venc` 只有 VCP RPC 后端
-   （`drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc*.c`），
-   `VIDEO_MEDIATEK_VCP` 的 Kconfig 也注明 “protocol backend only”，
-   **没有注册 V4L2 M2M 编码前端**。要让 OBS/Sunshine 硬编，需要新写 stateful
-   H.264 编码前端；前端就绪后 libva-v4l2 已支持 M2M 编码，可经 VA-API 直接
-   给 OBS 使用。
+4. **硬件编码**：2026-12-05 起已接入 V4L2 M2M 编码前端
+   （`17-venc-frontend.patch`），`/dev/video3` 支持 H.264/HEVC，
+   ffmpeg `h264_v4l2m2m`/`hevc_v4l2m2m` 与 GStreamer `v4l2h264enc`
+   均可直接调用，详见 [`vcp-encode.md`](vcp-encode.md)。编码与解码共用
+   VCP 核，不要同时跑满 4K。
 
 ## 7. 相关文件
 
