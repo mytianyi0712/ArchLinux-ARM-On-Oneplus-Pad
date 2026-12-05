@@ -2,7 +2,7 @@
 
 本目录用于存放**当前基线版本**的最终预编译产物（镜像、DTB 与内核模块），方便直接刷机、校验或留作回滚基线。由于二进制文件体积较大，除本说明文件与校验清单外，其余产物均已加入 `.gitignore`，不进入 Git 仓库追踪。
 
-当前基线为 **r236-dock9v**（2026-12-04：s2idle 默认可用、SPMI 2.0 + PMIC keys 中断、MFG 供电域下电、PD PPS 判定、直插与经扩展坞 9 V PD）：`kernel/Image`、`dtb/opd2407-r236-dock9v.dtb`、`images/boot-r236-dock9v*.img` 与 `modules/` 下的驱动来自同一棵已上机验收的 7.3.4 树，boot 镜像按槽位分为保留各自 UEFI FD 的两个变体。r235/r224/r221/r220 保留为回滚基线。
+当前基线为 **r237-prodcmd**（2026-12-05：生产 cmdline，去掉 `loglevel=8 ignore_loglevel`、`panic=0` 改 `panic=10`）：`kernel/Image`、`dtb/opd2407-r237-prodcmd.dtb`、`images/boot-r237-prodcmd*.img` 与 `modules/` 下的驱动来自同一棵已上机验收的 7.3.4 树，boot 镜像按槽位分为保留各自 UEFI FD 的两个变体。r236/r235/r224/r221/r220 保留为回滚基线。
 
 > 与 r224 的差异：s2idle 打通（VCP `pm_halt=1`/`pm_reinit=2`、`opd-usb-sleep`、
 > systemd 六单元 `WatchdogSec=0`）、SPMI 2.0 与 PMIC keys 中断、GPU runtime 下电（MFG 供电域）、
@@ -14,8 +14,10 @@
 ```text
 output/
 ├── images/
-│   ├── boot-r236-dock9v.img              r236-dock9v boot 镜像（保留 boot_b 原 UEFI FD，64 MiB）
-│   ├── boot-r236-dock9v-a.img            r236-dock9v boot 镜像（保留 boot_a 原 UEFI FD，64 MiB）
+│   ├── boot-r237-prodcmd.img             r237-prodcmd boot 镜像（保留 boot_b 原 UEFI FD，64 MiB）
+│   ├── boot-r237-prodcmd-a.img           r237-prodcmd boot 镜像（保留 boot_a 原 UEFI FD，64 MiB）
+│   ├── boot-r236-dock9v.img              r236-dock9v boot 镜像（上一基线，保留 boot_b 原 UEFI FD，64 MiB）
+│   ├── boot-r236-dock9v-a.img            r236-dock9v boot 镜像（上一基线，保留 boot_a 原 UEFI FD，64 MiB）
 │   ├── boot-r235-s2idle.img              r235-s2idle boot 镜像（上一基线，保留 boot_b 原 UEFI FD）
 │   ├── boot-r235-s2idle-a.img            r235-s2idle boot 镜像（上一基线，保留 boot_a 原 UEFI FD）
 │   ├── boot-r224-audit.img               r224-audit boot 镜像（保留 boot_b 原 UEFI FD，64 MiB）
@@ -27,10 +29,11 @@ output/
 │   ├── SILICIUM_UEFI-opd2407-r214.fd     UEFI FD 固件（2 MiB，调试参考）
 │   └── Image-r206                        基线内核 Image（两槽相同）
 ├── kernel/
-│   └── Image                              r236-dock9v 内核 Image（44 MiB，两槽相同）
+│   └── Image                              r237-prodcmd 内核 Image（45,525,504 B，两槽相同）
 ├── arch-initramfs.cpio                   已发布基线的 initramfs 归档（构建时嵌入的是 build/ 下的重建版）
 ├── dtb/
-│   ├── opd2407-r236-dock9v.dtb            r236-dock9v 设备树（含 SPMI 2.0、WFI-only idle、9 V sink PDO）
+│   ├── opd2407-r237-prodcmd.dtb           r237-prodcmd 设备树（与 r236 相同：SPMI 2.0、WFI-only idle、9 V sink PDO）
+│   ├── opd2407-r236-dock9v.dtb            r236-dock9v 设备树（上一基线）
 │   ├── opd2407-r235-s2idle.dtb            r235-s2idle 设备树（上一基线）
 │   ├── opd2407-r224-audit.dtb            r224-audit 设备树（回滚基线）
 │   ├── opd2407-r221.dtb                  r221 设备树（含 30 个 LVTS 温区）
@@ -44,21 +47,23 @@ output/
 └── SHA256SUMS                            校验和清单（含 r224-audit、r221/r220 与 VCP/VDEC 产物）
 ```
 
-`SHA256SUMS` 已并入 r236-dock9v 与 r235-s2idle 产物、r224/r221/r220 回滚基线以及 VCP/VDEC 相关产物（`vcp/`、`vaapi/` 与 `images/boot-r223-iommu.img`），`make check` 会一起校验。硬解的调用方式见 [`../docs/vcp-decode.md`](../docs/vcp-decode.md)。
+`SHA256SUMS` 已并入 r237-prodcmd、r236-dock9v 与 r235-s2idle 产物、r224/r221/r220 回滚基线以及 VCP/VDEC 相关产物（`vcp/`、`vaapi/` 与 `images/boot-r223-iommu.img`），`make check` 会一起校验。硬解的调用方式见 [`../docs/vcp-decode.md`](../docs/vcp-decode.md)。
 
-## 当前基线校验和（r236-dock9v）
+## 当前基线校验和（r237-prodcmd）
 
 | 文件 | SHA256 | 用途 |
 |---|---|---|
-| `kernel/Image` | `6395b14f190bab52d591af9e463406a7953e0a812b8ced7527da6a2c2977ed09` | 内核 Image（45,525,504 B，两槽相同） |
-| `dtb/opd2407-r236-dock9v.dtb` | `5e2657c89be9e75c5f7f9392968b43c7819906c86ed4c6f33e44d9195b4a7bbc` | 64,563 B |
+| `kernel/Image` | `ee293905b9f0ff519523ea18e5f7bd6f8f0e162245695f02be1e33b4a106c632` | 内核 Image（45,525,504 B，两槽相同；生产 cmdline） |
+| `dtb/opd2407-r237-prodcmd.dtb` | `5e2657c89be9e75c5f7f9392968b43c7819906c86ed4c6f33e44d9195b4a7bbc` | 64,563 B（与 r236 同一份） |
 | `modules/core/opd-mt6375.ko` | `89bd46adff3848c10686441838222e19c4b0b8568fa77992fc2169904897fa98` | charger/OTG，probe 阶段写 14.5 V OVP |
 | `modules/gpu/opd_gpu_pwr.ko` | `10b8ab59f872a509fa86cdb929495f5e08a14d94457253ee9d2a9a6715431105` | GPU runtime 关断 MFG 供电域 |
 | `modules/sensors/opd-sensors.ko` | `72c1c251f94c7a2a968c20b76b6bbd96951cb4365dd88b110101a7fb28e1c096` | BMI3xy IMU + STK37660 ALS + MXG4300 磁力计 |
 | `modules/thermal/lvts_thermal.ko` | `a0519c8e879ac0fc92ea8fc5b11286f3d03d38a4a86fa0aa47cee9228573f111` | 热管理 |
 | `modules/wifi/opd-wifi-dump.ko` | `f3c90d84365e8751c1a12e421e718ef8a7ba71098dd79176d806f14daccb47fb` | 只读 connsys EMI 诊断（`modprobe` 打点后自卸载，不常驻） |
-| `images/boot-r236-dock9v.img` | `35fd20edf1087c1c06b64e9bec23e664d21090ebc7a46d78904a7ed0e079f970` | 刷 `boot_b` |
-| `images/boot-r236-dock9v-a.img` | `18c8d628818a37cb829cd367f45086daefd09ad1d2d006524bdc7b9a22d0a8d8` | 刷 `boot_a`（已上机验收） |
+| `images/boot-r237-prodcmd.img` | `370227f6585e21cc0e2cdff6bd946c73e03f48c3df276bcac7f2f61d7faedc77` | 刷 `boot_b` |
+| `images/boot-r237-prodcmd-a.img` | `4b1d072a7f01765bae52355e88e566c9eb3d9c1e27a0178f81b4b5478d5ec838` | 刷 `boot_a`（已上机验收） |
+| `images/boot-r236-dock9v.img` | `35fd20edf1087c1c06b64e9bec23e664d21090ebc7a46d78904a7ed0e079f970` | r236 回滚镜像（`boot_b`） |
+| `images/boot-r236-dock9v-a.img` | `18c8d628818a37cb829cd367f45086daefd09ad1d2d006524bdc7b9a22d0a8d8` | r236 回滚镜像（`boot_a`） |
 | `images/boot-r224-audit.img` | `7d67278572b5a84458989520db23483901d270f663ed6db92ade6388ff4b9567` | r224 回滚镜像（`boot_b`） |
 
 两个 boot 变体的内核与 DTB 载荷相同，仅内嵌 UEFI FD 不同（分别沿用 `boot_b` / `boot_a` 原值），不能用一个文件覆盖两槽。

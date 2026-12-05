@@ -1,8 +1,8 @@
 # 硬件支持状态
 
-本文档记录当前基线版本（**r236-dock9v**，2026-12-04：s2idle 默认可用、SPMI 2.0 + PMIC keys 中断、MFG 供电域下电、PD 9 V 与扩展坞自动切换供电角色；内核 Linux 7.3.4 r236，UEFI FD 仍为 r214）在 OPD2407 上的各子系统支持情况、核心验证结论以及已知遗留问题。
+本文档记录当前基线版本（**r237-prodcmd**，2026-12-05：生产 cmdline；在 r236 的 s2idle、SPMI 2.0 + PMIC keys 中断、MFG 供电域下电、PD 9 V 与扩展坞自动切换供电角色之上；内核 Linux 7.3.4 r237，UEFI FD 仍为 r214）在 OPD2407 上的各子系统支持情况、核心验证结论以及已知遗留问题。
 
-> 2026-12-01 第二轮审计修复已上机 `boot_b`（Image `ab7acce…`）；2026-12-03 的 s2idle/SPMI 配方在设备上连续睡 370 s/100 s 验收；2026-12-04 的 `boot-r236-dock9v-a.img` 已刷入 a 槽，直插 9 V 与经扩展坞 9 V 均实测通过。
+> 2026-12-01 第二轮审计修复已上机 `boot_b`（Image `ab7acce…`）；2026-12-03 的 s2idle/SPMI 配方在设备上连续睡 370 s/100 s 验收；2026-12-04 的 `boot-r236-dock9v-a.img` 已刷入 a 槽，直插 9 V 与经扩展坞 9 V 均实测通过；2026-12-05 的 `boot-r237-prodcmd-a.img` 已刷入 a 槽，cmdline 为 `console=tty0 console=ttyAMA0 loglevel=4 clk_ignore_unused panic=10 oops=panic`。
 
 ## 子系统支持矩阵
 
