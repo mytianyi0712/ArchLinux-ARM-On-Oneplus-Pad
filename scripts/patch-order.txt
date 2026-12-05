@@ -25,3 +25,4 @@
 14-spmi-mt6897.patch
 15-spmi-keys-irq.patch
 16-camera-hi846-stream-guard.patch
+17-venc-frontend.patch

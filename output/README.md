@@ -9,7 +9,8 @@
 > PD PPS/AVS 合同不再误跑 BC1.2（扩展坞 USB2）、sink PDO 增加 9 V/2 A 且 probe 阶段写 14.5 V
 > VBUS OVP、TCPCI TX 兜底 480→150 ms、IMU/ALS/磁力计/霍尔与 WiFi EMI 转储并入主仓。
 > 硬件编解码的 VENC/硬编部分此前由独立会话推进，该会话已于 2026-12-04 结束；
-> 编码侧仍缺 V4L2 M2M 前端（见 `../docs/status.md`），本基线未包含相关产物。
+> 编码前端（V4L2 M2M H.264/HEVC）已于 2026-12-05 接入本基线，
+> 见 `modules/vcp/mtk-vcp-venc.ko` 与 [`../docs/vcp-encode.md`](../docs/vcp-encode.md)。
 
 ```text
 output/
@@ -44,6 +45,7 @@ output/
 │   ├── sensors/opd-sensors.ko            BMI3xy + STK37660 + MXG4300 IIO 驱动（SCP 引脚 bit-bang）
 │   ├── thermal/lvts_thermal.ko           LVTS 热传感器模块
 │   ├── vcp/mtk-vcp-vdec.ko               VCP V4L2 stateful 解码前端（/dev/video2）
+│   ├── vcp/mtk-vcp-venc.ko               VCP V4L2 M2M 编码前端（/dev/video3，H.264/HEVC）
 │   └── vaapi/v4l2_drv_video.so           libva-v4l2 桥（VA-API on V4L2 M2M）
 └── SHA256SUMS                            校验和清单（含 r224-audit、r221/r220 与 VCP/VDEC 产物）
 ```
@@ -185,6 +187,7 @@ r234 直接从 DT 里去掉 `/cpus/idle-states`：`cpuidle-psci` 的 `dt_init_id
 |---|---|---|
 | `images/boot-r223-iommu.img` | `1a6d8b838376b3613cb2a194b69e6413403b2ad7d90e4a1fe5caeb105407a271` | 刷 `boot_b`；内置 r221 DTB，VCP/VDEC iommus 为 `0x50560` |
 | `modules/vcp/mtk-vcp-vdec.ko` | `4733117efa4890525930e4be6532505737c4b431a2c5d5148cbbd4c8dd278c93` | 装到 `/lib/modules/7.3.4/kernel/drivers/media/platform/mediatek/vcodec/vcp/` |
+| `modules/vcp/mtk-vcp-venc.ko` | `df09723f76259648a7b863f6f7b169186b46723088a618ddfb45310f4921a6c7` | 同上目录；编码前端（H.264/HEVC） |
 | `modules/vcp/mtk_vcp.ko` | `eb5eaea88ffa69230d04309cea131b1b26bebc697160411167400378c369c20c` | 装到 `/lib/modules/7.3.4/kernel/drivers/remoteproc/` |
 | `modules/vaapi/v4l2_drv_video.so` | `701e108f8490a866ef4a32327e525d1b03e827299afb7918a49f135c58406e66` | 装到 `/usr/lib/dri/`（libva-v4l2 桥） |
 

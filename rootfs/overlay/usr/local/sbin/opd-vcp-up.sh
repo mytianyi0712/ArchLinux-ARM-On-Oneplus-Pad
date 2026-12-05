@@ -34,6 +34,9 @@ fi
 sleep 1
 
 modprobe mtk_vcp_vdec || { say "modprobe mtk_vcp_vdec failed"; exit 1; }
+# Optional: the VENC front end is a separate module, so a missing file (older
+# rootfs) must not keep the decoder down.
+modprobe mtk-vcp-venc || say "modprobe mtk-vcp-venc failed (encoder unavailable)"
 sleep 1
 echo 1 > /sys/module/mtk_vcp/parameters/vdec_ipi_init 2>/dev/null || true
 

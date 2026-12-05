@@ -30,7 +30,8 @@
 | 电量计 | 可用 | 采用原厂 ZCV 查表、IR 内阻补偿与库仑计数，电量读数与电压匹配 |
 | 关机 | 可用 | 通过 PSCI 实现完整掉电；若关机时仍插着充电线，PMIC 会按充电逻辑重新拉起开机 |
 | 系统休眠（suspend） | 可用 | s2idle：睡眠前解绑 gadget UDC、halt VCP，唤醒后重载 TCM 重新放核；超过 3 分钟的睡眠依赖 `WatchdogSec=0` drop-in，否则 systemd 会在唤醒瞬间杀掉 logind/journald |
-| 硬件视频解码 | 可用（H.264 ≤ 1080p） | VCP 冷启动、`/dev/video2` 注册；ffmpeg（`h264_v4l2m2m` / VA-API）、GStreamer（`v4l2h264dec`）与 Chromium（`V4L2VideoDecoder`）均能直接调用，1080p 450 帧稳定；HEVC/VP9、≥ 4K 与硬件编码仍是缺口，见 [`vcp-decode.md`](vcp-decode.md) |
+| 硬件视频解码 | 可用（H.264 ≤ 1080p） | VCP 冷启动、`/dev/video2` 注册；ffmpeg（`h264_v4l2m2m` / VA-API）、GStreamer（`v4l2h264dec`）与 Chromium（`V4L2VideoDecoder`）均能直接调用，1080p 450 帧稳定；HEVC/VP9 与 ≥ 4K 仍是缺口，见 [`vcp-decode.md`](vcp-decode.md) |
+| 硬件视频编码 | 可用（H.264/HEVC，≤ 4K） | `mtk-vcp-venc` 注册 `/dev/video3`（V4L2 M2M）；ffmpeg `h264_v4l2m2m`/`hevc_v4l2m2m`、GStreamer `v4l2h264enc` 可调用，1080p30 30 帧 0.39 s、4K 5 帧与 H.264 High/HEVC Main 实测可解，见 [`vcp-encode.md`](vcp-encode.md) |
 | 双摄同时开启 | 不支持 | 受限于 libcamera simple pipeline 的单实例限制 |
 
 ---
@@ -127,13 +128,13 @@ PAM 栈保留了 `pam_unix` 兜底：人脸失败或引擎不可用时仍可输�
 
 H.264 硬件解码已可被常用软件直接调用：VCP 固件冷启动后发出 `READY_1`，`remoteproc0` 为 `running`，`mtk_vcp_vdec` 注册 `/dev/video2`（stateful M2M）。ffmpeg `-c:v h264_v4l2m2m` 与 `-hwaccel vaapi`（经 libva-v4l2 桥）、GStreamer `v4l2h264dec`、Chromium 158 的 V4L2 后端都能选中该单元；1080p H.264 实测 450 帧无解码错误，Chromium `chrome://media-internals` 显示 `kVideoDecoderName = V4L2VideoDecoder`。驱动侧的关键修复是三处 vendor ABI 对齐（消息 ID、VSI 布局、CAPTURE 尺寸判定）以及三处客户端契约（profile/level 控制、`ENUM_FRAMESIZES` 步长 2、首个 header 必发 `SOURCE_CHANGE`）。调用方式、部署文件与验证命令见 [`vcp-decode.md`](vcp-decode.md)，VCP 冷启动与 UEFI 侧结论见 [`vcp-preload.md`](vcp-preload.md)。
 
-当前缺口：H.265 头解析通过但首帧 5 s 超时（`-110`），VP9 只出 1 帧；单帧超过约 10.5 MiB（3840×1920 及以上）时固件不再发布 display 事件，因此 4K 不可用；VCP 编码后端（`mtk_vcp_venc`）没有 V4L2 前端，OBS 类硬编尚需新写 M2M 编码前端。HEVC/VP9 的 profile 控制默认不注册（`experimental_profiles=1` 才打开），避免浏览器把流交给会拖垮 VCP 会话的路径。
+当前缺口：H.265 头解析通过但首帧 5 s 超时（`-110`），VP9 只出 1 帧；单帧超过约 10.5 MiB（3840×1920 及以上）时固件不再发布 display 事件，因此 4K 不可用。编码侧已由 `mtk-vcp-venc` 接通（`/dev/video3`，H.264/HEVC，见 [`vcp-encode.md`](vcp-encode.md)）。HEVC/VP9 的 profile 控制默认不注册（`experimental_profiles=1` 才打开），避免浏览器把流交给会拖垮 VCP 会话的路径。
 
 ### 摄像头画质与驱动加固
 
 - **色彩偏绿**：缺少 `hi846.yaml` 标定文件，当前使用 libcamera 默认软件 ISP 参数。
 - **双摄并发**：受限于 libcamera simple pipeline 单实例设计，同时打开两路会返回 `-EBUSY`。
-- **录像**：`opd-record`（`libcamerasrc` → x264 → MP4，软编）已实测 1080p30 连续录制，文件可被 `ffprobe`/播放器正常读取；需要 `gst-plugins-ugly` 提供 `x264enc`，没有时自动退回 MPEG-4。`plasma-camera` 走 Qt `QMediaRecorder`，录制入口需在图形界面里实测。硬件编码（VENC V4L2 M2M 前端）仍未实现。
+- **录像**：`opd-record`（`libcamerasrc` → x264 → MP4，软编）已实测 1080p30 连续录制，文件可被 `ffprobe`/播放器正常读取；需要 `gst-plugins-ugly` 提供 `x264enc`，没有时自动退回 MPEG-4。`plasma-camera` 走 Qt `QMediaRecorder`，录制入口需在图形界面里实测。硬件编码已可选：`v4l2h264enc` / `hevc_v4l2m2m` 直接调用 `/dev/video3`（见 [`vcp-encode.md`](vcp-encode.md)），`opd-record` 仍默认软编以免与解码会话争用 VCP。
 - **CAMSV A（larb14）**：目前仍无法正常写回数据，前摄已固定绕行至 CAMSV C。
 - **SMI 空指针防护**：`mtk_smi_larb_config_port_gen2_general()` 已合入 `larb->mmu == NULL` 防护（`08-iommu-memory.patch`，打印 `larb-%d has no iommu: port config skipped` 并跳过端口配置）。
 - **间歇开流硬复位（防护已上，继续观察）**：2026-12-04 17:17 一次 `s_stream(1)` 时整机复位，日志停在 `front sensor format` 之后、`route[after-stream]` 之前，无 pstore 记录；同 boot 此前每次停流都是 `seninf off ret=0`，连续开/关 70 次（含背光切换）未复现。`16-camera-hi846-stream-guard.patch` 增加两处防护：若驱动仍认为传感器在流中，先写 standby 再继续；`0x0034` 调试读改为只在 `dump_regs` 时执行（这块板子流中读寄存器会挂死 SoC）。新增 `trace_stream` 模块参数打印 `set_stream`/`power_on`/流启动各阶段。崩溃取证已落到镜像：`91-opd-debug.conf` 设 `panic=10`、hardlockup/softlockup panic，硬挂会主动 panic 并把 ramoops 落盘。
