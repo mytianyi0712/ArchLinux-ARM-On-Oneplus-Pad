@@ -60,9 +60,10 @@ libcamera 重新起流要约 1.8 秒，这就是文件开头空洞/卡顿的来�
 
 1. `rootfs/patches/pipewire-libcamera/0001-libcamera-source-full-fov.patch`
    - 补上 `SPA_FORMAT_VIDEO_framerate = 24/1`；
-   - `EnumFormat` 只列出 **1632x1224**（唯一的全画幅模式），不再列出任何会被
-     裁切的尺寸。需要 640x480/816x612 的程序由 GStreamer 从 1632x1224 缩小，
-     是真正的降采样。
+   - `EnumFormat` 只列出两个全画幅尺寸：**1632x1224**（默认，流畅录像）与
+     **3260x2448**（8 MP 原生；传感器输出 3264 列，软件 debayer 保留 2 像素
+     插值边界，所以最大输出是 3260x2448，仍是完整视野）。不再列出任何会被
+     裁切的尺寸。需要 640x480/816x612 的程序由客户端从这两个尺寸缩小。
 2. `rootfs/patches/pipewire-libcamera/0002-gstpipewiresrc-skip-redundant-renegotiation.patch`
    - 只要当前 caps 仍然满足新的约束（`gst_caps_is_subset`），就跳过断开重连。
      格式差异交给下游的 `videoconvert`。
@@ -118,7 +119,10 @@ PTS 为 0，按下录制那一刻的画面就在文件里。
 
 ## 已知限制
 
-- 3264x2448（8 MP 原生）模式目前申请会立刻失败（`flow-return -4`），原生分辨率
-  还不能用；可用上限是 1632x1224 的 2x2 binning 全幅。
-- 软 ISP + x264 在 1632x1224 下约 26 fps，节点对外报 24 fps；`opd-record`
-  仍可用于 1080p30 的快速录制。
+- 8 MP 模式对外是 3260x2448：传感器本身输出 3264x2448，libcamera 的
+  `DebayerCpu` 为保证边缘插值会保留 2 像素边界，最大输出宽度是 3264-4=3260。
+  画面仍是完整视野，只少了每侧 2 列的插值边界。直接向 `libcamerasrc` 请求
+  3264x2448 会因 caps 不匹配返回 `not-negotiated (-4)`，请按 3260x2448 请求。
+- 软 ISP + x264 在 1632x1224 下约 26 fps；3260x2448 约 14 fps（debayer 单帧
+  ~53 ms，x264 也接近上限）。节点对外统一报 24 fps，高分辨率下实际帧率更低。
+- `opd-record` 仍可用于 1080p30 的快速录制。

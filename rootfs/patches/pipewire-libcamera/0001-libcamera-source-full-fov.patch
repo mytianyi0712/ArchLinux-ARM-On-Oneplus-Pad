@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000001 Mon Sep 17 00:00:00 2001
 From: OPD2407 Port <opd2407@localhost>
-Date: Fri, 5 Dec 2026 21:52:00 +0800
-Subject: [PATCH] libcamera-source: advertise a frame rate and only the full-FOV size
+Date: Fri, 5 Dec 2026 22:20:00 +0800
+Subject: [PATCH] libcamera-source: advertise a frame rate and only full-FOV sizes
 
 The SPA libcamera node is the only camera provider on this board:
 WirePlumber disables the v4l2 monitor because camsv is not a usable
@@ -15,16 +15,21 @@ V4L2 capture node.
 2. It listed the generic size ladder (160x120 ... 3200x2400).  The
    CAMSV/soft-ISP path cannot scale: libcamera only picks the sensor
    mode and the debayer window centre-crops to the requested size.  Only
-   1632x1224 (2x2 binned) covers the whole sensor; 1280x720 and 640x480
-   are crop windows.  Advertise 1632x1224 alone and let clients scale.
+   1632x1224 (2x2 binned) and the 8 MP mode cover the whole field of
+   view; 1280x720 and 640x480 are crop windows.  Advertise just the two
+   full-FOV sizes and let clients scale down.
 
-The mode runs at 30 fps; advertise 24 fps so the software H.264
-encoder (x264 ultrafast) keeps up.
+   The 8 MP mode is 3264x2448 on the sensor; the software debayer keeps a
+   2-pixel interpolation border, so its largest output is 3260x2448.
+
+The 1632x1224 mode runs at 30 fps; advertise 24 fps so the software H.264
+encoder (x264 ultrafast) keeps up.  The 8 MP mode is much slower but
+remains available for still capture.
 
 ---
 --- a/spa/plugins/libcamera/libcamera-source.cpp
 +++ b/spa/plugins/libcamera/libcamera-source.cpp
-@@ -562,33 +562,28 @@
+@@ -562,33 +562,32 @@
  		goto next_fmt;
  	}
  
@@ -38,8 +43,12 @@ encoder (x264 ultrafast) keeps up.
 +	 * this size themselves (GStreamer videoscale / camerabin).
 +	 */
 +	static const Size opd_full_fov_sizes[] = {
-+		Size(1632, 1224),	/* 2x2 binned full frame, the only mode that
-+					 * covers the whole sensor field of view */
++		Size(1632, 1224),	/* 2x2 binned full frame, the default */
++		Size(3260, 2448),	/* 8 MP native: the sensor outputs 3264
++					 * columns, the software debayer keeps a
++					 * 2-pixel interpolation border, hence
++					 * 3260x2448 (still the whole field of
++					 * view) */
 +	};
 +	constexpr unsigned int opd_full_fov_count =
 +		sizeof(opd_full_fov_sizes) / sizeof(opd_full_fov_sizes[0]);
@@ -77,7 +86,7 @@ encoder (x264 ultrafast) keeps up.
  	} else {
  		port->size_index = 0;
  		port->fmt_index++;
-@@ -634,6 +629,13 @@
+@@ -634,6 +633,13 @@
  		spa_pod_builder_rectangle(&b, frameSize.width, frameSize.height);
  	}
  
