@@ -9,6 +9,7 @@
 | 子系统 | 当前状态 | 实测情况与说明 |
 |---|---|---|
 | UEFI 引导 | 可用 | 完成 UFS、GOP 显示及输入枚举；LinuxBoot 从当前活动槽位读取 OPDL；`dmidecode` 与 `hostnamectl` 硬件信息正常 |
+| A/B 槽与 OTA | 可用（手动回滚） | `opd-ota` 写非活动槽并整分区校验、切换 `misc` 的 `bootloader_control`；`opd-slot-successful.service` 启动后标记成功。首级 bootloader 不递减 tries，失败需 `opd-ota rollback` 手动回退，见 [`ota.md`](ota.md) |
 | 显示输出 | 可用 | `mediatek-drm` 接管 2800×2000；默认 60 Hz（首次登录 `opd-display-refresh` 一次性设定，可在系统设置切回 120 Hz）；KWin Wayland 配合 `panthor` 正常合成渲染 |
 | 触摸屏 | 可用 | Novatek NT36532 多点触控正常；每次屏幕 modeset/reset 后由驱动自动重载固件 |
 | 背光控制 | 可用 | 双 KTZ8866 驱动屏幕左右两半（`dual=1`），亮度分布均匀且支持开机恢复 |
@@ -64,7 +65,7 @@
 
 在移植和调试过程中，有几项与平台特性密切相关的结论需要留意，修改对应模块时不要轻易推翻：
 
-- **A/B 槽位选择机制**：UEFI 从 `misc` 分区的 `bootloader_control` 读取 `slot_suffix`，两槽的 `Image`/`DTB` 必须相同。早期“一个槽放 UEFI、另一个槽放内核”的方案自 r214 起已彻底废弃；r221/r224-audit 起两个 boot 变体只保留各自槽位的 UEFI FD，因此需按槽写对应变体，不能用一个文件 `both` 覆盖。
+- **A/B 槽位选择机制**：UEFI 从 `misc` 分区的 `bootloader_control` 读取 `slot_suffix`，两槽的 `Image`/`DTB` 必须相同。早期“一个槽放 UEFI、另一个槽放内核”的方案自 r214 起已彻底废弃；r221/r224-audit 起两个 boot 变体只保留各自槽位的 UEFI FD，因此需按槽写对应变体，不能用一个文件 `both` 覆盖。槽位读写在 Linux 侧由 `opd-ota` 完成（`opd-ota write` / `activate` / `rollback`），控制块只有 32 字节、CRC 覆盖前 28 字节；实测首级 bootloader 不递减 `tries_remaining`，所以回滚是手动的，详见 [`ota.md`](ota.md)。
 - **UFS 稳定性**：在接管 UFS 的 6 个门控时钟与 3 个复位信号后，冷启动首次探测已经稳定，正常启动不再需要额外 rebind。
 - **8 GB 物理内存与 `MemTotal`**：按本机 43 个 mblock 重建 `reserved-memory` 并经全盘与内存压测验证后，Linux 可见内存 `MemTotal ≈ 6.22 GiB` 属于正常现象。其余部分为固件、安全世界页表与帧缓冲保留区，切勿随意删除保留节点。
 - **相机 IOMMU 与 LARB 分配**：`mdp` IOMMU 的 `mediatek,larbs` 列表不能包含显示侧已占用的 larb13/14，否则会导致 component 框架拒绝绑定 `mdp` 主设备，使 larb29 的 `mmu` 指针为空并在 CAMSV C 唤醒时触发 oops。r220 的设备树已修正此配置。

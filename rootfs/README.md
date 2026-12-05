@@ -44,7 +44,7 @@ ssh root@<tablet-ip> 'systemctl daemon-reload && systemctl enable --now \
   opd-touch-bringup.service bt-boot-check.service wifi-boot-diag.service \
   opd-charger.service opd-dock-role.service opd-xhci-role.service \
   opd-vcp.service opd-set-kpoc-flag.service opd-kill-serial-shell.service \
-  opd-usb-sleep.service'
+  opd-usb-sleep.service opd-slot-successful.service'
 ```
 
 `opd-drm-perm.service` 与 `opd-seat-fix.service` 由 `opd-rootfix.sh` 生成并直接写入 `graphical.target.wants`，不需要手工 enable。**不要** enable `opd-power.service`、`opd-keys.service`、`opd-touch.service`（早期 GNOME 时代遗留，脚本已移除）与 `opd-wifi-capture.service`（仅调试采集，需 `/etc/opd-wifi-capture.campaign` 才运行）。`opd-powerkey.service` 由 `userspace/powerkey/install.sh` 单独安装并 enable。
@@ -72,6 +72,7 @@ VCP/VDEC 的二进制也不在覆盖层：`output/modules/vcp/*.ko` 装到 `/lib
 | `opd-camera.service` | 在显示管理器启动前完成相机链路模块加载并核对 media graph；`cam-libcamera.sh` 只有在 `OPD_CAMERA_ALLOW_OOPS=1` 时才临时关闭 `panic_on_oops`，退出时恢复 |
 | `usr/bin/opd-record` | 命令行录像：`libcamerasrc` → x264（无 `gst-plugins-ugly` 时退回 MPEG-4）→ MP4，默认后摄 1080p30，`opd-record 10` 录 10 秒；文件写入 `~/Videos` |
 | `opd-dock-role.service` / `opd-xhci-role.service` | 配合 USB-C 角色切换与 xHCI 状态的辅助脚本 |
+| `usr/local/sbin/opd-ota` / `opd-slot-successful.service` | A/B 槽运维：写非活动槽并整分区校验、切换 `misc` 的 `bootloader_control`、启动后标记成功、手动回滚；说明见 [`docs/ota.md`](../docs/ota.md) |
 | `opd-drm-perm.service.d` / `opd-seat-fix.service.d` | 通过 drop-in 配合 udev 规则管理 DRM 设备权限，避免硬编码 `card0`（udev 规则只给 `card0` 打 `master-of-seat`） |
 | `systemd-backlight@backlight:opd-ktz8866.service.d` | 确保等待背光驱动加载完成后再恢复上次保存的屏幕亮度 |
 | `opd-touch-bringup.service` | 首次 modeset 前预热 NT36532 触摸固件（`Before=display-manager.service`），避免首屏触摸不可用 |
