@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000003 Mon Sep 17 00:00:00 2001
 From: OPD2407 Port <opd2407@localhost>
-Date: Fri, 5 Dec 2026 21:55:00 +0800
-Subject: [PATCH] camerabin: record full-FOV H.264 instead of cropped Theora
+Date: Sat, 6 Dec 2026 00:00:00 +0800
+Subject: [PATCH] camerabin: record full-FOV H.264 at 1080p by default
 
 kamoso and other camerabin clients recorded 640x480 Theora at a bogus
 frame rate because camerabin's default profile was Ogg/Theora and its
@@ -9,7 +9,11 @@ start-capture path reset the source caps to ANY, forcing the camera to
 restart for about two seconds.
 
 - default profile: Matroska with H.264 (x264enc ultrafast/zerolatency)
-  and Vorbis, variable frame rate so videorate does not duplicate frames;
+  and Vorbis, variable frame rate so videorate does not duplicate the
+  native frames;
+- default capture size 1920x1080 at 30 fps; the internal filter chain
+  pins the full-FOV 1632x1224 source, crops 4:3 to 16:9 and scales, so
+  lowering the size does not crop the picture;
 - keep the negotiated source caps when capture starts instead of
   resetting to ANY and querying allowed caps (that query blocked the
   streaming thread until the encoder branch was ready);
@@ -27,7 +31,66 @@ restart for about two seconds.
  
  #define GST_CAMERA_BIN2_PROCESSING_INC(c)                                \
  {                                                                       \
-@@ -1180,6 +1180,11 @@
+@@ -889,6 +889,58 @@
+   camera->audio_capsfilter = gst_element_factory_make ("capsfilter",
+       "audio-capsfilter");
+   camera->audio_volume = gst_element_factory_make ("volume", "audio-volume");
++
++  /* Default recording resolution: 1080p 16:9 at 30 fps.  The camera keeps
++   * its full field of view; this branch crops 4:3 to 16:9 and scales.
++   * Clients that need another size only set video-capture-caps. */
++  {
++    GstCaps *defcaps = gst_caps_new_simple ("video/x-raw",
++        "width", G_TYPE_INT, 1920,
++        "height", G_TYPE_INT, 1080,
++        "framerate", GST_TYPE_FRACTION, 30, 1, NULL);
++    g_object_set (camera->videobin_capsfilter, "caps", defcaps, NULL);
++    gst_caps_unref (defcaps);
++  }
++
++  /* Internal video filter.  The sensor is 4:3: crop to 16:9 (what every
++   * phone does for video), scale to the requested size, and let videorate
++   * produce the requested frame rate.  Doing the crop here instead of
++   * asking libcamera for 1920x1080 keeps the full-width field of view. */
++  {
++    GstElement *srccaps = gst_element_factory_make ("capsfilter",
++        "videobin-src-caps");
++    GstElement *conv = gst_element_factory_make ("videoconvert",
++        "videobin-conv");
++    GstElement *crop = gst_element_factory_make ("videocrop",
++        "videobin-crop");
++    GstElement *scale = gst_element_factory_make ("videoscale",
++        "videobin-scale-el");
++    GstElement *rate = gst_element_factory_make ("videorate",
++        "videobin-rate");
++    GstPad *pad;
++
++    camera->video_filter = gst_bin_new ("videobin-scale");
++    /* 1632x1224 -> 1632x918 for 16:9 */
++    g_object_set (crop, "top", 153, "bottom", 153, NULL);
++    {
++      GstCaps *srccaps_caps = gst_caps_new_simple ("video/x-raw",
++          "width", G_TYPE_INT, 1632,
++          "height", G_TYPE_INT, 1224,
++          "framerate", GST_TYPE_FRACTION, 24, 1, NULL);
++      g_object_set (srccaps, "caps", srccaps_caps, NULL);
++      gst_caps_unref (srccaps_caps);
++    }
++    gst_bin_add_many (GST_BIN (camera->video_filter), srccaps, conv, crop, scale,
++        rate, NULL);
++    gst_element_link_many (srccaps, conv, crop, scale, rate, NULL);
++    pad = gst_element_get_static_pad (srccaps, "sink");
++    gst_element_add_pad (camera->video_filter, gst_ghost_pad_new ("sink", pad));
++    gst_object_unref (pad);
++    pad = gst_element_get_static_pad (rate, "src");
++    gst_element_add_pad (camera->video_filter, gst_ghost_pad_new ("src", pad));
++    gst_object_unref (pad);
++    gst_bin_add (GST_BIN (camera), gst_object_ref (camera->video_filter));
++  }
+ }
+ 
+ static void
+@@ -1180,6 +1232,11 @@
          strcmp (GST_OBJECT_NAME (factory), "videorate") == 0) {
        g_object_set (new_element, "skip-to-first", TRUE, NULL);
      }
@@ -39,7 +102,7 @@ restart for about two seconds.
    }
  
    if (GST_IS_TAG_SETTER (new_element)) {
-@@ -1546,16 +1551,23 @@
+@@ -1546,16 +1603,23 @@
        GstEncodingContainerProfile *prof;
        GstCaps *caps;
  
@@ -70,6 +133,29 @@ restart for about two seconds.
        }
        gst_caps_unref (caps);
  
+@@ -1783,6 +1847,12 @@
+             "Failed to link camera source's vidsrc pad to video filter");
+         goto fail;
+       }
++      if (!gst_element_link (camera->video_filter,
++              camera->videobin_capsfilter)) {
++        GST_ERROR_OBJECT (camera,
++            "Failed to link video filter to video bin capsfilter");
++        goto fail;
++      }
+     } else {
+       if (!gst_element_link_pads (camera->src, "vidsrc",
+               camera->videobin_capsfilter, "sink")) {
+@@ -1801,7 +1871,8 @@
+       camera->user_image_filter, camera->src, camera->imagebin_capsfilter,
+       "imgsrc");
+   gst_camera_bin_check_and_replace_filter (camera, &camera->video_filter,
+-      camera->user_video_filter, camera->src, camera->videobin_capsfilter,
++      camera->user_video_filter ? camera->user_video_filter :
++      camera->video_filter, camera->src, camera->videobin_capsfilter,
+       "vidsrc");
+   gst_camera_bin_check_and_replace_filter (camera, &camera->viewfinder_filter,
+       camera->user_viewfinder_filter, camera->viewfinderbin_queue,
 --- a/gst/camerabin2/gstwrappercamerabinsrc.c
 +++ b/gst/camerabin2/gstwrappercamerabinsrc.c
 @@ -326,12 +326,13 @@
@@ -141,65 +227,3 @@ restart for about two seconds.
    }
    self->mode = mode;
  
---- a/gst/camerabin2/gst_compat.h
-+++ b/gst/camerabin2/gst_compat.h
-@@ -0,0 +1,59 @@
-+/*
-+ * glib-compat.c
-+ * Functions copied from glib 2.10
-+ *
-+ * Copyright 2005 David Schleef <ds@schleef.org>
-+ *
-+ * This library is free software; you can redistribute it and/or
-+ * modify it under the terms of the GNU Library General Public
-+ * License as published by the Free Software Foundation; either
-+ * version 2 of the License, or (at your option) any later version.
-+ *
-+ * This library is distributed in the hope that it will be useful,
-+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
-+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-+ * Library General Public License for more details.
-+ *
-+ * You should have received a copy of the GNU Library General Public
-+ * License along with this library; if not, write to the
-+ * Free Software Foundation, Inc., 51 Franklin St, Fifth Floor,
-+ * Boston, MA 02110-1301, USA.
-+ */
-+
-+#ifndef __GLIB_COMPAT_PRIVATE_H__
-+#define __GLIB_COMPAT_PRIVATE_H__
-+
-+#include <glib.h>
-+
-+G_BEGIN_DECLS
-+
-+/* copies */
-+
-+/* adaptations */
-+#if !GLIB_CHECK_VERSION(2, 67, 4)
-+#define g_memdup2(ptr,sz) ((G_LIKELY(((guint64)(sz)) < G_MAXUINT)) ? g_memdup(ptr,sz) : (g_abort(),NULL))
-+#endif
-+
-+#if !GLIB_CHECK_VERSION(2, 81, 1)
-+#define g_sort_array(a,n,s,f,udata) gst_g_sort_array(a,n,s,f,udata)
-+
-+// Don't need to maintain ABI compat here (n_elements), since we never pass
-+// the function as pointer but always call it directly ourselves.
-+static inline void
-+gst_g_sort_array (const void       *array,
-+                  gssize            n_elements,
-+                  size_t            element_size,
-+                  GCompareDataFunc  compare_func,
-+                  void             *user_data)
-+{
-+  if (n_elements >= 0 && n_elements <= G_MAXINT) {
-+    g_qsort_with_data (array, n_elements, element_size, compare_func, user_data);
-+  } else {
-+    g_abort ();
-+  }
-+}
-+#endif
-+
-+G_END_DECLS
-+
-+#endif

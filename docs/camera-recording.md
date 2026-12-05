@@ -69,7 +69,11 @@ libcamera 重新起流要约 1.8 秒，这就是文件开头空洞/卡顿的来�
      格式差异交给下游的 `videoconvert`。
 3. `rootfs/patches/gst-camerabin/0001-camerabin-full-fov-h264.patch`
    - 默认录像 profile 改为 **Matroska + H.264（x264enc ultrafast、zerolatency）
-     + Vorbis**，并设 variable-framerate，避免 `videorate` 补帧；
+     + Vorbis**，并设 variable-framerate；
+   - 默认输出 **1920x1080、16:9、30 fps**：采集分支先钉住全画幅
+     1632x1224@24 的源，再 `videocrop` 把 4:3 裁成 16:9、`videoscale` 缩放到
+     目标尺寸、`videorate` 补到 30 fps。不向源要 1080p，避免 libcamera 选
+     裁剪模式；
    - `start-capture` 不再把源 caps 重置为 ANY、也不再查询 allowed caps
      （那次查询会阻塞流线程直到编码分支就绪）；
    - 仅在模式真正变化时要求重协商。
@@ -78,6 +82,22 @@ libcamera 重新起流要约 1.8 秒，这就是文件开头空洞/卡顿的来�
 `v4l2h264enc` 的 rank 降到 0：`mtk-vcp-venc` 的 V4L2 M2M 前端在 GStreamer 的
 `v4l2h264enc` 里 `REQBUFS` 返回 0 个 buffer（ffmpeg 的 `h264_v4l2m2m` 正常），
 降级后 camerabin 会选 `x264enc`。
+
+## 分辨率档位
+
+`camerabin` 的 `video-capture-caps` 决定输出尺寸，任何客户端（kamoso、
+`gst-launch`、自己的 GStreamer 程序）都可以设：
+
+| 请求 | 输出 | 说明 |
+| --- | --- | --- |
+| 不设置 | 1920x1080 @ 30 | 默认值，16:9，全画幅缩放 |
+| `video/x-raw,width=1280,height=720,framerate=30/1` | 1280x720 @ 30 | 常见 720p |
+| `video/x-raw,width=2560,height=1440,framerate=30/1` | 2560x1440 @ 30 | 2K；源仍是 1632x1224，属于放大 |
+
+采集用的是 1632x1224 的 2x2 binning 模式，画面是完整 4:3 视野；16:9 的上下
+裁剪和缩放都在 GStreamer 里完成，所以降低分辨率不会改变视野，只是重采样。
+2K 目前从 1632 源放大，细节不如 8 MP 直采；要原生 2K 需要让采集分支改用
+3260x2448 源，属于后续优化。
 
 ## 构建与安装
 
@@ -114,8 +134,10 @@ ffprobe -v error -count_frames -select_streams v \
 	-of default=nw=1 out.mkv
 ```
 
-修复后输出 `h264`、1632x1224、`24/1`，8 秒约 180 帧；帧间隔最大 34 ms，第一帧
-PTS 为 0，按下录制那一刻的画面就在文件里。
+修复后默认输出 `h264`、1920x1080、`30/1`，8 秒约 210 帧（源 24 fps，不足的
+帧由 `videorate` 复制）；帧间隔最大 34 ms，第一帧 PTS 为 0，按下录制那一刻的
+画面就在文件里。`video-capture-caps` 设成 1280x720 或 2560x1440 时同样输出
+30/1。
 
 ## 已知限制
 
@@ -125,4 +147,6 @@ PTS 为 0，按下录制那一刻的画面就在文件里。
   3264x2448 会因 caps 不匹配返回 `not-negotiated (-4)`，请按 3260x2448 请求。
 - 软 ISP + x264 在 1632x1224 下约 26 fps；3260x2448 约 14 fps（debayer 单帧
   ~53 ms，x264 也接近上限）。节点对外统一报 24 fps，高分辨率下实际帧率更低。
+- 2K（2560x1440）和 1080p 都从 1632x1224 源缩放，2K 属于放大；帧率靠
+  `videorate` 复制补到 30，实际采集仍约 24 fps。
 - `opd-record` 仍可用于 1080p30 的快速录制。
