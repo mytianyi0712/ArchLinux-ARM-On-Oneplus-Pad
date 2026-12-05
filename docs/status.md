@@ -1,8 +1,8 @@
 # 硬件支持状态
 
-本文档记录当前基线版本（**r237-prodcmd**，2026-12-05：生产 cmdline；在 r236 的 s2idle、SPMI 2.0 + PMIC keys 中断、MFG 供电域下电、PD 9 V 与扩展坞自动切换供电角色之上；内核 Linux 7.3.4 r237，UEFI FD 仍为 r214）在 OPD2407 上的各子系统支持情况、核心验证结论以及已知遗留问题。
+本文档记录当前基线版本（**r238-flash**，2026-12-05：PWM 闪光灯驱动；在 r237 的生产 cmdline、r236 的 s2idle、SPMI 2.0 + PMIC keys 中断、MFG 供电域下电、PD 9 V 与扩展坞自动切换供电角色之上；内核 Linux 7.3.4 r238，UEFI FD 仍为 r214）在 OPD2407 上的各子系统支持情况、核心验证结论以及已知遗留问题。
 
-> 2026-12-01 第二轮审计修复已上机 `boot_b`（Image `ab7acce…`）；2026-12-03 的 s2idle/SPMI 配方在设备上连续睡 370 s/100 s 验收；2026-12-04 的 `boot-r236-dock9v-a.img` 已刷入 a 槽，直插 9 V 与经扩展坞 9 V 均实测通过；2026-12-05 的 `boot-r237-prodcmd-a.img` 已刷入 a 槽，cmdline 为 `console=tty0 console=ttyAMA0 loglevel=4 clk_ignore_unused panic=10 oops=panic`。
+> 2026-12-01 第二轮审计修复已上机 `boot_b`（Image `ab7acce…`）；2026-12-03 的 s2idle/SPMI 配方在设备上连续睡 370 s/100 s 验收；2026-12-04 的 `boot-r236-dock9v-a.img` 已刷入 a 槽，直插 9 V 与经扩展坞 9 V 均实测通过；2026-12-05 的 `boot-r237-prodcmd-a.img` 已刷入 a 槽，cmdline 为 `console=tty0 console=ttyAMA0 loglevel=4 clk_ignore_unused panic=10 oops=panic`；同日 `boot-r238-flash-a.img` 刷入 a 槽，新增 PWM 闪光灯驱动。
 
 ## 子系统支持矩阵
 
@@ -23,7 +23,7 @@
 | 人脸解锁（前摄） | 可用 | `opdface` 用 YuNet + SFace 做人脸比对（阈值 0.40，默认不做活体），`sudo`/`kde-face`/`plasmalogin` 已接线；相机开流曾硬复位一次，已加 `hi846` standby 防护并恢复启用、继续观察（见 [`face-unlock.md`](face-unlock.md) 与下文“间歇开流硬复位”）；对外提供 fprintd 兼容的 `net.reactivated.Fprint`。 |
 | 摄像头 | 部分可用 | 前后摄均可输出 3264×2448 @ 30 fps 画面并完成自动对焦，适配 libcamera / PipeWire / `plasma-camera`；暂不支持双摄并发 |
 | 传感器（IMU/ALS/霍尔/磁力计） | 可用 | `opd-sensors.ko`：BMI3xy（SCP SPI1）提供加速度/陀螺/温度，STK37660（SCP I2C3）提供环境光与 RGB，MXG4300（SCP I2C0 `0x0c`）提供三轴磁场（IIO `mxg4300`，Gauss）；MHA100KN 霍尔（GPIO 513）上报 `SW_LID`，`opd-powerkey` 负责合盖关背光、开盖亮屏。KWin 需把 `autoRotation` 设为 `Always`、`automaticBrightness` 设为 `true`（`~/.config/kwinoutputconfig.json`） |
-| 闪光灯 | 不支持 | vendor overlay 有 `flashlights_dunhuang` + `flash@0`，mainline 无该驱动、主 DTS 未移植 |
+| 闪光灯 | 可用 | `opd-flash.ko` 注册 LED flash class 与 V4L2 flash subdev：torch 24–120 mA、flash 28–1 180 mA，`flash_strobe` 700 ms 超时自动关断；GPIO16 ENF、GPIO120 ENM/PWM。本板 PWM 计数器实际跑在 32.768 kHz，period 取 100 计数（约 331 Hz），避免 1000 计数下 32 Hz 的可见闪烁 |
 | 振动 / NFC | 无硬件 | 本机生效 overlay（e01-id1）无 haptic/NFC 节点；`mt6368_vibr` 用作后摄 AF 电源，手机变体的 AW86927/SN220T 不适用 |
 | USB-C 扩展坞 | 可用 | `source + host` 与 `sink + host` 两种角色下键鼠、读卡器、NVMe 均正常；先插坞再插供电时由 `opd-dock-role` 主动请求 PR_Swap 完成切换。早期“接 PD 电源后 USB 2.0 失效”经 `e5527f2` 修复并复验 |
 | 充电 | 可用 | 原厂 5 V、直插 9 V PD 与经扩展坞 9 V PD 均实测通过（probe 阶段写 14.5 V 输入 OVP）；SuperVOOC 暂不可用 |

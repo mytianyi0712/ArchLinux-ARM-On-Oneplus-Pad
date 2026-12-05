@@ -30,12 +30,63 @@ BASE = HERE / "base" / "opd2407-r215.dts"
 DTS = HERE / "opd2407-frontrear.dts"
 DTB = HERE / "opd2407-frontrear.dtb"
 
+PH_FLASH_PWM = "0x5e"
+PH_FLASH_PINS = "0x5f"
+
 PH_FRONT_EP = "0x86"
 PH_SENINF_FRONT_IN = "0x87"
 PH_SENINF_FRONT_OUT = "0x88"
 PH_CAMSV_C_EP = "0x89"
 PH_CAMSV_C = "0x8a"
 PH_CAMSV_B = "0x6e"
+
+
+# r238: the dunhuang flashlight needs the generic PWM block (PWM v3 layout,
+# same as mt6991) and its two pins.  GPIO16 is ENF, GPIO120 is ENM: GPIO low
+# selects torch, GPIO high selects flash, and the pin is muxed to PWM1 while
+# the LED is on.
+PWM_NODE = """\t\tpwm@11008000 {
+\t\t\tcompatible = "mediatek,mt6991-pwm";
+\t\t\treg = <0x00 0x11008000 0x00 0x1000>;
+\t\t\tinterrupts = <0x00 0x100 0x04 0x00>;
+\t\t\tclocks = <0x34 0x33>, <0x45 0x05>, <0x45 0x06>, <0x45 0x07>, <0x45 0x08>, <0x45 0x09>;
+\t\t\tclock-names = "top", "main", "pwm1", "pwm2", "pwm3", "pwm4";
+\t\t\t#pwm-cells = <0x02>;
+\t\t\tstatus = "okay";
+\t\t\tphandle = <0x5e>;
+\t\t};
+
+"""
+
+FLASH_NODE = """\tflashlights {
+\t\tcompatible = "oplus,flashlights-dunhuang";
+\t\tpinctrl-names = "default", "pwm";
+\t\tpinctrl-0 = <&flash_default>;
+\t\tpinctrl-1 = <&flash_pwm>;
+\t\tgpios = <0x16 0x10 0x00>, <0x16 0x78 0x00>;
+\t\tgpio-names = "enf", "enm";
+\t\tpwms = <0x5e 0x01 0x963d>;
+\t\tstatus = "okay";
+\t};
+
+"""
+
+FLASH_PINS = """\t\t\tflash_default: flash-default {
+\t\t\t\tphandle = <0x5f>;
+
+\t\t\t\tpins {
+\t\t\t\t\tpinmux = <0x1000 0x7800>;
+\t\t\t\t\toutput-low;
+\t\t\t\t};
+\t\t\t};
+
+\t\t\tflash_pwm: flash-pwm {
+\t\t\t\tpins {
+\t\t\t\t\tpinmux = <0x7801>;
+\t\t\t\t};
+\t\t\t};
+
+"""
 
 REAR_LINK = """\t\t\t\t\tlink-frequencies = <0x00 0x4c4b400 0x00 0xbebc200>;"""
 REAR_LINK_NEW = ("\t\t\t\t\tlink-frequencies = <0x00 0x4c4b400 0x00 0xbebc200\n"
@@ -383,6 +434,21 @@ def main():
                         "\t\t\t\t\tsink-pdos = <0x190c8>;",
                         "\t\t\t\t\tsink-pdos = <0x190c8 0x2d0c8>;",
                         "sink PDO 9 V")
+
+    # r238: generic PWM block + dunhuang flashlight and its pin states.
+    text = must_replace(text, "\t\tpwm@1100e000 {", PWM_NODE + "\t\tpwm@1100e000 {",
+                        "pwm@11008000 node")
+    anchor_flash = ("\tclock-26m {\n"
+                    "\t\tcompatible = \"fixed-clock\";\n"
+                    "\t\t#clock-cells = <0x00>;\n"
+                    "\t\tclock-frequency = <0x18cba80>;\n"
+                    "\t\tclock-output-names = \"clk26m\";\n"
+                    "\t\tphandle = <0x0a>;\n"
+                    "\t};\n\n")
+    text = must_replace(text, anchor_flash, anchor_flash + FLASH_NODE,
+                        "flashlights node")
+    text = must_replace(text, "\t\t\ti2c6-pins {", FLASH_PINS + "\t\t\ti2c6-pins {",
+                        "flashlight pinctrl states")
 
     # Append the root-level LVTS providers and thermal-zones before the
     # final closing brace of the tree.

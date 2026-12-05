@@ -24,6 +24,17 @@
 		phandle = <0x0a>;
 	};
 
+	flashlights {
+		compatible = "oplus,flashlights-dunhuang";
+		pinctrl-names = "default", "pwm";
+		pinctrl-0 = <&flash_default>;
+		pinctrl-1 = <&flash_pwm>;
+		gpios = <0x16 0x10 0x00>, <0x16 0x78 0x00>;
+		gpio-names = "enf", "enm";
+		pwms = <0x5e 0x01 0x963d>;
+		status = "okay";
+	};
+
 	regulator-cam-dovdd {
 		compatible = "regulator-fixed";
 		regulator-name = "cam_dovdd";
@@ -390,6 +401,21 @@
 
 				pins-bus {
 					pinmux = <0xc000 0xc100 0xc200 0xc300 0xc400 0xc500 0xc600 0xc700 0xc800 0xc900 0xca00>;
+				};
+			};
+
+			flash_default: flash-default {
+				phandle = <0x5f>;
+
+				pins {
+					pinmux = <0x1000 0x7800>;
+					output-low;
+				};
+			};
+
+			flash_pwm: flash-pwm {
+				pins {
+					pinmux = <0x7801>;
 				};
 			};
 
@@ -906,6 +932,17 @@
 					};
 				};
 			};
+		};
+
+		pwm@11008000 {
+			compatible = "mediatek,mt6991-pwm";
+			reg = <0x00 0x11008000 0x00 0x1000>;
+			interrupts = <0x00 0x100 0x04 0x00>;
+			clocks = <0x34 0x33>, <0x45 0x05>, <0x45 0x06>, <0x45 0x07>, <0x45 0x08>, <0x45 0x09>;
+			clock-names = "top", "main", "pwm1", "pwm2", "pwm3", "pwm4";
+			#pwm-cells = <0x02>;
+			status = "okay";
+			phandle = <0x5e>;
 		};
 
 		pwm@1100e000 {

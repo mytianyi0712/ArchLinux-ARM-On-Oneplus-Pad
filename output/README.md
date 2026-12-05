@@ -2,7 +2,7 @@
 
 本目录用于存放**当前基线版本**的最终预编译产物（镜像、DTB 与内核模块），方便直接刷机、校验或留作回滚基线。由于二进制文件体积较大，除本说明文件与校验清单外，其余产物均已加入 `.gitignore`，不进入 Git 仓库追踪。
 
-当前基线为 **r237-prodcmd**（2026-12-05：生产 cmdline，去掉 `loglevel=8 ignore_loglevel`、`panic=0` 改 `panic=10`）：`kernel/Image`、`dtb/opd2407-r237-prodcmd.dtb`、`images/boot-r237-prodcmd*.img` 与 `modules/` 下的驱动来自同一棵已上机验收的 7.3.4 树，boot 镜像按槽位分为保留各自 UEFI FD 的两个变体。r236/r235/r224/r221/r220 保留为回滚基线。
+当前基线为 **r238-flash**（2026-12-05：PWM 闪光灯驱动）：`kernel/Image`、`dtb/opd2407-r238-flash.dtb`、`images/boot-r238-flash*.img` 与 `modules/` 下的驱动来自同一棵已上机验收的 7.3.4 树，boot 镜像按槽位分为保留各自 UEFI FD 的两个变体。r237/r236/r235/r224/r221/r220 保留为回滚基线。
 
 > 与 r224 的差异：s2idle 打通（VCP `pm_halt=1`/`pm_reinit=2`、`opd-usb-sleep`、
 > systemd 六单元 `WatchdogSec=0`）、SPMI 2.0 与 PMIC keys 中断、GPU runtime 下电（MFG 供电域）、
@@ -40,6 +40,7 @@ output/
 │   └── opd2407-r220.dtb                  r220 回滚设备树
 ├── modules/                              与当前内核配套的内核模块
 │   ├── audio/  bt/  camera/  core/  display/  gpu/  wifi/
+│   ├── leds/opd-flash.ko                 PWM 闪光灯（LED flash class + V4L2 flash）
 │   ├── sensors/opd-sensors.ko            BMI3xy + STK37660 + MXG4300 IIO 驱动（SCP 引脚 bit-bang）
 │   ├── thermal/lvts_thermal.ko           LVTS 热传感器模块
 │   ├── vcp/mtk-vcp-vdec.ko               VCP V4L2 stateful 解码前端（/dev/video2）
@@ -49,19 +50,22 @@ output/
 
 `SHA256SUMS` 已并入 r237-prodcmd、r236-dock9v 与 r235-s2idle 产物、r224/r221/r220 回滚基线以及 VCP/VDEC 相关产物（`vcp/`、`vaapi/` 与 `images/boot-r223-iommu.img`），`make check` 会一起校验。硬解的调用方式见 [`../docs/vcp-decode.md`](../docs/vcp-decode.md)。
 
-## 当前基线校验和（r237-prodcmd）
+## 当前基线校验和（r238-flash）
 
 | 文件 | SHA256 | 用途 |
 |---|---|---|
 | `kernel/Image` | `ee293905b9f0ff519523ea18e5f7bd6f8f0e162245695f02be1e33b4a106c632` | 内核 Image（45,525,504 B，两槽相同；生产 cmdline） |
-| `dtb/opd2407-r237-prodcmd.dtb` | `5e2657c89be9e75c5f7f9392968b43c7819906c86ed4c6f33e44d9195b4a7bbc` | 64,563 B（与 r236 同一份） |
+| `dtb/opd2407-r238-flash.dtb` | `a00530290ebf98a0e719017f88a5944d4a120f7215debdb364446f289c7dc8de` | 65,231 B（新增 PWM 与闪光灯节点） |
+| `modules/leds/opd-flash.ko` | `818c4e2ec12b9660a382489446d7e4d833b6e08b67660504d3e21e35b25b4439` | 闪光灯，torch/flash + V4L2 flash |
 | `modules/core/opd-mt6375.ko` | `89bd46adff3848c10686441838222e19c4b0b8568fa77992fc2169904897fa98` | charger/OTG，probe 阶段写 14.5 V OVP |
 | `modules/gpu/opd_gpu_pwr.ko` | `10b8ab59f872a509fa86cdb929495f5e08a14d94457253ee9d2a9a6715431105` | GPU runtime 关断 MFG 供电域 |
 | `modules/sensors/opd-sensors.ko` | `72c1c251f94c7a2a968c20b76b6bbd96951cb4365dd88b110101a7fb28e1c096` | BMI3xy IMU + STK37660 ALS + MXG4300 磁力计 |
 | `modules/thermal/lvts_thermal.ko` | `a0519c8e879ac0fc92ea8fc5b11286f3d03d38a4a86fa0aa47cee9228573f111` | 热管理 |
 | `modules/wifi/opd-wifi-dump.ko` | `f3c90d84365e8751c1a12e421e718ef8a7ba71098dd79176d806f14daccb47fb` | 只读 connsys EMI 诊断（`modprobe` 打点后自卸载，不常驻） |
-| `images/boot-r237-prodcmd.img` | `370227f6585e21cc0e2cdff6bd946c73e03f48c3df276bcac7f2f61d7faedc77` | 刷 `boot_b` |
-| `images/boot-r237-prodcmd-a.img` | `4b1d072a7f01765bae52355e88e566c9eb3d9c1e27a0178f81b4b5478d5ec838` | 刷 `boot_a`（已上机验收） |
+| `images/boot-r238-flash.img` | `4540a6408c928c260a06024e9117a31392572512dfa640279d9568e2c45b2761` | 刷 `boot_b` |
+| `images/boot-r238-flash-a.img` | `8268ccbdb51c9dc8d4d887811502ea3acfedbb56739aa795509eeba065c4c663` | 刷 `boot_a`（已上机验收） |
+| `images/boot-r237-prodcmd.img` | `370227f6585e21cc0e2cdff6bd946c73e03f48c3df276bcac7f2f61d7faedc77` | r237 回滚镜像（`boot_b`） |
+| `images/boot-r237-prodcmd-a.img` | `4b1d072a7f01765bae52355e88e566c9eb3d9c1e27a0178f81b4b5478d5ec838` | r237 回滚镜像（`boot_a`） |
 | `images/boot-r236-dock9v.img` | `35fd20edf1087c1c06b64e9bec23e664d21090ebc7a46d78904a7ed0e079f970` | r236 回滚镜像（`boot_b`） |
 | `images/boot-r236-dock9v-a.img` | `18c8d628818a37cb829cd367f45086daefd09ad1d2d006524bdc7b9a22d0a8d8` | r236 回滚镜像（`boot_a`） |
 | `images/boot-r224-audit.img` | `7d67278572b5a84458989520db23483901d270f663ed6db92ade6388ff4b9567` | r224 回滚镜像（`boot_b`） |
