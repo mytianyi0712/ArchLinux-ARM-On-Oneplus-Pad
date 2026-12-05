@@ -27,16 +27,19 @@
 | 内存与 swap | 可用 | `opd-zram.service` 建 4 GiB（上限 RAM 75%）lz4 zram0 并设为优先 swap，内存压力不再直接写 UFS；失败不阻塞启动 |
 | CPU 调度与亲和性 | 可选 | `opd-sched` 按 TOML 白名单绑定 CPU 簇、设置 per-policy 频率范围 / governor / nice / ioprio / sched 策略，默认配置不接管任何进程 |
 | 摄像头 | 部分可用 | 前后摄均可在 libcamera / PipeWire / `plasma-camera` 中以 3264×2448 @ 30 fps 出流并支持自动对焦；色彩尚待标定，暂不支持双摄同时开启 |
-| USB-C 与扩展坞 | 部分可用 | 平板供电模式（source + host）下可正常使用扩展坞键鼠与 NVMe 硬盘；接入 PD 电源切换为 sink + host 时 USB 2.0 端口会失效 |
-| 电池与充电 | 部分可用 | 支持原厂 5 V 充电、ZCV 电量计与 PSCI 关机；9 V PD 与 SuperVOOC 私有快充暂未实现 |
+| USB-C 与扩展坞 | 可用 | source + host 与 sink + host 两种角色下键鼠、读卡器、NVMe 均正常；先插坞后接供电时由 `opd-dock-role` 主动请求 PR_Swap，自动切到坞供电 |
+| 电池与充电 | 可用 | 原厂 5 V、直插 9 V PD 与经扩展坞 9 V PD 均已实测通过（probe 阶段写 14.5 V 输入 OVP）；SuperVOOC 私有快充暂不可用 |
+| 硬件视频解码 | 可用（H.264 ≤ 1080p） | VCP 冷启动、`/dev/video2`；ffmpeg、GStreamer 与 Chromium 均可调用；HEVC/VP9 与 ≥ 4K 仍是缺口 |
+| 硬件视频编码 | 可用（H.264/HEVC ≤ 4K） | `mtk-vcp-venc` 注册 `/dev/video3`（V4L2 M2M），ffmpeg 与 GStreamer 可调用 |
+| 闪光灯 | 可用 | `opd-flash.ko` 接 LED flash class 与 V4L2 flash，torch/flash 可用，700 ms 超时自动关断 |
+| A/B 槽与 OTA | 可用（手动回滚） | `opd-ota` 从系统内写非活动槽、整分区校验并切换；启动后自动标记 successful。自动换槽依赖 bootloader，当前需手动 `rollback` |
 
 ### 当前主要已知问题
 
 - **Wi-Fi 偶发认证失败 / 连上无 IP**：根因是每次启动 ROM 返回的 176 KB EMI 校准负载可能结构有效但校准错误，旧驱动只校验 MCU 响应而无法识别。现已加入校准缓存（`05b`）：健康启动后保存完整负载，后续启动用 `USE_BACKUP 0x02` 恢复、失败回退 `RECAL`；`opd-wifi-doctor` 在失败时删除缓存并最多连续重启 2 次，之后不再干预。详见 [`docs/status.md`](docs/status.md) 与 [`docs/wifi-calibration-cache.md`](docs/wifi-calibration-cache.md)。
-- **扩展坞带 PD 供电时 USB 2.0 失效**：接入带供电的扩展坞触发角色切换后，xHCI 重建会导致 USB 2.0 端口停留在 Polling 状态（USB 3.0 仍可工作），拔掉扩展坞电源即可恢复。
-- **休眠与续航优化**：`mtu3` 在系统休眠时返回 `-EBUSY` 会触发看门狗复位，因此系统层暂时屏蔽了 `suspend`；当前节电手段是 GPU DVFS、LVTS 热节流、空闲 `bl_power` 关背光（`opd-powerkey`）与默认 60 Hz 刷新率，更深的 idle/调压仍在规划中。
-- **相机画质与多路并发**：缺少 `hi846.yaml` 标定配置导致软件 ISP 成像偏绿；受限于 libcamera simple pipeline 单实例机制，前后摄暂不能同时开启；视频录制尚待验证。
-- **硬件视频解码**：VDEC 节点已注册，但 VCP 固件需要在 UEFI 阶段预加载到保留内存中，该部分尚未实现。
+- **休眠与续航优化**：s2idle 已默认可用（含 mtu3/VCP 的挂起与唤醒恢复）；解码会话未关闭时会拒绝挂起，总线径失败可能保留会话直到重启。深 idle（依赖 UEFI PSCI 的 CPU_SUSPEND powerdown）与 DVFSRC 仍是后续工作。
+- **相机画质与多路并发**：缺少 `hi846.yaml` 标定配置，软件 ISP 没有 CCM，成像偏色；受限于 libcamera simple pipeline 单实例机制，前后摄暂不能同时开启。录像可用 `opd-record`（软件 ISP + x264）；相机开流偶有整机复位/零帧，已加 standby 防护与首帧重 arm，根因仍在观察。
+- **硬件视频编解码规格**：H.264 解码到 1080p、编码到 4K；HEVC 解码的若干规格（首帧、4K）与 VP9 仍有缺口，详见 [`docs/vcp-decode.md`](docs/vcp-decode.md)。
 
 更详细的模块验证记录与基线数据请见 [`docs/status.md`](docs/status.md)。
 
@@ -73,7 +76,7 @@
 │   └── tools/          UEFI 构建与镜像辅助脚本
 ├── kernel/
 │   ├── config/         Linux 7.3.4 配置文件
-│   ├── patches/        按子系统拆分的内核补丁系列（01–12）
+│   ├── patches/        按子系统拆分的内核补丁系列（01–17）
 │   ├── drivers/        树外内核模块（相机、GPU、背光、充电、LVTS 探针；touch/ 为停用留档）
 │   └── dts/            OPD2407 设备树、DTB 生成脚本与 OPDL 打包工具
 ├── initramfs/          基于静态 busybox 的内嵌 init 脚本
