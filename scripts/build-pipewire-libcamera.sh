@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the SPA libcamera plugin with the frame-rate / default-size fix.
+# Build the SPA libcamera plugin with the frame-rate and full-FOV size fixes.
 #
 # usage: build-pipewire-libcamera.sh <pipewire-source-tree> [--install]
 #
@@ -11,7 +11,7 @@ set -eu
 SRC=${1:?usage: $0 <pipewire-source-tree> [--install]}
 INSTALL=${2:-}
 HERE=$(cd "$(dirname "$0")" && pwd)
-PATCH=$HERE/../rootfs/patches/pipewire-libcamera/0001-libcamera-source-advertise-framerate.patch
+PATCH=$HERE/../rootfs/patches/pipewire-libcamera/0001-libcamera-source-full-fov.patch
 
 [ -f "$SRC/spa/plugins/libcamera/libcamera-source.cpp" ] || {
 	echo "not a pipewire source tree: $SRC" >&2
