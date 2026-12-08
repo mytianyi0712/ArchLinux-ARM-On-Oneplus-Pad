@@ -23,7 +23,7 @@ typedef void KBUGCHECK_CALLBACK_ROUTINE(PVOID,ULONG);
 static ULONG zone[1024],watchdog[1024]; static ULONG_PTR bugs[5]; static int data_ok=1,registered_ok=1,external_calls; static KBUGCHECK_CALLBACK_ROUTINE *callback;
 static LONG64 InterlockedIncrement64(volatile LONG64*p){return ++*p;} static LONG InterlockedExchange(volatile LONG*p,LONG n){LONG old=*p;*p=n;return old;} static LONG InterlockedCompareExchange(volatile LONG*p,LONG n,LONG cmp){LONG old=*p;if(old==cmp)*p=n;return old;}
 static void KeMemoryBarrier(void){__sync_synchronize();}
-static void* MmMapIoSpaceEx(PHYSICAL_ADDRESS p,size_t n,int flags){external_calls++;(void)n;(void)flags;return p.QuadPart==0x480ae000?zone:watchdog;}
+static void* MmMapIoSpaceEx(PHYSICAL_ADDRESS p,size_t n,int flags){external_calls++;(void)n;(void)flags;return p.QuadPart==0x480ac000?zone:watchdog;}
 static void RtlInitUnicodeString(UNICODE_STRING*s,const wchar_t*p){external_calls++;s->Buffer=p;}
 static void* MmGetSystemRoutineAddress(UNICODE_STRING*s){external_calls++;if(!wcscmp(s->Buffer,L"KiBugCheckData"))return data_ok?bugs:NULL;return (void*)((uintptr_t)bugs-0xb5e1e0);}
 static int MmIsAddressValid(void*p){external_calls++;return p!=NULL;}

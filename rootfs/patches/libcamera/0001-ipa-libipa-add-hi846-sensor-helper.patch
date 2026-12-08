@@ -1,0 +1,29 @@
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index 9457d62..ddd6ca3 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -520,6 +520,24 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("gc08a3", CameraSensorHelperGc08a3)
+ 
++class CameraSensorHelperHi846 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperHi846()
++	{
++		/* Black level deliberately left unset: the soft ISP's BLC
++		 * auto-guesses it per scene.  The downstream gaokun fixed value
++		 * (4096 = 64 at 10 bits) crushed dark scenes to black through
++		 * the software ISP's 8-bit black-level subtraction.
++		 */
++		/* Analogue gain code 0-240 step 8 maps to gain = 1 + code/16
++		 * (gaokun downstream patch model).
++		 */
++		gain_ = AnalogueGainLinear{ 1, 16, 0, 16 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("hi846", CameraSensorHelperHi846)
++
+ class CameraSensorHelperHm1246 : public CameraSensorHelper
+ {
+ public:

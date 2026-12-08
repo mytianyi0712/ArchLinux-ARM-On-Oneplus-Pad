@@ -17,6 +17,7 @@ c4ea3f8d6177c771e96e470aa5395d0e8a6b2553c1ae0ec4a1810ab0c2680e35  ./dtb/opd2407-
 2c55f19bb9ee1ec0148b96f7da8b1d47de81b3311c3bf0920a716fc71cb76a1a  ./dtb/opd2407-r241-venc-icc.dtb
 06ac48e3f41b9ea4840fe6160552ca825fe63fceca526952c9370c2bf6c8911a  ./dtb/opd2407-r242-display-icc.dtb
 c229f0eef0440fd0a1c3caedadf839ba58c608e514cfa465f4823494027d3c5d  ./dtb/opd2407-r243-dvfsrc-start.dtb
+65136d47fceb20ab303237a653722d1a2b60310f6ec2a54b9c216261dda94592  ./dtb/opd2407-r245-thermal-poll.dtb
 e45fc25f202df5cc085bb428d619951e6357a5fd7af95bc658a4c05a10326a34  ./images/Image-r206
 ab7acce55442a5d9e86be71ac99c53975dae745f052ca74c0b26dc4060689fd6  ./images/Image-r224-audit
 9113184e1d3ff2228743fc420b3258993b3b2589ace4b159f3fd8215307b6e0b  ./images/Image-r228-f3
@@ -27,6 +28,10 @@ ab7acce55442a5d9e86be71ac99c53975dae745f052ca74c0b26dc4060689fd6  ./images/Image
 10d1b63acf815398b36da235071211bb66d2068272f725eb674e2b6142505e7e  ./images/SILICIUM_UEFI-opd2407-r241-venc-icc.fd
 10d1b63acf815398b36da235071211bb66d2068272f725eb674e2b6142505e7e  ./images/SILICIUM_UEFI-opd2407-r242-display-icc.fd
 10d1b63acf815398b36da235071211bb66d2068272f725eb674e2b6142505e7e  ./images/SILICIUM_UEFI-opd2407-r243-dvfsrc-start.fd
+27f1c4d7e29f644b856cbcc7cf2268994a9e28f5e6a2248b08db85c289f70db7  ./images/SILICIUM_UEFI-opd2407-r246-auditfix.fd
+2f1370ced328d815d5fc894e5f3dce534d3b1519b1658c8a1a3b477d8ed79af0  ./images/SILICIUM_UEFI-opd2407-r247-builddate.fd
+a3a538b09a6a02608fe68ad4be84e557b1efc6d7be0b398eb5aff840b17b4afd  ./images/SILICIUM_UEFI-opd2407-r248-type32.fd
+54dad5331f89fd29c304ac887e82212b0aa0c541ea13b107581c5e58621e5614  ./images/SILICIUM_UEFI-opd2407-r249-auditround3.fd
 7c030d2e0e3aa1de19ac77e61ffc50812bc3ab5b675c640b4341cf190885c354  ./images/boot-r220-larb29.img
 cb66dd5e2c5c3b191d0d1de7756dd1a93f40d36ecc7b7c4c1293bcf414cc42dc  ./images/boot-r221-thermal-a.img
 02298b6f23cbdec9ea618485a2af92cf66e3b973cafdfb1fa1e4e22038435664  ./images/boot-r221-thermal.img
@@ -57,6 +62,13 @@ f3e5a40049d58fdcdde94b0b591147a73dfd1c9ab61e3ef85cb36a77f0c57061  ./images/boot-
 f3e5a40049d58fdcdde94b0b591147a73dfd1c9ab61e3ef85cb36a77f0c57061  ./images/boot-r242-display-icc.img
 3bec60de736f8183409e2dd4d4e2ee9708fdf153d0fca0a5d51b06d371203d67  ./images/boot-r243-dvfsrc-start-a.img
 3bec60de736f8183409e2dd4d4e2ee9708fdf153d0fca0a5d51b06d371203d67  ./images/boot-r243-dvfsrc-start.img
+f6d1502719338afff6bf297042f7538a56973b6f7a5421b0c15494a118d18412  ./images/boot-r244-vdec-opp-a.img
+5e534a83adeca1734ef3014b1243f7659c77d6ed28e2955d5532816e47ba7656  ./images/boot-r245-thermal-poll-a.img
+ed2d4b43b27ab8082f693e1573ce213958f109846dc502f401855a5987a782aa  ./images/boot-r246-sc8547-i2c-a.img
+55eb968ec22dc82590b8b5aa04ad95e72ce3f786a1a332f94f29ecf78a8560d9  ./images/boot-r246-uefi-auditfix.img
+7fef433d3e7608876e41c0f6ad88e214f51247eff62685f9e42559334b66e422  ./images/boot-r247-uefi-builddate.img
+2d586fdbd681bb11df190323ee4a4b3addf892336853541ead248fb05eda3c50  ./images/boot-r248-uefi-type32.img
+05e7f91256c5e471cafc3e956720773e9b1976b6f9dba6511e84ee1e63091cb5  ./images/boot-r249-uefi-auditround3.img
 a4db9d2264478d49cc8f83b5ab3c926aa5871f1afbc006ae13c9c3ae057a4e62  ./kernel/Image
 f127f1922a42ab0b049cc9bb193966953079529f2725fd4d48cc24b3e008fc98  ./modules/audio/mt6897-mt6368.ko
 3a7ebf5413e5dff804787512b0f339c3f316535dde5aa3f7ec09c9d27616aacd  ./modules/audio/snd-compress.ko
@@ -80,10 +92,10 @@ af24fac610c74fa9749f07451800b0207d484858a40d80db8c7f1d95d7995c6f  ./modules/core
 565448fc4703bd966756a7c38debbb82d4439b045503e1aa80ccf9890df91d87  ./modules/core/icc-emi.ko
 e6c58a188d144a2df880fdd42321175a1ab90092fc7d3b78779febe6773020b2  ./modules/core/mt8196.ko
 f2e2b69d63a5947a997d6f35f0254b3bf525661c4511a01079bce95a66621623  ./modules/core/mtk-dvfsrc-regulator.ko
-f9ba1a9c0cf2921b93cbdd283194a9f33f9f508eaba7b0cc96b9d16092931fff  ./modules/core/mtk-dvfsrc.ko
+0f22040f2975fb4bc0f77e70cd64433a9f4010543d435426e15444e1a080d935  ./modules/core/mtk-dvfsrc.ko
 bd58c9904170407acd54bfd80aee419630213be4fce394a8e18937e6df7eb970  ./modules/core/mtk-spmi-keys-r233-spmi.ko
 f261cd22c1c6254c93b223a1ec36ce5542a140bee0f35f201d73ab7a6fd27e88  ./modules/core/opd-ktz8866-bl.ko
-05f61a3d93b1a6e6ffb3692b03ff1b6dfeafdd44ccbef4315451d953ff5ee6a7  ./modules/core/opd-mt6375.ko
+7636a3a0f2de016da280f1524f65837d802d16d208aad1d8b0b1d2b36c1e723a  ./modules/core/opd-mt6375.ko
 7a78d4b5168fca2671dff05451d0919deeee89c648125208806aa8f58f190aa9  ./modules/core/system_heap.ko
 1492fa37b027e08844a0c87ce995407d8537d0148f9e9a248ce69e79f02f6ecf  ./modules/core/uinput.ko
 700231ae5c20473829a563238eb9788fbd114e589057bc6339d36482651292ea  ./modules/core/zram.ko

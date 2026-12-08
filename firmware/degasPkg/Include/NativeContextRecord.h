@@ -1,12 +1,17 @@
-// BSP-owned record in the existing retained ramoops slot30. The Android
-// one-shot flag at +F00 is outside these 512 bytes and is never touched.
+// BSP-owned record in its own retained ramoops page (slot29), immediately
+// below the AP journal page. Every write stays inside these 512 bytes.
 #ifndef DEGAS_NATIVE_CONTEXT_RECORD_H
 #define DEGAS_NATIVE_CONTEXT_RECORD_H
 #include "NativeContextIdentity.h"
 STATIC UINT64 mNativeSequence;
 STATIC UINT64 mNativeAccessPage,mNativeAccessPar;
+// Private page: the 4 KiB ramoops zone base 0x480ae000 is owned by the AP
+// journal (DGAPJ001), which rewrites all 4096 bytes on every publish. The
+// 512-byte native record therefore uses its own page, freed from the same
+// unused ramoops record window (0x48090000..0x480ae000) and reserved in
+// MemoryMapLib. Decoders locate the record by its NCTX0001 magic.
 #ifndef DEGAS_NATIVE_RECORD_ADDRESS
-#define DEGAS_NATIVE_RECORD_ADDRESS 0x480ae000ULL
+#define DEGAS_NATIVE_RECORD_ADDRESS 0x480ad000ULL
 #endif
 STATIC CONST UINT8 mNativeRecordMagic[8]={'N','C','T','X','0','0','0','1'};
 STATIC UINT32 DctxCrc(CONST UINT8 *P,UINTN N){

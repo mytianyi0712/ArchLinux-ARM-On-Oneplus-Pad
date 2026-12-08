@@ -69,14 +69,19 @@ index b7f5ecc..a592250 100644
  
    //
    // DXE core uses this callback for the EFI timer tick. The DXE core uses locks
-@@ -430,6 +436,11 @@ TimerInitialize (
+@@ -430,6 +436,16 @@ TimerInitialize (
                    );
    ASSERT_EFI_ERROR (Status);
  
 +#if OP12_WINDOWS_BOOT && defined(MDE_CPU_AARCH64)
++  // The probe protocol is diagnostic only. Returning here would leave the
++  // architectural timer masked, so the platform would boot with no timer
++  // interrupt at all; log and continue instead.
 +  Status = gBS->InstallProtocolInterface (&Handle, &mOp12TimerProbeGuid,
 +                                         EFI_NATIVE_INTERFACE, &mOp12TimerProbe);
-+  if (EFI_ERROR(Status)) return Status;
++  if (EFI_ERROR(Status)) {
++    DEBUG ((DEBUG_ERROR, "OP12 timer probe: install failed %r\n", Status));
++  }
 +#endif
    // Everything is ready, unmask and enable timer interrupts
    TimerCtrlReg = ARM_ARCH_TIMER_ENABLE;

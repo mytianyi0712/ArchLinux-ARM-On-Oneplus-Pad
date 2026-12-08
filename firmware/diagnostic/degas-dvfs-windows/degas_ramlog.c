@@ -49,7 +49,8 @@ VOID DegasRamMark(ULONG Stage,ULONG Event,ULONG_PTR Context){
 }
 NTSTATUS DegasRamInitialize(VOID){
  PHYSICAL_ADDRESS pa;UNICODE_STRING name;
- pa.QuadPart=0x480ae000;gZone=(volatile ULONG*)MmMapIoSpaceEx(pa,4096,PAGE_READWRITE|PAGE_NOCACHE);
+ pa.QuadPart=0x480ac000; /* dedicated DVFS page; the AP journal owns 0x480ae000 */
+ gZone=(volatile ULONG*)MmMapIoSpaceEx(pa,4096,PAGE_READWRITE|PAGE_NOCACHE);
  if(!gZone)return STATUS_INSUFFICIENT_RESOURCES;
  RtlInitUnicodeString(&name,L"KiBugCheckData");gBugData=(volatile ULONG_PTR*)MmGetSystemRoutineAddress(&name);
  RtlInitUnicodeString(&name,L"KeBugCheckEx");gBugEx=MmGetSystemRoutineAddress(&name);

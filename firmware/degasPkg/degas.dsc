@@ -62,6 +62,14 @@
  gEfiMdeModulePkgTokenSpaceGuid.PcdSmbiosVersion|0x0306
  gEfiMdeModulePkgTokenSpaceGuid.PcdSmbiosDocRev|0
  gEfiMdeModulePkgTokenSpaceGuid.PcdSmbiosEntryPointProvideMethod|0x3
+ # Silicium SMBIOS identity PCDs. DegasSmbios publishes Type0/1/2/3 itself, but
+ # these are what any SmbiosMisc/Silicium consumer falls back to; without them
+ # the tree inherits the donor board's Xiaomi/POCO strings.
+ gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemManufacturer|"OnePlus"
+ gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemModel|"OnePlus Pad (OPD2407)"
+ gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemRetailModel|"OPD2407"
+ gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemRetailSku|"OP615AL1"
+ gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemBoardModel|"OPD2407"
  gArmTokenSpaceGuid.PcdGicDistributorBase|0x0c400000
  gArmTokenSpaceGuid.PcdGicRedistributorsBase|0x0c440000
  gArmTokenSpaceGuid.PcdArmArchTimerSecIntrNum|29

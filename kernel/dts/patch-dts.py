@@ -313,17 +313,22 @@ def build_thermal_nodes():
         out.append("")
 
     out.append("\tthermal-zones {")
+    # MCU LVTS (CPU) and GPU LVTS zones poll instead of relying on their
+    # interrupt: on this hardware the MCU LVTS IRQ does not fire under load
+    # (and the GPU LVTS IRQ never fires at all), so with polling-delay=0 the
+    # governor never sees a real temperature and never throttles.  Poll at the
+    # same 1000 ms the AP LVTS zones already use.
     for cluster in range(1, 5):
         for sensor in range(4):
             dt_id = (cluster - 1) * 4 + sensor
-            zone(MCU_ZONE_NAMES[dt_id], PH_LVTS_MCU, dt_id, 0,
+            zone(MCU_ZONE_NAMES[dt_id], PH_LVTS_MCU, dt_id, 1000,
                  MCU_COOLING.get(dt_id))
     for cluster in range(5, 8):
         for sensor in range(4):
             dt_id = (cluster - 5) * 4 + sensor
             zone(AP_ZONE_NAMES[dt_id], PH_LVTS_AP, dt_id, 1000, None)
     for dt_id in range(2):
-        zone(GPU_ZONE_NAMES[dt_id], PH_LVTS_GPU, dt_id, 0,
+        zone(GPU_ZONE_NAMES[dt_id], PH_LVTS_GPU, dt_id, 1000,
              GPU_COOLING.get(dt_id))
     out.append("\t};")
     out.append("")

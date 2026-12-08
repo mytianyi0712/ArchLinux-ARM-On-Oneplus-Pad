@@ -5,6 +5,11 @@
 #include <Library/SerialPortLib.h>
 #include "ApJournalIdentity.h"
 #define DEGAS_APJ_BASE 0x480ae000ULL
+// Retained 4 KiB pages carved out of the unused ramoops record window
+// (0x48090000..0x480ae000). Every writer therefore owns a whole page: the AP
+// journal rewrites all 4096 bytes of 0x480ae000 and must not share it.
+#define DEGAS_DVFS_BASE 0x480ac000ULL
+#define DEGAS_NATIVE_BASE 0x480ad000ULL
 #define DEGAS_APJ_WORDS 1024U
 #define DEGAS_APJ_PAYLOAD 0x7f4U
 #define DEGAS_APJ_SOURCE_HASH 1U

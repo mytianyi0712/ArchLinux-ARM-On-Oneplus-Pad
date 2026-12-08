@@ -1,0 +1,131 @@
+# OPD2407 Linux 7.3.4 patch series: 24-dvfsrc-vote-start-panic
+#
+# Two MT6897 DVFSRC fixes modelled on the vendor mtk-dvfsrc-start reference
+# (kernel_modules_mt6897 .../drivers/soc/mediatek/mtk-dvfsrc-start.c):
+#
+#  1. START is no longer a blind fixed delay.  The first ICC/regulator/OPP
+#     vote (mtk_dvfsrc_send_request) releases the INIT high-OPP lock right
+#     away: a vote proves a consumer exists, and the board-reset risk was
+#     START with zero voters.  The mediatek,dvfsrc-start-delay-ms delayed
+#     work stays as the no-vote fallback; a failed START SMC clears the
+#     started flag so the fallback can retry.
+#  2. panic + die notifiers send VCOREFS_SMC_CMD_PAUSE_ENABLE (SMC cmd 0x21,
+#     arg 1) once on the first exception, freezing DVFSRC OPP switching
+#     during a panic/oops so the crash dump is not disturbed by an in-flight
+#     voltage change.
+--- a/drivers/soc/mediatek/mtk-dvfsrc.c
++++ b/drivers/soc/mediatek/mtk-dvfsrc.c
+@@ -9,9 +9,11 @@
+ #include <linux/bitfield.h>
+ #include <linux/clk.h>
+ #include <linux/iopoll.h>
++#include <linux/kdebug.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/of_platform.h>
++#include <linux/panic_notifier.h>
+ #include <linux/platform_device.h>
+ #include <linux/soc/mediatek/dvfsrc.h>
+ #include <linux/soc/mediatek/mtk_sip_svc.h>
+@@ -56,6 +58,7 @@
+ 
+ #define MTK_SIP_DVFSRC_INIT		0x0
+ #define MTK_SIP_DVFSRC_START		0x1
++#define VCOREFS_SMC_CMD_PAUSE_ENABLE	0x21
+ 
+ enum mtk_dvfsrc_bw_type {
+ 	DVFSRC_BW_AVG,
+@@ -86,6 +89,7 @@
+ 	void __iomem *regs;
+ 	int dram_type;
+ 	struct delayed_work start_work;
++	bool started;
+ };
+ 
+ struct dvfsrc_soc_data {
+@@ -572,6 +576,49 @@
+ 	dvfsrc_writel(dvfsrc, DVFSRC_SW_REQ, val);
+ }
+ 
++static void mtk_dvfsrc_try_start(struct mtk_dvfsrc *dvfsrc, const char *why)
++{
++	struct arm_smccc_res ares;
++
++	if (dvfsrc->started)
++		return;
++
++	dvfsrc->started = true;
++	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_START,
++		      0, 0, 0, 0, 0, 0, &ares);
++	if (ares.a0 & BIT(0)) {
++		dvfsrc->started = false;
++		dev_err(dvfsrc->dev, "Cannot start DVFSRC (%s): %lu\n",
++			why, ares.a0);
++	} else {
++		dev_info(dvfsrc->dev, "DVFSRC START sent (%s)\n", why);
++	}
++}
++
++static int dvfsrc_panic_pause(struct notifier_block *this, unsigned long event,
++			      void *ptr)
++{
++	static atomic_t first_exception = ATOMIC_INIT(0);
++	struct arm_smccc_res ares;
++
++	if (atomic_cmpxchg(&first_exception, 0, 1) != 0)
++		return NOTIFY_DONE;
++
++	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL,
++		      VCOREFS_SMC_CMD_PAUSE_ENABLE, 1, 0, 0, 0, 0, 0, &ares);
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block dvfsrc_panic_blk = {
++	.notifier_call = dvfsrc_panic_pause,
++	.priority = INT_MAX,
++};
++
++static struct notifier_block dvfsrc_die_blk = {
++	.notifier_call = dvfsrc_panic_pause,
++	.priority = INT_MAX,
++};
++
+ int mtk_dvfsrc_send_request(const struct device *dev, u32 cmd, u64 data)
+ {
+ 	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+@@ -580,6 +627,9 @@
+ 
+ 	dev_dbg(dvfsrc->dev, "cmd: %d, data: %llu\n", cmd, data);
+ 
++	if (dvfsrc->dvd->no_start)
++		mtk_dvfsrc_try_start(dvfsrc, "first vote");
++
+ 	switch (cmd) {
+ 	case MTK_DVFSRC_CMD_BW:
+ 		dvfsrc->dvd->set_dram_bw(dvfsrc, data);
+@@ -666,14 +716,8 @@
+ {
+ 	struct mtk_dvfsrc *dvfsrc = container_of(work, struct mtk_dvfsrc,
+ 						 start_work.work);
+-	struct arm_smccc_res ares;
+ 
+-	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_START,
+-		      0, 0, 0, 0, 0, 0, &ares);
+-	if (ares.a0 & BIT(0))
+-		dev_err(dvfsrc->dev, "Cannot start DVFSRC: %lu\n", ares.a0);
+-	else
+-		dev_info(dvfsrc->dev, "DVFSRC START sent after delayed work\n");
++	mtk_dvfsrc_try_start(dvfsrc, "delayed fallback");
+ }
+ 
+ static int mtk_dvfsrc_probe(struct platform_device *pdev)
+@@ -728,6 +772,9 @@
+ 	if (ret)
+ 		return dev_err_probe(&pdev->dev, ret, "Failed to populate child devices\n");
+ 
++	atomic_notifier_chain_register(&panic_notifier_list, &dvfsrc_panic_blk);
++	register_die_notifier(&dvfsrc_die_blk);
++
+ 	/*
+ 	 * Vendor keeps the INIT-time high-OPP lock until late_initcall, after
+ 	 * regulator/ICC/devfreq consumers exist.  MT6897 currently stays in this

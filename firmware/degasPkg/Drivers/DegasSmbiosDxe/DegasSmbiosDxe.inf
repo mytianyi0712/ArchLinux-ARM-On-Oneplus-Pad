@@ -13,6 +13,7 @@
  UefiBootServicesTableLib
  BaseLib
  BaseMemoryLib
+ MemoryAllocationLib
  DebugLib
 [Protocols]
  gEfiSmbiosProtocolGuid

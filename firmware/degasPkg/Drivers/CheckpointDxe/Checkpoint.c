@@ -313,6 +313,10 @@ STATIC EFI_STATUS UfsEnableTest(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop,BOOLEAN SpeedO
    DescOk=UfsDeviceDescriptor();
    DEBUG((DEBUG_ERROR,"DEGAS UFS DESCRIPTOR retry=%u ok=%u\n",(UINT32)Retry,DescOk));
   }
+  // A retried descriptor must still walk the rest of the chain: without this the
+  // whole probe (capacity -> high speed -> GPT) is skipped and boot is refused
+  // for good, with the diag label blaming a CAPACITY step that never ran.
+  if(DescOk){mUfsDiagStage=9;Label(Gop,1690,"UFS CAPACITY");CapacityOk=UfsCapacityProbe();}
  }
   if(CapacityOk){mUfsDiagStage=10;Label(Gop,1690,"UFS HIGH SPEED");HsOk=UfsHighSpeed();}
    if(HsOk){mUfsDiagStage=11;Label(Gop,1690,"UFS READ GPT");ProbeOk=UfsReadProbe();
@@ -531,8 +535,12 @@ STATIC EFI_STATUS EFIAPI UfsBootLinux(DEGAS_UFS_BOOT_PROTOCOL *This,
   BootStage(Gop,9);
  Done:
   if(Image!=NULL){Cleanup=gBS->UnloadImage(Image);DEBUG((DEBUG_ERROR,"DEGAS LINUX unload=%r\n",Cleanup));}
-  if(OldFdt!=NULL){Cleanup=gBS->InstallConfigurationTable(&gFdtTableGuid,OldFdt);
-   DEBUG((DEBUG_ERROR,"DEGAS LINUX fdt restore=%r\n",Cleanup));}
+  // The published FDT is about to be freed, so the configuration table must stop
+  // pointing at it.  With no previous entry (first boot after a flash) the old
+  // guard skipped the restore and left freed pages installed as the FDT.
+  if(Dtb!=NULL){
+   Cleanup=gBS->InstallConfigurationTable(&gFdtTableGuid,OldFdt);
+   DEBUG((DEBUG_ERROR,"DEGAS LINUX fdt restore=%r%s\n",Cleanup,OldFdt==NULL?" (entry removed)":""));}
   if(Kernel!=NULL)FreePages(Kernel,EFI_SIZE_TO_PAGES(KernelRead));
   if(Dtb!=NULL)FreePages(Dtb,EFI_SIZE_TO_PAGES(DtbRead));
   if(Tail!=NULL)FreePages(Tail,1);
@@ -574,20 +582,35 @@ STATIC EFI_STATUS EFIAPI UfsBootReport(DEGAS_UFS_BOOT_PROTOCOL *This,
   AsciiSPrint(Text,sizeof(Text),"UFS CLEANUP %016lx",(UINT64)mUfsDiagCleanupStatus);Label(Gop,1275,Text);
   UfsBlockIoReport(Gop);
   {
-    UINTN Seconds,HoldSeconds=EFI_ERROR(Status)?30:10;
+    // Bounded on-screen capture only: the UFS operation is already done, so a
+    // long busy-wait would just burn 10 s (success) or 30 s (failure) of every
+    // boot. Any key press ends it immediately.
+#ifndef DEGAS_UFS_BOOT_HOLD_SECONDS
+#define DEGAS_UFS_BOOT_HOLD_SECONDS 2
+#endif
+    UINTN Seconds,HoldSeconds;
     BOOLEAN PreviousBudgetActive=mBootBudgetActive;
     UINT64 PreviousBudgetStart=mBootBudgetStart;
     UINT64 HoldStart=GetPerformanceCounter();
-    // The UFS operation is complete; keep the watchdog fed during the bounded
-    // capture window even if the probe budget has expired.
-    mBootBudgetActive=FALSE;
-    for(Seconds=0;Seconds<HoldSeconds;Seconds++){
-      BootWatchdogFeed();
-      MicroSecondDelay(1000000);
+    HoldSeconds=(UINTN)DEGAS_UFS_BOOT_HOLD_SECONDS;if(EFI_ERROR(Status))HoldSeconds*=3;
+    if(HoldSeconds){
+      // The UFS operation is complete; keep the watchdog fed during the bounded
+      // capture window even if the probe budget has expired.
+      mBootBudgetActive=FALSE;
+      for(Seconds=0;Seconds<HoldSeconds;Seconds++){
+        BootWatchdogFeed();
+        if(gST->ConIn!=NULL){
+          // ReadKeyStroke with an empty queue returns EFI_NOT_READY: a
+          // non-blocking "is there a key" that this protocol always provides.
+          EFI_INPUT_KEY Key;
+          if(!EFI_ERROR(gST->ConIn->ReadKeyStroke(gST->ConIn,&Key)))break;
+        }
+        MicroSecondDelay(1000000);
+      }
+      mBootBudgetActive=PreviousBudgetActive;
+      mBootBudgetStart=PreviousBudgetActive ?
+        PreviousBudgetStart+(GetPerformanceCounter()-HoldStart) : PreviousBudgetStart;
     }
-    mBootBudgetActive=PreviousBudgetActive;
-    mBootBudgetStart=PreviousBudgetActive ?
-      PreviousBudgetStart+(GetPerformanceCounter()-HoldStart) : PreviousBudgetStart;
   }
   return EFI_SUCCESS;
 }

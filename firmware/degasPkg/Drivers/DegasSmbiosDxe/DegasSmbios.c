@@ -134,11 +134,12 @@ EFI_STATUS EFIAPI DegasSmbiosEntry(EFI_HANDLE Parent,EFI_SYSTEM_TABLE *SystemTab
    if(Mem!=NULL)FreePool(Mem);
   }
   if(runs==0){
-   // Memory-map query unavailable: keep one conservative record limited to the
-   // first conventional RAM window rather than a whole-RAM claim.
-   Map.ExtendedStartingAddress=0x40000000;Map.ExtendedEndingAddress=0x443fffffULL;
-   RECORD(Map,sizeof(Map),19,0x2100,NULL,0);
-   DEBUG((DEBUG_ERROR,"OPD2407 SMBIOS type19 fallback first_window\n"));
+   // Memory-map query unavailable: publish no Type19 at all. 0x40000000..
+   // 0x443fffff is not one conventional run - it holds the Reserved wrapper, the
+   // UEFI stack and the DXE heap (MemoryMapLib.c) - so claiming it as usable
+   // memory invites an OS to hand live firmware pages to a driver.  Type16/17
+   // still describe the installed physical memory.
+   DEBUG((DEBUG_ERROR,"OPD2407 SMBIOS type19 unavailable, record omitted\n"));
   }
  }
  RECORD(Boot,sizeof(Boot),32,0x2020,NULL,0);

@@ -569,8 +569,9 @@ CreateFrameBufferConfig (IN EFI_PHYSICAL_ADDRESS BaseAddress)
 VOID
 FreeMemoryBuffers ()
 {
-  // Free Buffer
-  if (mFrameBuffer.Mode->Info != NULL) {
+  // Mode is NULL when the Mode allocation itself failed: check it before the
+  // dereference, the old order faulted on address 0x10 during driver cleanup.
+  if (mFrameBuffer.Mode != NULL && mFrameBuffer.Mode->Info != NULL) {
     gBS->FreePool (mFrameBuffer.Mode->Info);
   }
 
@@ -650,8 +651,10 @@ RegisterFrameBuffer (
   Status = gBS->InstallMultipleProtocolInterfaces (&ImageHandle, &gEfiDevicePathProtocolGuid, &DisplayDevicePath, &gEfiGraphicsOutputProtocolGuid, &mFrameBuffer,
     &mDegasDisplayRefreshGuid,&mDegasDisplayRefresh,NULL);
   if (EFI_ERROR (Status)) {
+    // Do not report success: DXE would keep a driver that installed no
+    // GraphicsOutput protocol, and BDS/the loader would boot with no console.
     DEBUG ((EFI_D_ERROR, "Failed to Register GOP Protocol!\n"));
-    ASSERT_EFI_ERROR (Status);
+    goto cleanup;
   }
 
   return EFI_SUCCESS;

@@ -58,6 +58,36 @@ size=$(stat -c%s "$IMG")
     exit 1
 }
 
+# 1c) Decompress the arena and check the firmware volume the bootloader will
+#     actually execute: 2 MiB gop65 loader + 2 MiB FD with a valid _FVH header
+#     and header checksum.  A garbage arena still has a plausible size, so the
+#     size/magic checks alone cannot catch it.
+python3 - "$IMG" <<'PYCHECK' || { echo "refusing: UEFI arena failed validation" >&2; exit 1; }
+import struct, sys, zlib
+img = open(sys.argv[1], "rb").read()
+klen = struct.unpack_from("<I", img, 8)[0]
+obj = zlib.decompressobj(16 + zlib.MAX_WBITS)
+try:
+    arena = obj.decompress(img[0x1000:0x1000 + klen])
+except Exception as exc:
+    sys.exit("gzip arena does not decompress: %s" % exc)
+if not obj.eof:
+    sys.exit("gzip arena is truncated (header kernel_size=%d does not cover the stream)" % klen)
+if len(arena) != 0x400000:
+    sys.exit("arena expands to %#x bytes, expected 0x400000" % len(arena))
+fd = arena[0x200000:]
+if fd[40:44] != b"_FVH":
+    sys.exit("no EFI_FIRMWARE_VOLUME_HEADER at arena+0x200000")
+fvlen = struct.unpack_from("<Q", fd, 32)[0]
+hdrlen = struct.unpack_from("<H", fd, 48)[0]
+if fvlen != 0x200000 or hdrlen < 56 or hdrlen > 0x1000:
+    sys.exit("FV header claims FvLength=%#x HeaderLength=%#x" % (fvlen, hdrlen))
+if sum(struct.unpack_from("<%dH" % (hdrlen // 2), fd, 0)) & 0xFFFF != 0:
+    sys.exit("FV header checksum is wrong")
+print("arena ok: loader sha256 %s, FD _FVH FvLength 0x%x" %
+      (__import__("hashlib").sha256(arena[:0x200000]).hexdigest()[:16], fvlen))
+PYCHECK
+
 # 2) OPDL table: magic, version, and the Image/DTB ranges must be sane and
 #    inside the 64 MiB image.  These are the fields the firmware reads.
 [ "$(bytes_at $OPDL_OFFSET 4)" = "OPDL" ] || {

@@ -1,6 +1,10 @@
 // Read-only transport: fDeviceInit, READ CAPACITY(16), bounded READ(10) on LUN2.
 // The only write-like query is transient fDeviceInit; no block-write command.
 #include "UfsReadCommand.h"
+// Device-reported capacity, filled by UfsCapacityProbe() before any GPT read.
+// DEGAS_UFS_LAST_LBA stays as the bootable-media sanity bound and as the
+// fallback when the capacity command cannot be consumed.
+STATIC UINT64 mUfsLastLba=DEGAS_UFS_LAST_LBA;
 STATIC BOOLEAN UfsProbePacket(CONST UINT8 *Packet,UINT32 Bytes){
  volatile UINT32 *T=(volatile UINT32 *)(UINTN)0x44470000;
  volatile UINT8 *C=(volatile UINT8 *)(UINTN)0x44471000;
@@ -56,16 +60,18 @@ STATIC BOOLEAN UfsCapacityProbe(VOID){
  UINT8 V=1,Q[32]={0};UINTN I;UINT64 Last=0;UINT32 Block;
  volatile UINT8 *R=(volatile UINT8 *)(UINTN)0x44471080;
  volatile UINT8 *D=(volatile UINT8 *)(UINTN)0x44472000;
+ mUfsCapStage=1;
  if(!UfsInitFlag(6,0x60,&V))return FALSE;
  for(I=0;I<20;I++){
   if(!UfsInitFlag(5,(UINT8)(0x61+I),&V))return FALSE;
   if(V==0)break;MicroSecondDelay(10000);
  }
  if(V){DEBUG((DEBUG_ERROR,"DEGAS UFS INITFLAG not cleared\n"));return FALSE;}
+ mUfsCapStage=2;
  Q[0]=1;Q[1]=0x40;Q[2]=2;Q[15]=32;Q[16]=0x9e;Q[17]=0x10;Q[29]=32;
  for(I=0;I<3;I++){
   UINT32 SenseLen,DataLen,Residual;UINT8 Key=0xff,Asc=0xff,Ascq=0xff;
-  Q[3]=(UINT8)(0x80+I);
+  Q[3]=(UINT8)(0x80+I);mUfsCapStage=(UINT32)(3+I);
   if(!UfsProbePacket(Q,32))return FALSE;
   DEBUG((DEBUG_ERROR,"DEGAS UFS CAPACITY response type=%02x tag=%02x resp=%02x scsi=%02x flags=%02x\n",R[0],R[3],R[6],R[7],R[1]));
   if(R[0]!=0x21 || R[2]!=2 || R[3]!=Q[3] || R[6]>1 || R[8])return FALSE;
@@ -82,8 +88,17 @@ STATIC BOOLEAN UfsCapacityProbe(VOID){
   if(Key!=6)return FALSE; // Only consume bounded power-on Unit Attention.
  }
  if(I==3 || R[10] || R[11])return FALSE;
+ mUfsCapStage=7;
  for(I=0;I<8;I++)Last=(Last<<8)|D[I];
  Block=((UINT32)D[8]<<24)|((UINT32)D[9]<<16)|((UINT32)D[10]<<8)|D[11];
- DEBUG((DEBUG_ERROR,"DEGAS UFS CAPACITY lun=2 last=%Lx block=%u expected_last=03b95fff expected_block=4096\n",Last,Block));
- return Last==0x03b95fff && Block==4096;
+ DEBUG((DEBUG_ERROR,"DEGAS UFS CAPACITY lun=2 last=%Lx block=%u sanity_last=%Lx block=4096\n",Last,Block,(UINT64)DEGAS_UFS_LAST_LBA));
+ // The logical block size is load-bearing for every offset below and for the
+ // 4096-byte GPT entries; the device identity itself is not.
+ mUfsCapStage=8;
+ if(Block!=4096 || Last<0x00100000ULL || Last>0x40000000ULL)return FALSE;
+ mUfsLastLba=Last;
+ if(Last!=(UINT64)DEGAS_UFS_LAST_LBA)
+  DEBUG((DEBUG_ERROR,"DEGAS UFS CAPACITY differs from boot media snapshot last=%Lx snapshot=%Lx using device\n",
+    Last,(UINT64)DEGAS_UFS_LAST_LBA));
+ return TRUE;
 }

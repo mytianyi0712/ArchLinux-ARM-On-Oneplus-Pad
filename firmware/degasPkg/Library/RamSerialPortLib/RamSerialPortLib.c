@@ -63,7 +63,11 @@ SerialPortWrite (
   // preemption on this single-CPU platform; never enable an initially masked IRQ.
   InterruptsEnabled=SaveAndDisableInterrupts();
   if (H[0]!=0x43474244 || H[1]>=Cap || H[2]>Cap) {
-    SetInterruptState(InterruptsEnabled);return 0;
+    // Fresh device, wiped ramoops page or a foreign header layout: format our
+    // own empty ring instead of silently dropping every firmware log line.
+    // The kernel re-formats the zone on boot, and the pages stay inside the
+    // {"Ramoops",0x480af000,0x40000} reserved span.
+    H[1]=0;H[2]=0;MemoryFence();H[0]=0x43474244;
   }
   Pos=H[1]; Size=H[2];
   for(UINTN I=0;I<NumberOfBytes;I++){D[Pos]=Buffer[I];Pos++;if(Pos==Cap)Pos=0;if(Size<Cap)Size++;}

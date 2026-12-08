@@ -10,6 +10,19 @@ STATIC DEGAS_DISPLAY_REFRESH_PROTOCOL *mWindowsDisplayRefresh;
 STATIC BOOLEAN mWindowsEbsEntered;
 STATIC BOOLEAN mWindowsPreExitFrameShown;
 #include "NativeContextBoot.h"
+STATIC EFI_HANDLE mSavedConsoleOutHandle,mSavedStdErrHandle;
+STATIC EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *mSavedConOut,*mSavedStdErr;
+STATIC BOOLEAN mConsoleOverridden;
+// The override is diagnostic: the firmware's own console is put back whenever
+// boot returns to BDS so no later component inherits a dangling handle.
+STATIC VOID WindowsConsoleRestore(VOID){
+ if(!mConsoleOverridden)return;
+ gST->ConsoleOutHandle=mSavedConsoleOutHandle;gST->ConOut=mSavedConOut;
+ gST->StandardErrorHandle=mSavedStdErrHandle;gST->StdErr=mSavedStdErr;
+ gST->Hdr.CRC32=0;
+ gBS->CalculateCrc32(gST,gST->Hdr.HeaderSize,&gST->Hdr.CRC32);
+ mConsoleOverridden=FALSE;
+}
 STATIC EFI_STATUS WindowsConsole(VOID){
  EFI_HANDLE *Handles=NULL;UINTN Count=0,I;EFI_STATUS S;
  EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *Text=NULL;
@@ -20,6 +33,11 @@ STATIC EFI_STATUS WindowsConsole(VOID){
   gBS->ConnectController(Handles[I],NULL,NULL,FALSE);
   S=gBS->HandleProtocol(Handles[I],&gEfiSimpleTextOutProtocolGuid,(VOID **)&Text);
   if(!EFI_ERROR(S)){
+   if(!mConsoleOverridden){
+    mSavedConsoleOutHandle=gST->ConsoleOutHandle;mSavedConOut=gST->ConOut;
+    mSavedStdErrHandle=gST->StandardErrorHandle;mSavedStdErr=gST->StdErr;
+    mConsoleOverridden=TRUE;
+   }
    gST->ConsoleOutHandle=Handles[I];gST->ConOut=Text;
    gST->StandardErrorHandle=Handles[I];gST->StdErr=Text;
    gST->Hdr.CRC32=0;
@@ -95,8 +113,21 @@ STATIC VOID EFIAPI WindowsExitBoot(EFI_EVENT Event,VOID *Context){
  }
  DEBUG((DEBUG_ERROR,"DEGAS WINDOWS FINAL FRAME flush_lock=%r gce=%u autonomous=%u\n",DisplayStatus,GceStatus,mWindowsGceActive));
 }
+// True when this partition handle carries the Windows boot manager. The
+// platform only depends on the ESP type GUID and this path, never on the
+// installer-specific unique partition GUID or its LBA pair.
+STATIC BOOLEAN WindowsEspHasLoader(EFI_HANDLE Part){
+ EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *Fs=NULL;EFI_FILE_PROTOCOL *Root=NULL,*File=NULL;EFI_STATUS S;
+ if(EFI_ERROR(gBS->ConnectController(Part,NULL,NULL,FALSE)))return FALSE;
+ if(EFI_ERROR(gBS->HandleProtocol(Part,&gEfiSimpleFileSystemProtocolGuid,(VOID **)&Fs)) || Fs==NULL)return FALSE;
+ if(EFI_ERROR(Fs->OpenVolume(Fs,&Root)) || Root==NULL)return FALSE;
+ S=Root->Open(Root,&File,L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi",EFI_FILE_MODE_READ,0);
+ if(!EFI_ERROR(S) && File!=NULL)File->Close(File);
+ Root->Close(Root);
+ return !EFI_ERROR(S) && File!=NULL;
+}
 STATIC EFI_STATUS WindowsBoot(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop){
- EFI_GUID EspGuid={0x3dce8afa,0x741e,0x4cc5,{0xba,0x5f,0xa2,0x04,0x4d,0xb3,0xba,0x74}};
+ STATIC CONST EFI_GUID EspTypeGuid={0xc12a7328,0xf81f,0x11d2,{0xba,0x4b,0x00,0xa0,0xc9,0x3e,0xc9,0x3b}};
  EFI_HANDLE *Handles=NULL,Esp=NULL;UINTN Count=0,I;
  EFI_PARTITION_INFO_PROTOCOL *Pi;EFI_DEVICE_PATH_PROTOCOL *Dp,*Path=NULL;
  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *Fs;EFI_BOOT_MANAGER_LOAD_OPTION Option;
@@ -141,11 +172,14 @@ STATIC EFI_STATUS WindowsBoot(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop){
      DevicePathNodeLength(Dp)!=sizeof(VENDOR_DEVICE_PATH) ||
      CompareMem(Dp,&mUfsPath.Vendor,sizeof(VENDOR_DEVICE_PATH)))continue;
   if(EFI_ERROR(gBS->HandleProtocol(Handles[I],&gEfiPartitionInfoProtocolGuid,(VOID **)&Pi)))continue;
-  if(Pi->Type!=PARTITION_TYPE_GPT || !CompareGuid(&Pi->Info.Gpt.UniquePartitionGUID,&EspGuid) ||
-     Pi->Info.Gpt.StartingLBA!=29267968ULL || Pi->Info.Gpt.EndingLBA!=29792255ULL)continue;
+  if(Pi->Type!=PARTITION_TYPE_GPT || !CompareGuid(&Pi->Info.Gpt.PartitionTypeGUID,&EspTypeGuid))continue;
+  DEBUG((DEBUG_ERROR,"DEGAS WINDOWS ESP candidate lba=%Lx..%Lx unique=%g\n",
+    (UINT64)Pi->Info.Gpt.StartingLBA,(UINT64)Pi->Info.Gpt.EndingLBA,&Pi->Info.Gpt.UniquePartitionGUID));
+  if(!WindowsEspHasLoader(Handles[I]))continue;
   Esp=Handles[I];Matches++;
  }
- FreePool(Handles);if(Matches!=1)return EFI_NOT_FOUND;
+ FreePool(Handles);
+ if(Matches!=1){DEBUG((DEBUG_ERROR,"DEGAS WINDOWS ESP matches=%u\n",Matches));return EFI_NOT_FOUND;}
  Label(Gop,1690,"CONNECT ESP FILESYSTEM");
  S=gBS->ConnectController(Esp,NULL,NULL,FALSE);
  DEBUG((DEBUG_ERROR,"DEGAS WINDOWS ESP connect=%r\n",S));
@@ -208,6 +242,7 @@ Done:
   DEBUG((DEBUG_ERROR,"DEGAS WINDOWS RETURNED AFTER EBS RESET ONLY\n"));
   CpuDeadLoop();
  }
+ WindowsConsoleRestore();
  {
   EFI_TPL Old=gBS->RaiseTPL(TPL_NOTIFY);
   BootObservation("boot_return",TRUE);mBootObservationActive=FALSE;

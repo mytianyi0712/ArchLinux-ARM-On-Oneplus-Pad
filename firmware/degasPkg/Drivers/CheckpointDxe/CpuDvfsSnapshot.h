@@ -27,11 +27,12 @@ STATIC VOID EFIAPI DvfsEmit(VOID *Context,CONST CHAR8 *Line){
  mDvfsJournalPosition+=Bytes;
 }
 STATIC BOOLEAN DvfsPublish(VOID){
- volatile UINT32 *Zone=(volatile UINT32 *)(UINTN)DEGAS_APJ_BASE;UINTN I;
+ volatile UINT32 *Zone=(volatile UINT32 *)(UINTN)DEGAS_DVFS_BASE;UINTN I;
  if(!mDvfsJournalComplete || mDvfsJournalPosition>sizeof(mDvfsJournal)-12)return FALSE;
  mDvfsJournal[0]=0x43474244U;
  mDvfsJournal[1]=mDvfsJournal[2]=(UINT32)mDvfsJournalPosition;
- // First 2KiB only. The Android route flag at +F00 remains untouched.
+ // Dedicated retained page (DEGAS_DVFS_BASE); the AP journal page next door is
+ // a full 4 KiB record and the two writers no longer share a base address.
  Zone[0]=0;MemoryFence();
  for(I=3;I<ARRAY_SIZE(mDvfsJournal);I++)Zone[I]=mDvfsJournal[I];
  Zone[1]=mDvfsJournal[1];Zone[2]=mDvfsJournal[2];MemoryFence();

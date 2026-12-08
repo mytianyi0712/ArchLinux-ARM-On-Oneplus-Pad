@@ -30,12 +30,12 @@ STATIC BOOLEAN UfsReadProbe(VOID){
  Header=(EFI_PARTITION_TABLE_HEADER *)(Probe+4096);
  HSize=Header->Header.HeaderSize;Stored=Header->Header.CRC32;
  if(Header->Header.Signature!=EFI_PTAB_HEADER_ID || HSize<sizeof(EFI_PARTITION_TABLE_HEADER) || HSize>4096 ||
-    Header->MyLBA!=1 || Header->AlternateLBA!=DEGAS_UFS_LAST_LBA ||
+    Header->MyLBA!=1 || Header->AlternateLBA!=mUfsLastLba ||
     Header->FirstUsableLBA>Header->LastUsableLBA || Header->LastUsableLBA>=Header->AlternateLBA ||
     Header->PartitionEntryLBA<2 || Header->NumberOfPartitionEntries==0 ||
     Header->NumberOfPartitionEntries>128 || Header->SizeOfPartitionEntry!=sizeof(EFI_PARTITION_ENTRY)){
-  DEBUG((DEBUG_ERROR,"DEGAS UFS GPT header fields invalid my=%Lx alt=%Lx first=%Lx last=%Lx entries=%Lx count=%u size=%u\n",
-    Header->MyLBA,Header->AlternateLBA,Header->FirstUsableLBA,Header->LastUsableLBA,
+  DEBUG((DEBUG_ERROR,"DEGAS UFS GPT header fields invalid my=%Lx alt=%Lx capacity=%Lx first=%Lx last=%Lx entries=%Lx count=%u size=%u\n",
+    Header->MyLBA,Header->AlternateLBA,mUfsLastLba,Header->FirstUsableLBA,Header->LastUsableLBA,
     Header->PartitionEntryLBA,Header->NumberOfPartitionEntries,Header->SizeOfPartitionEntry));goto Done;
  }
  for(I=16;I<20;I++)((UINT8 *)Header)[I]=0;

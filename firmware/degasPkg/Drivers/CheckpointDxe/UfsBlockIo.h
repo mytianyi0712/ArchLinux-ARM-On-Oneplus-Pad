@@ -226,7 +226,7 @@ STATIC BOOLEAN UfsBlockIoTest(BOOLEAN KeepAttached){
   mMiscLba=0;mMiscBlocks=0;mBootSlot=0;mBootSlotSuccessful=FALSE;mBcbValid=FALSE;
   ZeroMem(&mUfsMedia,sizeof(mUfsMedia));
  mUfsMedia.MediaId=2;mUfsMedia.MediaPresent=TRUE;mUfsMedia.ReadOnly=TRUE;
-  mUfsMedia.BlockSize=4096;mUfsMedia.IoAlign=1;mUfsMedia.LastBlock=DEGAS_UFS_LAST_LBA;
+  mUfsMedia.BlockSize=4096;mUfsMedia.IoAlign=1;mUfsMedia.LastBlock=(UINT32)mUfsLastLba;
  mUfsBio.Revision=EFI_BLOCK_IO_PROTOCOL_REVISION;mUfsBio.Media=&mUfsMedia;
  mUfsBio.Reset=UfsBioReset;mUfsBio.ReadBlocks=UfsBioRead;mUfsBio.WriteBlocks=UfsBioWrite;mUfsBio.FlushBlocks=UfsBioFlush;
  mUfsActive=TRUE;mUfsReads=0;mUfsWriteAttempts=0;
@@ -272,12 +272,24 @@ STATIC BOOLEAN UfsBlockIoTest(BOOLEAN KeepAttached){
    if(MiscLba!=0 && MiscBlocks!=0 &&
       !EFI_ERROR(UfsBioRead(&mUfsBio,mUfsMedia.MediaId,MiscLba,4096,Bcb))){
     UINT8 *C=Bcb+2048;
-    if(ReadUnaligned32((UINT32 *)(C+4))==0x42414342U && C[8]<=2 && C[9]<=3 &&
-       ReadUnaligned32((UINT32 *)(C+28))==UfsCrc32((volatile UINT8 *)C,28) &&
+    UINT32 Magic=ReadUnaligned32((UINT32 *)(C+4));
+    UINT32 StoredCrc=ReadUnaligned32((UINT32 *)(C+28));
+    UINT32 CalcCrc=UfsCrc32((volatile UINT8 *)C,28);
+    if(Magic==0x42414342U && C[8]<=2 && C[9]<=3 &&
+       StoredCrc==CalcCrc &&
        C[0]=='_' && C[2]==0 && (C[1]=='a' || C[1]=='b')){
      SlotSuffix[1]=(CHAR16)C[1];
      mBcbValid=TRUE;
+    }else{
+     // The bootloader silently falls back to _a as well; report which field
+     // rejected the block so a slot mismatch is diagnosable from the log.
+     DEBUG((DEBUG_ERROR,"DEGAS BCB invalid magic=%08x version=%u%u crc=%08x/%08x suffix=%02x%02x%02x fallback slot=%c\n",
+       Magic,C[8],C[9],StoredCrc,CalcCrc,C[0],C[1],C[2],SlotSuffix[1]));
     }
+   }else{
+    DEBUG((DEBUG_ERROR,"DEGAS BCB unavailable misc_lba=%Lx blocks=%Lu read=%r fallback slot=%c\n",
+      MiscLba,MiscBlocks,
+      (MiscLba==0 || MiscBlocks==0)?EFI_NOT_FOUND:EFI_DEVICE_ERROR,SlotSuffix[1]));
    }
    mBootALba=BootALba;mBootABlocks=BootABlocks;mBootBLba=BootBLba;mBootBBlocks=BootBBlocks;
    mMiscLba=MiscLba;mMiscBlocks=MiscBlocks;

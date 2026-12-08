@@ -96,7 +96,7 @@ VCP/VDEC 的二进制也不在覆盖层：`output/modules/vcp/*.ko` 装到 `/lib
 
 ```text
 plasma-meta kwin plasma-login-manager
-networkmanager bluez bluez-utils pipewire pipewire-pulse wireplumber
+networkmanager bluez bluez-utils pipewire pipewire-pulse wireplumber rtkit
 libcamera libcamera-tools plasma-camera kamoso gst-plugins-ugly
 alsa-ucm-conf iio-sensor-proxy
 ```

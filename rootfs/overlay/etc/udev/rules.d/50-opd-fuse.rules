@@ -1,0 +1,4 @@
+# FUSE 设备节点：xdg-document-portal / flatpak / gvfs 都以普通用户身份打开
+# /dev/fuse。内核默认建出 0600 root:root，桌面会话因此以
+# "fuse init failed: Can't mount path ..." 失败（审计第 3 轮 F4）。
+KERNEL=="fuse", GROUP="users", MODE="0666"

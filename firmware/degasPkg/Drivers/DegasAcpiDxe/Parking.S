@@ -67,6 +67,13 @@ DegasParkingStart:
   // Firmware-owned diagnostics only. Never touch OS reserved bytes16..2047.
   mrs x2, sctlr_el1
   mrs x3, CurrentEL
+#if DEGAS_WINDOWS_BUGCHECK_MONITOR
+  // On the monitor AP page f10..f38 hold the bugcheck telemetry that was
+  // already committed to the journal. The release path must not overwrite it,
+  // so skip both the telemetry stores and this parking commit.
+  ldr x9, [x0, #0xf28]
+  cbnz x9, 15f
+#endif
   ldr w4, [x0]
   add x5, x0, #0xf10
   stp x2, x3, [x5]
@@ -133,6 +140,11 @@ DegasParkingStart:
   str xzr, [x0, #8]
   dsb sy
   br x1
+#if DEGAS_WINDOWS_BUGCHECK_MONITOR
+15:
+  // Monitor page: its evidence stays in f10..f38 and was committed on entry.
+  b 14b
+#endif
 .balign 4
 DegasParkingMarker:
   ldr x4, [x0, #0xf08]

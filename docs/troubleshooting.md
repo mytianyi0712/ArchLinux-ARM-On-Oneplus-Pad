@@ -178,6 +178,22 @@ dmesg | grep -E 'mt6897-afe|mt6368|aw88261'
 
 音频链路依赖模块按顺序加载：`snd` → `snd-soc-core` → `mt6897-afe` → `mt6368` → `aw88261`（参见 `/etc/modules-load.d/opd-audio.conf`）。四颗 AW88261 功放的 I2C 地址与 TDM 时隙映射为 `0x34→3`、`0x35→0`、`0x36→2`、`0x37→1`。
 
+**`wpctl status` 只有「虚拟输出」（auto_null）、看不到内置扬声器**：说明 PipeWire 没有会话管理器，先查 `systemctl --user status wireplumber`。2026-12-08 实例：用户单元被 mask（`~/.config/systemd/user/wireplumber.service -> /dev/null`，12-05 wireplumber 一次 libcamera 相关 SIGSEGV 后被人为 mask），内核与声卡侧其实全好。修复：`systemctl --user unmask wireplumber && systemctl --user daemon-reload && systemctl --user start wireplumber`，随后 `wpctl status` 应出现「内置音频 Speaker」。注意 root 下 `systemctl --user` 看到的是 root 的会话，要用桌面用户（`XDG_RUNTIME_DIR=/run/user/1001`）查。
+
+**长时间播放偶尔破音/爆音**：先查 PipeWire 的 XRUN 记录与 RT 优先级。2026-12-08 实例：rtkit 未装，`journalctl -b _COMM=pipewire | grep "XRun!"` 在负载下出现 underrun（quantum 512 帧 ≈ 10.7 ms，一次即一次爆音），且 pipewire data-loop 线程跑在 SCHED_OTHER。判别命令：
+
+```bash
+journalctl -b _COMM=pipewire | grep 'XRun!'          # 有记录 = underrun 破音
+ps -Lo pid,tid,cls,rtprio,comm -p "$(pgrep -x pipewire)"   # data-loop.0 应为 RR 20
+systemctl status rtkit-daemon                          # 应为 active (running)
+```
+
+修复：`pacman -S rtkit && systemctl enable --now rtkit-daemon`，然后以桌面用户
+`systemctl --user restart pipewire wireplumber`。注意包名是 `rtkit`（旧的
+`realtime-rtkit` 已改名）。修后 data-loop.0 应为 `RR 20`（主线程仍 SCHED_OTHER 属正常），
+XRUN 计数不再增长。瞬时 XRUN（<50 ms）轮询 `/proc/asound/card0/pcm0p/sub0/status`
+会漏，以 journal 的 `XRun!` 计数为准。
+
 ---
 
 ## 10. 扩展坞接入供电后不充电或 USB 2.0 掉线（已修）

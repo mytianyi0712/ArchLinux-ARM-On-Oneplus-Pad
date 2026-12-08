@@ -24,6 +24,7 @@
  ArmSmcLib
  IoLib
  CacheMaintenanceLib
+ UefiRuntimeServicesTableLib
  TimerLib
  SerialPortLib
 [Protocols]

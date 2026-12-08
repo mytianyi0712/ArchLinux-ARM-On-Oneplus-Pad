@@ -34,11 +34,18 @@ log() { logger -t opd-display "$*" 2>/dev/null || echo "opd-display: $*"; }
 command -v kscreen-doctor >/dev/null 2>&1 || exit 0
 [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] || exit 0
 
+# kscreen-doctor colours its output ("^[[01;32mOutput: ^[[0;0m1 DSI-1 ..."), so
+# every anchor below must be applied to a de-escaped copy: matching "Output: " or
+# "  enabled" against the raw text never succeeds, which used to make this script
+# exit 0 silently on every login (audit round 3 F2).
+ESC=$(printf '\033')
+strip_ansi() { sed "s/${ESC}\[[0-9;]*m//g"; }
+
 # Autostart can win the race against the compositor publishing its outputs.
 i=0
 out=""
 while [ "$i" -lt 20 ]; do
-	out=$(kscreen-doctor -o 2>/dev/null) || out=""
+	out=$(kscreen-doctor -o 2>/dev/null | strip_ansi) || out=""
 	if printf '%s\n' "$out" | grep -q '^Output: '; then
 		break
 	fi
@@ -84,8 +91,11 @@ block=$(printf '%s\n' "$out" | awk -v want="$name" '
 [ -n "$block" ] || exit 0
 
 # Prefer the native resolution at the target refresh (e.g. 2800x2000@60).
+# kscreen-doctor wants the integer refresh ("...@60"); the fractional form the
+# Modes line prints ("@60.00") is accepted by the parser but does not always
+# switch the output, so match the integer token.
 mode=$(printf '%s\n' "$block" |
-	grep -oE "[0-9]+x[0-9]+@${TARGET_HZ}([.][0-9]+)?" | head -n 1)
+	grep -oE "[0-9]+x[0-9]+@${TARGET_HZ}([^0-9]|$)" | head -n 1 | sed 's/[^0-9x@].*$//')
 if [ -z "$mode" ]; then
 	log "no ${TARGET_HZ} Hz mode advertised for $name; leaving the mode unchanged"
 	exit 0
@@ -95,6 +105,18 @@ if ! kscreen-doctor "output.$name.mode.$mode" >/dev/null 2>&1; then
 	log "kscreen-doctor could not set $name to $mode"
 	exit 0
 fi
+
+# Confirm the compositor actually switched; a refused mode used to leave the
+# panel at 120 Hz with a marker claiming 60 Hz was applied.
+now=$(kscreen-doctor -o 2>/dev/null | strip_ansi |
+	awk -v want="$name" '
+		/^Output: /{show=($3==want);next}
+		show && /\*/{for(i=1;i<=NF;i++) if($i ~ /\*/){gsub(/[!*]/,"",$i);print $i;exit}}')
+case "$now" in
+	*"@$TARGET_HZ"*) ;;
+	*) log "mode $mode did not stick for $name (now: ${now:-unknown})"
+	   exit 0 ;;
+esac
 
 mkdir -p "$STATE_DIR" 2>/dev/null || true
 printf '%s %s %s\n' "$(date -Is 2>/dev/null || date)" "$name" "$mode" \

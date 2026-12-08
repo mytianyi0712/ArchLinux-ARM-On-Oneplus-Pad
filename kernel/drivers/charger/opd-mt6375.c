@@ -56,6 +56,7 @@
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/sysfs.h>
+#include <linux/thermal.h>
 #include <linux/types.h>
 #include <linux/usb/tcpci.h>
 #include <linux/usb/tcpm.h>
@@ -126,6 +127,7 @@
 #define MT6375_ADC_CH_VBAT	4	/* x 1.25 mV */
 #define MT6375_ADC_CH_IBUS	5	/* x 2.5 mA */
 #define MT6375_ADC_CH_IBAT	6	/* x 2.5 mA */
+#define MT6375_ADC_CH_TEMPJC	8	/* PMU die temp; raw - 56 = degC */
 
 #define MT6375_IC_SLEEP		0
 #define MT6375_IC_VBUS_RDY	1
@@ -430,6 +432,15 @@ struct mt6375_chg {
 	int cap_last_pct;	/* previous percent, for change detection */
 	ktime_t cap_last;	/* time of the previous integration step */
 	s64 cap_sync_ms;	/* accumulated time since the last OCV correction */
+
+	/*
+	 * MT6375 die (TEMPJC) temperature.  The pack NTC (TS/CH10) is not
+	 * populated on this board, so this is the only real temperature the
+	 * PMU exposes; it is the charger/PMU junction temp, not the battery.
+	 */
+	int tjc_c;
+	bool tjc_valid;
+	struct thermal_zone_device *chg_tzd;
 };
 
 /* ------------------------------------------------------------------ */
@@ -1312,6 +1323,29 @@ static int mt6375_adc_ma(struct mt6375_chg *chip, u8 chan, int *ma)
 	*ma = mt6375_ibus_ma(raw);
 	if (verbose > 1)
 		dev_info(chip->dev, "adc chan %u raw %d -> %d mA\n", chan, raw, *ma);
+	return 0;
+}
+
+/*
+ * TEMPJC (ADC CH 8) is the MT6375 die/junction temperature, not the pack.
+ * The pack NTC (TS, CH 10) is not populated on this board (TS sits at
+ * VREFTS with no divider current), so this is the only real temperature
+ * the PMU exposes.  Observed slope is 1 degC/code (28 -> 31 C over a
+ * 3-minute 8-core burn); the -56 offset is calibrated against idle ~=
+ * room temperature, so absolute accuracy is +/- a few degrees.
+ */
+#define MT6375_TEMPJC_OFFSET	56
+
+static int mt6375_adc_tjc_c(struct mt6375_chg *chip, int *c)
+{
+	int raw, ret;
+
+	ret = mt6375_adc_read(chip, MT6375_ADC_CH_TEMPJC, &raw);
+	if (ret)
+		return ret;
+	*c = raw - MT6375_TEMPJC_OFFSET;
+	if (verbose > 1)
+		dev_info(chip->dev, "adc TEMPJC raw %d -> %d C\n", raw, *c);
 	return 0;
 }
 
@@ -3257,6 +3291,13 @@ static int mt6375_refresh(struct mt6375_chg *chip)
 			dev_warn_ratelimited(dev, "VBAT ADC failed: %d\n", ret);
 			chip->vbat_mv = 0;
 		}
+		/*
+		 * TEMPJC feeds the mt6375-charger thermal zone (monitor only;
+		 * the pack NTC is not populated).  Cached here under chip->lock
+		 * so get_temp never races an in-flight ADC transaction.
+		 */
+		if (!mt6375_adc_tjc_c(chip, &chip->tjc_c))
+			chip->tjc_valid = true;
 		if (mt6375_capacity_update(chip))
 			cap_changed = true;
 		mt6375_log_capacity(chip);
@@ -3336,6 +3377,8 @@ static void mt6375_poll_work(struct work_struct *work)
 					       struct mt6375_chg, poll_work);
 	bool detecting;
 	int changed;
+	int old_tjc_c = chip->tjc_c;
+	bool old_tjc_valid = chip->tjc_valid;
 
 	mutex_lock(&chip->lock);
 	changed = mt6375_refresh(chip);
@@ -3350,6 +3393,17 @@ static void mt6375_poll_work(struct work_struct *work)
 	}
 
 	/*
+	 * Refresh the mt6375-charger zone when TEMPJC moved so the cached
+	 * temperature and netlink listeners stay current.  get_temp is also
+	 * called directly on sysfs reads, so this is for last_temperature and
+	 * change notification, not for sysfs freshness.
+	 */
+	if (chip->chg_tzd && chip->tjc_valid &&
+	    (!old_tjc_valid || chip->tjc_c != old_tjc_c))
+		thermal_zone_device_update(chip->chg_tzd,
+					   THERMAL_EVENT_UNSPECIFIED);
+
+	/*
 	 * fl_bc12_dn is polled, not requested as an IRQ, so the 3 s window
 	 * needs a step finer than the user's poll_ms (usually 200 ms) to see
 	 * the edge and to retest SDP/CDP promptly.
@@ -3358,6 +3412,26 @@ static void mt6375_poll_work(struct work_struct *work)
 			      msecs_to_jiffies(detecting ? 100 :
 					       max(poll_ms, 100)));
 }
+
+/*
+ * MT6375 die temperature as a monitor-only (tripless) thermal zone.  No
+ * cooling device is bound; this only publishes TEMPJC so userspace and the
+ * thermal netlink can see a real PMU/charger temperature.  The pack NTC is
+ * not populated, so this is deliberately NOT the battery temperature.
+ */
+static int mt6375_charger_get_temp(struct thermal_zone_device *tz, int *temp)
+{
+	struct mt6375_chg *chip = thermal_zone_device_priv(tz);
+
+	if (!chip->tjc_valid)
+		return -ENODATA;
+	*temp = chip->tjc_c * 1000;
+	return 0;
+}
+
+static struct thermal_zone_device_ops mt6375_charger_tzd_ops = {
+	.get_temp = mt6375_charger_get_temp,
+};
 
 /* ------------------------------------------------------------------ */
 /* probe / remove                                                      */
@@ -3464,6 +3538,8 @@ static int mt6375_probe(struct platform_device *pdev)
 			chip->ibat_filt_ma = chip->ibat_signed_ma;
 			mt6375_capacity_reset(chip);
 		}
+		if (!mt6375_adc_tjc_c(chip, &chip->tjc_c))
+			chip->tjc_valid = true;
 	} else {
 		dev_info(dev, "adc_en=0: VBUS/IBUS/IBAT not sampled\n");
 	}
@@ -3500,6 +3576,20 @@ static int mt6375_probe(struct platform_device *pdev)
 		dev_warn(dev, "battery power_supply not registered: %ld\n",
 			 PTR_ERR(chip->batt_psy));
 		chip->batt_psy = NULL;
+	}
+
+	/*
+	 * Publish the MT6375 die (TEMPJC) temperature as a monitor-only zone.
+	 * Tripless, unregistered in remove(); not fatal if it fails (the rest
+	 * of the charger driver keeps working without it).
+	 */
+	chip->chg_tzd = thermal_tripless_zone_device_register(
+				"mt6375-charger", chip,
+				&mt6375_charger_tzd_ops, NULL);
+	if (IS_ERR(chip->chg_tzd)) {
+		dev_warn(dev, "charger thermal zone not registered: %ld\n",
+			 PTR_ERR(chip->chg_tzd));
+		chip->chg_tzd = NULL;
 	}
 
 	ret = devm_device_add_group(dev, &mt6375_attr_group);
@@ -3574,6 +3664,11 @@ static void mt6375_remove(struct platform_device *pdev)
 	struct mt6375_chg *chip = platform_get_drvdata(pdev);
 
 	cancel_delayed_work_sync(&chip->poll_work);
+
+	if (chip->chg_tzd) {
+		thermal_zone_device_unregister(chip->chg_tzd);
+		chip->chg_tzd = NULL;
+	}
 
 	mutex_lock(&chip->lock);
 	if (chip->otg_on) {

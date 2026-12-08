@@ -2,6 +2,10 @@
 """Replace only the FD inside the known-good gop65 loader arena.
 
 This is a host-only packager. It does not invoke adb or fastboot.
+
+With --keep-tail the source may be a live OPDL slot image: the region from
+0x700000 (OPDL table + Image + DTB) is carried over byte for byte instead of
+being required to be zero, so an FD refresh does not disturb the kernel payload.
 """
 
 from __future__ import annotations
@@ -49,7 +53,11 @@ def validate_fd(fd: bytes) -> None:
         raise ValueError("replacement FD header checksum is invalid")
 
 
-def package(source: Path, reference_fd_path: Path, fd_path: Path, output: Path, manifest: Path) -> None:
+OPDL_OFFSET = 0x700000
+
+
+def package(source: Path, reference_fd_path: Path, fd_path: Path, output: Path, manifest: Path,
+            keep_tail: bool = False) -> None:
     source_bytes = source.read_bytes()
     if len(source_bytes) != BOOT_SIZE:
         raise ValueError(f"source boot image is {len(source_bytes)} bytes, expected {BOOT_SIZE}")
@@ -58,15 +66,22 @@ def package(source: Path, reference_fd_path: Path, fd_path: Path, output: Path, 
     arena = gzip.decompress(source_payload)
     if len(arena) != ARENA_SIZE:
         raise ValueError(f"gop65 arena expands to {len(arena):#x}, expected {ARENA_SIZE:#x}")
-    if source_bytes[PAGE + source_header["kernel_size"] :].strip(b"\0"):
-        raise ValueError("source contains non-zero bytes after the aligned kernel payload")
+    if keep_tail:
+        if source_bytes[OPDL_OFFSET:OPDL_OFFSET + 4] != b"OPDL" or \
+                struct.unpack_from("<I", source_bytes, OPDL_OFFSET + 4)[0] != 1:
+            raise ValueError("--keep-tail needs an OPDL v1 tail at 0x700000")
+    elif source_bytes[PAGE + source_header["kernel_size"] :].strip(b"\0"):
+        raise ValueError("source contains non-zero bytes after the aligned kernel payload"
+                         " (pass --keep-tail for a live OPDL slot image)")
 
     replacement_fd = fd_path.read_bytes()
     validate_fd(replacement_fd)
     old_loader = arena[:FD_OFFSET]
     old_fd = arena[FD_OFFSET : FD_OFFSET + FD_SIZE]
     reference_fd = reference_fd_path.read_bytes()
-    if old_fd != reference_fd:
+    if old_fd != reference_fd and not keep_tail:
+        # --keep-tail repacks a live slot whose FD may already be a rebuild; the
+        # loader prefix hash below is the invariant that still has to hold.
         raise ValueError("gop65 arena FD does not match its archived FD")
     resolved_inputs = {source.resolve(), reference_fd_path.resolve(), fd_path.resolve()}
     resolved_outputs = {output.resolve(), manifest.resolve()}
@@ -91,7 +106,16 @@ def package(source: Path, reference_fd_path: Path, fd_path: Path, output: Path, 
         raise ValueError("compressed candidate exceeds boot partition")
     candidate = bytes(candidate_header) + compressed
     candidate += bytes(body_end - len(candidate))
+    if keep_tail:
+        if body_end > OPDL_OFFSET:
+            raise ValueError("compressed candidate overruns the OPDL tail")
+        candidate += bytes(OPDL_OFFSET - len(candidate))
+        candidate += source_bytes[OPDL_OFFSET:]
     candidate += bytes(BOOT_SIZE - len(candidate))
+    if len(candidate) != BOOT_SIZE:
+        raise ValueError("candidate is not %d bytes" % BOOT_SIZE)
+    if keep_tail and candidate[OPDL_OFFSET:] != source_bytes[OPDL_OFFSET:]:
+        raise AssertionError("OPDL tail changed")
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(candidate)
 
@@ -116,6 +140,7 @@ def package(source: Path, reference_fd_path: Path, fd_path: Path, output: Path, 
             "android_boot_v4": True,
             "arena_gzip_roundtrip": True,
             "loader_prefix_unchanged": True,
+            "opdl_tail_preserved": bool(keep_tail),
             "fd_offset": hex(FD_OFFSET),
             "fd_size": hex(FD_SIZE),
             "phone_write_or_reboot": False,
@@ -133,8 +158,11 @@ def main() -> int:
     parser.add_argument("--fd", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--keep-tail", action="store_true",
+                        help="source is a live OPDL slot image; carry 0x700000+ over")
     args = parser.parse_args()
-    package(args.source, args.reference_fd, args.fd, args.output, args.manifest)
+    package(args.source, args.reference_fd, args.fd, args.output, args.manifest,
+            keep_tail=args.keep_tail)
     return 0
 
 
