@@ -214,7 +214,7 @@ r234 直接从 DT 里去掉 `/cpus/idle-states`：`cpuidle-psci` 的 `dt_init_id
 | 文件 | SHA256 | 用途 |
 |---|---|---|
 | `images/boot-r223-iommu.img` | `1a6d8b838376b3613cb2a194b69e6413403b2ad7d90e4a1fe5caeb105407a271` | 刷 `boot_b`；内置 r221 DTB，VCP/VDEC iommus 为 `0x50560` |
-| `modules/vcp/mtk-vcp-vdec.ko` | `cda1be84f267159082f6af14210bbf68e9075d9ce0340b72fc8289e1be5a26be` | 装到 `/lib/modules/7.3.4/kernel/drivers/media/platform/mediatek/vcodec/vcp/`；2026-12-06 teardown 延迟重试 + 最后会话释放 PM 引用 + H.265/VP9/4K START 参数顺序修复 |
+| `modules/vcp/mtk-vcp-vdec.ko` | `8b2effa5d03d6b3d7a8a719fbdcd5626ac5f91005e736af4e2b96fa27b8800fc` | 装到 `/lib/modules/7.3.4/kernel/drivers/media/platform/mediatek/vcodec/vcp/`；2026-12-08 只公布有回归矩阵的 codec（H.264/HEVC/VP9，AV1/VP8/MPEG-2/4/H.263 需 `enable_unverified_codecs=1`）+ teardown 重试 9 次后停手；沿用 2026-12-06 的 teardown 延迟重试、最后会话释放 PM 引用与 H.265/VP9/4K START 参数顺序修复 |
 | `modules/vcp/mtk-vcp-venc.ko` | `e35712da2cb3905b4d9a3a92da2a9e05ad423320144d7b8c866f76e0545eaca6` | 同上目录；编码前端（H.264/HEVC），带 VENC→EMI ICC 带宽请求 |
 | `modules/vcp/mtk_vcp.ko` | `f8940007f2b7b710b1613412b50c36fd83f20b8c45c449c0a28eb8f933f9fe85` | 装到 `/lib/modules/7.3.4/kernel/drivers/remoteproc/` |
 | `modules/vaapi/v4l2_drv_video.so` | `701e108f8490a866ef4a32327e525d1b03e827299afb7918a49f135c58406e66` | 装到 `/usr/lib/dri/`（libva-v4l2 桥） |

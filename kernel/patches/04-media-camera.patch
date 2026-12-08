@@ -3189,7 +3189,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_drv.c
-@@ -0,0 +1,3510 @@
+@@ -0,0 +1,3563 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Stateful V4L2 decoding through the MT6895 VCP firmware. */
 +#include <linux/atomic.h>
@@ -3257,6 +3257,17 @@
 +module_param_named(experimental_profiles, experimental_profiles, bool, 0644);
 +MODULE_PARM_DESC(experimental_profiles, "also advertise HEVC and VP9 profiles to clients");
 +
++/* AV1, VP8, MPEG-2/4 and H.263 are listed by the local table but have no
++ * regression matrix on this firmware, and an unverified codec costs the whole
++ * boot: the firmware accepts the session, aborts the job, and the aborted
++ * session can never be destroyed, so VCP stays powered and s2idle is lost.
++ * Keep them out of VIDIOC_ENUM_FMT and out of VIDIOC_S_FMT by default.
++ */
++static bool enable_unverified_codecs;
++module_param_named(enable_unverified_codecs, enable_unverified_codecs, bool, 0644);
++MODULE_PARM_DESC(enable_unverified_codecs,
++		 "advertise and accept AV1, VP8, MPEG-2/4 and H.263, which have no regression matrix");
++
 +/* VP8 uses synchronous bitstream/frame pairing; VP9 chroma follows luma
 + * in the shared surface allocation. Both use the verified MM21 layout.
 + * HEIF remains unadvertised until a working firmware output is verified.
@@ -3266,6 +3277,14 @@
 +	u32 vcp_fourcc;
 +	u32 codec_id;
 +	struct v4l2_frmsize_stepwise size;
++	/* Set only for the formats with an end-to-end regression matrix.  An
++	 * unverified format is still in this table so that its fourcc keeps a
++	 * codec id, but it is neither advertised nor accepted unless
++	 * enable_unverified_codecs is set: the firmware accepts the session and
++	 * then aborts the job, and a job-aborted session cannot be destroyed
++	 * (see session_teardown), which pins the VCP for the rest of the boot.
++	 */
++	u8 stable;
 +};
 +
 +/* The steps are 2, not 16: a coded 4:2:0 frame only has to be even, and
@@ -3275,11 +3294,11 @@
 + */
 +static const struct vdec_codec vdec_codecs[] = {
 +	{ V4L2_PIX_FMT_H264, v4l2_fourcc('H', '2', '6', '4'), VCP_VDEC_H264,
-+	  { 16, 4096, 2, 16, 4096, 2 } },
++	  { 16, 4096, 2, 16, 4096, 2 }, 1 },
 +	{ V4L2_PIX_FMT_HEVC, v4l2_fourcc('H', '2', '6', '5'), VCP_VDEC_H265,
-+	  { 16, 4096, 2, 16, 4096, 2 } },
++	  { 16, 4096, 2, 16, 4096, 2 }, 1 },
 +	{ V4L2_PIX_FMT_VP9, v4l2_fourcc('V', 'P', '9', '0'), VCP_VDEC_VP9,
-+	  { 16, 4096, 2, 16, 4096, 2 } },
++	  { 16, 4096, 2, 16, 4096, 2 }, 1 },
 +	{ V4L2_PIX_FMT_VP8, v4l2_fourcc('V', 'P', '8', '0'), VCP_VDEC_VP8,
 +	  { 16, 2048, 2, 16, 1088, 2 } },
 +	{ V4L2_PIX_FMT_MPEG2, v4l2_fourcc('M', 'P', 'G', '2'), VCP_VDEC_MPEG12,
@@ -3333,6 +3352,7 @@
 +	struct mutex lock;
 +	struct list_head ctx_list;
 +	struct delayed_work recover_work;
++	unsigned int recover_attempts;
 +	bool stopping;
 +	struct mtk_vcp_vdec_engine *engine;
 +};
@@ -3525,6 +3545,10 @@
 +
 +	if (!k)
 +		return -EINVAL;
++	if (!k->stable && !READ_ONCE(enable_unverified_codecs)) {
++		VCPDBG("refusing unverified codec %p4cc\n", &k->fourcc);
++		return -EINVAL;
++	}
 +	if (READ_ONCE(trust_local_caps)) {
 +		VCPDBG("trusting local codec table for %p4cc\n",
 +			 &k->fourcc);
@@ -3883,9 +3907,22 @@
 +
 +	mutex_lock(&d->lock);
 +	ret = recover_released_session(d);
++	if (!ret)
++		d->recover_attempts = 0;
 +	mutex_unlock(&d->lock);
-+	if (ret && !READ_ONCE(d->stopping))
-+		schedule_delayed_work(&d->recover_work, msecs_to_jiffies(10000));
++	if (!ret || READ_ONCE(d->stopping))
++		return;
++	/* A teardown the firmware keeps rejecting never becomes retryable by
++	 * itself.  Retry for 90 s and then stop: the session and its DMA stay
++	 * retained (freeing them would hand the firmware stale memory), but the
++	 * log keeps one line instead of one every 10 s forever.
++	 */
++	if (++d->recover_attempts >= 9) {
++		dev_err(d->dev, "VDEC cleanup gave up after %u attempts; session retained until reboot\n",
++			d->recover_attempts);
++		return;
++	}
++	schedule_delayed_work(&d->recover_work, msecs_to_jiffies(10000));
 +}
 +
 +static dma_addr_t plane_dma(const struct sg_table *sgt, size_t need);
@@ -6091,14 +6128,26 @@
 +	if (!valid_type(f->type))
 +		return -EINVAL;
 +	if (is_output(f->type)) {
-+		if (f->index >= ARRAY_SIZE(vdec_codecs))
-+			return -EINVAL;
-+		f->pixelformat = vdec_codecs[f->index].fourcc;
-+		/* Coded OUTPUT formats drive codec detection (including
-+		 * v4l2-compliance stateful-codec identification).
++		unsigned int i, n = 0;
++
++		/* The index space only counts the formats a client may pick, so
++		 * a hole in the middle of the table does not make the
++		 * enumeration stop early.
 +		 */
-+		f->flags = V4L2_FMT_FLAG_COMPRESSED;
-+		return 0;
++		for (i = 0; i < ARRAY_SIZE(vdec_codecs); i++) {
++			if (!vdec_codecs[i].stable &&
++			    !READ_ONCE(enable_unverified_codecs))
++				continue;
++			if (n++ != f->index)
++				continue;
++			f->pixelformat = vdec_codecs[i].fourcc;
++			/* Coded OUTPUT formats drive codec detection (including
++			 * v4l2-compliance stateful-codec identification).
++			 */
++			f->flags = V4L2_FMT_FLAG_COMPRESSED;
++			return 0;
++		}
++		return -EINVAL;
 +	}
 +	if (f->index == 0) {
 +		f->pixelformat = V4L2_PIX_FMT_NV12M;
@@ -6152,6 +6201,8 @@
 +		const struct vdec_codec *k;
 +
 +		k = vdec_codec_by_fourcc(p->pixelformat);
++		if (k && !k->stable && !READ_ONCE(enable_unverified_codecs))
++			return -EINVAL;
 +		if (!k) {
 +			k = &vdec_codecs[0];
 +			p->pixelformat = k->fourcc;
@@ -6481,8 +6532,10 @@
 +		kfree(c);
 +	else
 +		c->released = true;
-+	if (retry && !READ_ONCE(d->stopping))
++	if (retry && !READ_ONCE(d->stopping)) {
++		d->recover_attempts = 0;
 +		schedule_delayed_work(&d->recover_work, msecs_to_jiffies(1000));
++	}
 +	mutex_unlock(&d->lock);
 +	VCPDBG("release: done\n");
 +	return 0;

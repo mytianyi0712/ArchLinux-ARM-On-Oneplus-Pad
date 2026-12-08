@@ -99,8 +99,10 @@ IPI 超时、`crashed` 或 `-EHOSTDOWN` 刷屏；离线状态到下一次重启�
 1 s 调度 `recover_work`，之后每 10 s 重试同一个 retained ctx；成功后释放
 ctx/DMA，`ctx_list` 清空，suspend 不再被永久挡住。`vdec_remove()` 会先置
 `stopping` 并取消延迟工作。旧 r238 日志中的
-`decoder shutdown uncertain; retaining session and DMA` 是触发条件；永久坏固件
-仍会拒绝 suspend，此时只能重启。
+`decoder shutdown uncertain; retaining session and DMA` 是触发条件；重试现在有上限
+（9 次后只留一条 `VDEC cleanup gave up after 9 attempts; session retained until
+reboot`，不再每 10 s 刷屏），永久坏固件仍会拒绝 suspend，此时只能重启。真正的
+止血是「不公布未验证 codec」，见 §3。
 
 2026-12-06 还修掉了首次解码后 `mtk_vcp_vdec` 的 `refcnt` 停在 1 的问题。
 根因是 `opd-vcp.service` 在启动时主动启动并保持 VCP，`mtk_vcp_shutdown()` 只减少
@@ -112,6 +114,27 @@ VDEC 自己的 boot 引用，`mtk_vcp_is_offline()` 仍为假；旧代码把“V
 对应仓库位置：`rootfs/overlay/etc/`、`output/modules/vcp/`、`output/modules/vaapi/`。
 `v4l2_drv_video.so` 必须放在世界可读路径；放在 `/root` 下时普通用户
 `vaInitialize` 会失败。
+
+### 只公布有回归矩阵的 codec
+
+`VIDIOC_ENUM_FMT` 的 OUTPUT 侧默认只列 `H264`、`HEVC`、`VP9` 三项。AV1、VP8、
+MPEG-2/4、H.263 仍在驱动的 codec 表里（保留 fourcc→`codec_id` 映射），但
+`vdec_codecs[]` 的 `stable` 位为 0：既不枚举、`S_FMT` 也直接 `-EINVAL`。原因是
+这颗固件的 AV1 会把 session 收下再 `job_abort`，而 abort 过的 session 无法
+destroy，驱动只能保留会话与 DMA，`VCP` 从此不下电、`s2idle` 失效（第 3 轮审计
+r3-C1）。要试验未验证 codec 时显式打开：
+
+```sh
+echo Y > /sys/module/mtk_vcp_vdec/parameters/enable_unverified_codecs   # 或 insmod ... enable_unverified_codecs=1
+v4l2-ctl --list-formats-out -d /dev/video3
+```
+
+反过来，`trust_caps` 默认 `true` 是**必需**的：`trust_caps=0` 会让驱动去查固件
+能力表，而这颗固件对 `VCP_VDEC_CAP_SUPPORTED_FORMATS` 返回全 0 空表，连 H.264
+都会被判为不支持（实测日志 `VDEC format H264 little-endian (0x34363248) is not
+in the firmware format table`）。teardown 失败的重试现在是 1 s 起、每 10 s 一次、
+累计 9 次后停手并只打一条 `VDEC cleanup gave up after 9 attempts; session
+retained until reboot`，不再每 10 s 刷一行。
 
 ## 3. 驱动对客户端暴露的契约
 
@@ -176,8 +199,10 @@ HEVC/VP9/4K 的正常路径不再触发 `mtk-iommu ... fault` 或首帧 `-110`�
   install -m755 build/v4l2_drv_video.so /usr/lib/dri/
   ```
 
-- 桥按 `VIDIOC_ENUM_FMT` + profile 控制 + request API 自动发现节点；
-  本机探测结果：H.264/HEVC/VP9 → `/dev/video2`，AV1/VP8/MPEG-2 → 无。
+- 桥按 `VIDIOC_ENUM_FMT` + profile 控制 + request API 自动发现节点；本机探测结果：
+  H.264/HEVC/VP9 可用；AV1/VP8/MPEG-2/4/H.263 固件不支持。节点号按 probe 顺序
+  变（2026-12-08 的 boot 是 VDEC `/dev/video3`、VENC `/dev/video2`），别写死，
+  用 `v4l2-ctl --list-devices` 查。
 
 ## 6. 已知缺口与回归边界
 
