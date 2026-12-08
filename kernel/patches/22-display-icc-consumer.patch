@@ -89,10 +89,12 @@
  }
  
  static void mtk_crtc_forget_pending(struct mtk_crtc *mtk_crtc)
-@@ -1261,6 +1281,7 @@
- 	mtk_crtc->enabled = false;
+@@ -1259,6 +1279,9 @@
+ 	mtk_crtc_power_off(mtk_crtc, mtk_crtc_num_power_comps(mtk_crtc));
  
  	mtk_crtc->enabled = false;
++
++	mtk_crtc->enabled = false;
 +	mtk_crtc_icc_set(mtk_crtc, false);
  }
  

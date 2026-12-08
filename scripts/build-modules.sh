@@ -23,6 +23,9 @@
 #     in the same directory (camera/hi846.ko, core/*.ko) are never touched.
 #   * every expected .ko is verified to exist after the build, and its
 #     vermagic is compared with the kernel tree's release.
+#   * the VCP trio (mtk_vcp, mtk-vcp-vdec, mtk-vcp-venc) is built and published
+#     here instead of by hand: its Kconfig symbols stay unset in .config, so
+#     `make Image modules` never produced them (audit §22.32.4).
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 KDIR="${1:-}"
@@ -298,6 +301,60 @@ if grep -q '^CONFIG_DRM_MEDIATEK=m' "$KDIR/.config"; then
     else
         fail=1
     fi
+fi
+
+# The VCP front-ends are in-tree too, but their Kconfig symbols are tristate
+# and unset in .config, so `make Image modules` never builds them and hardware
+# decode/encode was only reachable through the hand-run commands in
+# docs/vcp-encode.md (audit §22.32.4).  Build the trio here from the same tree
+# as the kernel so vermagic matches, and publish all three together: a
+# front-end without its mtk_vcp core would load and then fail every session.
+if [ -f "$KDIR/drivers/remoteproc/mtk_vcp.c" ]; then
+    echo "== vcp (in-tree mtk_vcp + mtk-vcp-vdec/venc) =="
+    mkdir -p "$ROOT/output/modules/vcp"
+    vcp_dir="$KDIR/drivers/media/platform/mediatek/vcodec/vcp"
+    rm -f "$KDIR/drivers/remoteproc/mtk_vcp.ko" "$vcp_dir"/mtk-vcp-v*.ko
+    vcp_ok=1
+    if ! make -C "$KDIR" M="$KDIR/drivers/remoteproc" ARCH=arm64 LLVM=1 \
+              -j"$jobs" CONFIG_MTK_VCP=m modules; then
+        echo "error: building mtk_vcp.ko failed (see the make output above)" >&2
+        vcp_ok=0
+    elif ! check_mod "$KDIR/drivers/remoteproc/mtk_vcp.ko" mtk_vcp.ko; then
+        vcp_ok=0
+    fi
+    # The front-ends need mtk_vcp's exports; the core build above just wrote
+    # the matching Module.symvers.  CONFIG_VIDEO_MEDIATEK_VCP_DEC covers both
+    # the decoder and the encoder front-end (the encoder is added by patch
+    # 17-venc-frontend.patch).
+    if [ "$vcp_ok" = 1 ] && ! make -C "$KDIR" M="$vcp_dir" ARCH=arm64 LLVM=1 \
+              -j"$jobs" CONFIG_VIDEO_MEDIATEK_VCP=m \
+              CONFIG_VIDEO_MEDIATEK_VCP_DEC=m \
+              KBUILD_EXTRA_SYMBOLS="$KDIR/drivers/remoteproc/Module.symvers" \
+              modules; then
+        echo "error: building the vcp codec front-ends failed" >&2
+        vcp_ok=0
+    fi
+    if [ "$vcp_ok" = 1 ]; then
+        for ko in drivers/remoteproc/mtk_vcp.ko \
+                  drivers/media/platform/mediatek/vcodec/vcp/mtk-vcp-vdec.ko \
+                  drivers/media/platform/mediatek/vcodec/vcp/mtk-vcp-venc.ko; do
+            name="$(basename "$ko")"
+            if check_mod "$KDIR/$ko" "$name"; then
+                cp "$KDIR/$ko" "$ROOT/output/modules/vcp/"
+                "$ROOT/scripts/update-sums.sh" "modules/vcp/$name" >/dev/null \
+                    && echo "  recorded in output/SHA256SUMS"
+            else
+                vcp_ok=0
+            fi
+        done
+    fi
+    [ "$vcp_ok" = 1 ] || fail=1
+elif [ "$LENIENT" = 1 ]; then
+    echo "warning: mtk_vcp source missing; vcp modules skipped" >&2
+else
+    echo "error: mtk_vcp.c missing (run build-kernel.sh first); hardware" \
+         "decode/encode would have no module" >&2
+    fail=1
 fi
 
 # zram/zsmalloc are in-tree as well, but they are product modules:

@@ -65,7 +65,15 @@
  	if (dvfsrc->dvd->get_hw_opps) {
  		ret = dvfsrc->dvd->get_hw_opps(dvfsrc);
  		if (ret)
-@@ -693,7 +713,17 @@
+@@ -685,13 +705,25 @@
+ 	} else {
+ 		dvfsrc->curr_opps = &dvfsrc->dvd->opps_desc[dvfsrc->dram_type];
+ 	}
++	dev_info(&pdev->dev, "DVFSRC DRAM type %u, %u OPPs\n",
++		 dvfsrc->dram_type, dvfsrc->curr_opps->num_opp);
+ 	platform_set_drvdata(pdev, dvfsrc);
+ 
+ 	ret = devm_of_platform_populate(&pdev->dev);
  	if (ret)
  		return dev_err_probe(&pdev->dev, ret, "Failed to populate child devices\n");
  
@@ -84,10 +92,106 @@
  	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_START,
  		      0, 0, 0, 0, 0, 0, &ares);
  	if (ares.a0 & BIT(0))
-@@ -953,11 +983,95 @@
- 	[1] = { .opps = dvfsrc_opp_mt6897_lp5,  .num_opp = ARRAY_SIZE(dvfsrc_opp_mt6897_lp5)  },
+@@ -855,11 +887,191 @@
+ 	.bw_min_constraints = dvfsrc_bw_min_constr_none,
  };
  
++
++static const struct dvfsrc_opp dvfsrc_opp_mt6897_lp5x[] = {
++	{ 0, 0, 0 },
++	{ 1, 0, 0 },
++	{ 2, 0, 0 },
++	{ 3, 0, 0 },
++	{ 4, 0, 0 },
++	{ 5, 0, 0 },
++	{ 0, 1, 0 },
++	{ 1, 1, 0 },
++	{ 2, 1, 0 },
++	{ 3, 1, 0 },
++	{ 4, 1, 0 },
++	{ 5, 1, 0 },
++	{ 0, 2, 0 },
++	{ 1, 2, 0 },
++	{ 2, 2, 0 },
++	{ 3, 2, 0 },
++	{ 4, 2, 0 },
++	{ 5, 2, 0 },
++	{ 0, 3, 0 },
++	{ 1, 3, 0 },
++	{ 2, 3, 0 },
++	{ 3, 3, 0 },
++	{ 4, 3, 0 },
++	{ 5, 3, 0 },
++	{ 1, 4, 0 },
++	{ 2, 4, 0 },
++	{ 3, 4, 0 },
++	{ 4, 4, 0 },
++	{ 5, 4, 0 },
++	{ 2, 5, 0 },
++	{ 3, 5, 0 },
++	{ 4, 5, 0 },
++	{ 5, 5, 0 },
++	{ 3, 6, 0 },
++	{ 4, 6, 0 },
++	{ 5, 6, 0 },
++	{ 4, 7, 0 },
++	{ 5, 7, 0 },
++	{ 4, 7, 0 },
++	{ 5, 8, 0 },
++	{ 4, 7, 0 },
++	{ 5, 9, 0 },
++};
++
++static const struct dvfsrc_opp dvfsrc_opp_mt6897_lp5[] = {
++	{ 0, 0, 0 },
++	{ 1, 0, 0 },
++	{ 2, 0, 0 },
++	{ 3, 0, 0 },
++	{ 4, 0, 0 },
++	{ 5, 0, 0 },
++	{ 0, 1, 0 },
++	{ 1, 1, 0 },
++	{ 2, 1, 0 },
++	{ 3, 1, 0 },
++	{ 4, 1, 0 },
++	{ 5, 1, 0 },
++	{ 0, 2, 0 },
++	{ 1, 2, 0 },
++	{ 2, 2, 0 },
++	{ 3, 2, 0 },
++	{ 4, 2, 0 },
++	{ 5, 2, 0 },
++	{ 0, 3, 0 },
++	{ 1, 3, 0 },
++	{ 2, 3, 0 },
++	{ 3, 3, 0 },
++	{ 4, 3, 0 },
++	{ 5, 3, 0 },
++	{ 1, 4, 0 },
++	{ 2, 4, 0 },
++	{ 3, 4, 0 },
++	{ 4, 4, 0 },
++	{ 5, 4, 0 },
++	{ 2, 5, 0 },
++	{ 3, 5, 0 },
++	{ 4, 5, 0 },
++	{ 5, 5, 0 },
++	{ 3, 6, 0 },
++	{ 4, 6, 0 },
++	{ 5, 6, 0 },
++	{ 4, 7, 0 },
++	{ 5, 7, 0 },
++	{ 4, 8, 0 },
++	{ 5, 8, 0 },
++	{ 4, 9, 0 },
++	{ 5, 9, 0 },
++};
++
++static const struct dvfsrc_opp_desc dvfsrc_opp_mt6897_desc[] = {
++	[0] = { .opps = dvfsrc_opp_mt6897_lp5x, .num_opp = ARRAY_SIZE(dvfsrc_opp_mt6897_lp5x) },
++	[1] = { .opps = dvfsrc_opp_mt6897_lp5,  .num_opp = ARRAY_SIZE(dvfsrc_opp_mt6897_lp5)  },
++};
++
 +static const u8 mt6897_bw_units[] = {
 +	[DVFSRC_BW_AVG] = 100,
 +	[DVFSRC_BW_PEAK] = 100,

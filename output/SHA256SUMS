@@ -91,11 +91,12 @@ c5698308e01eb962651fd8d2cf9142069f9f423f24ba2fc2a2b7817d35609e58  ./modules/came
 af24fac610c74fa9749f07451800b0207d484858a40d80db8c7f1d95d7995c6f  ./modules/core/backlight.ko
 565448fc4703bd966756a7c38debbb82d4439b045503e1aa80ccf9890df91d87  ./modules/core/icc-emi.ko
 e6c58a188d144a2df880fdd42321175a1ab90092fc7d3b78779febe6773020b2  ./modules/core/mt8196.ko
-f2e2b69d63a5947a997d6f35f0254b3bf525661c4511a01079bce95a66621623  ./modules/core/mtk-dvfsrc-regulator.ko
+45bd0c12da382e968f500e65ce2f88e0301e76d950b341696cfd388ef43783b6  ./modules/core/mtk-dvfsrc-regulator.ko
 0f22040f2975fb4bc0f77e70cd64433a9f4010543d435426e15444e1a080d935  ./modules/core/mtk-dvfsrc.ko
 bd58c9904170407acd54bfd80aee419630213be4fce394a8e18937e6df7eb970  ./modules/core/mtk-spmi-keys-r233-spmi.ko
 f261cd22c1c6254c93b223a1ec36ce5542a140bee0f35f201d73ab7a6fd27e88  ./modules/core/opd-ktz8866-bl.ko
 7636a3a0f2de016da280f1524f65837d802d16d208aad1d8b0b1d2b36c1e723a  ./modules/core/opd-mt6375.ko
+37478d99f36adeba26bf8ec2dc08d4025debd2c45f8dad2033a0521dd4476067  ./modules/core/opd-sc8547a.ko
 7a78d4b5168fca2671dff05451d0919deeee89c648125208806aa8f58f190aa9  ./modules/core/system_heap.ko
 1492fa37b027e08844a0c87ce995407d8537d0148f9e9a248ce69e79f02f6ecf  ./modules/core/uinput.ko
 700231ae5c20473829a563238eb9788fbd114e589057bc6339d36482651292ea  ./modules/core/zram.ko
@@ -112,9 +113,9 @@ d1f19db2bdb28022ff75c972fab0344ac53838da14c5ed981f5b0fcccd6d8c3c  ./modules/leds
 fe9dd2d965d3af67f11481d002728e20f20d948f308f5455e8a24a543e4a9abc  ./modules/thermal/lvts_thermal.ko
 2f6710e2ea191da0a1b67e2d2decf1a5ddd375bb54f265ae51724b991548891a  ./modules/thermal/opd_lvts_probe.ko
 701e108f8490a866ef4a32327e525d1b03e827299afb7918a49f135c58406e66  ./modules/vaapi/v4l2_drv_video.so
-8b2effa5d03d6b3d7a8a719fbdcd5626ac5f91005e736af4e2b96fa27b8800fc  ./modules/vcp/mtk-vcp-vdec.ko
-e35712da2cb3905b4d9a3a92da2a9e05ad423320144d7b8c866f76e0545eaca6  ./modules/vcp/mtk-vcp-venc.ko
-f8940007f2b7b710b1613412b50c36fd83f20b8c45c449c0a28eb8f933f9fe85  ./modules/vcp/mtk_vcp.ko
+d36b4e4aa9757b6c44119b520bce1395805a198618e22b64f2c3518a519e0057  ./modules/vcp/mtk-vcp-vdec.ko
+a6ad96e4d8d9c6dcf9d468438a4b783c4d8b9d69748ea53b4dc6262f91fb220d  ./modules/vcp/mtk-vcp-venc.ko
+eb5b617447276ccf16f1b99018615d518cbf00161675716214c4994d788b45d8  ./modules/vcp/mtk_vcp.ko
 c4bfa7ad088a6bd8e257faf1c50efe80e79b6cb316c8aca99e91a577a0f99c90  ./modules/wifi/cfg80211.ko
 783fd25a1bb5910b97eef60d84f2ea689635e0502fcaadb902bb64cc7daf6313  ./modules/wifi/libarc4.ko
 c8e4c6ea37304ea137e1c92e8c02cf9ff11cabfbf96a34e3c7a888ebb266f7f8  ./modules/wifi/mac80211.ko

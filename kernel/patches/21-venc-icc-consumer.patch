@@ -59,15 +59,19 @@
  		ret = 0;
  		goto out;
  	}
-@@ -710,6 +733,7 @@
+@@ -708,8 +731,10 @@
+ 	else
+ 		dev_dbg(hw->dev, "VENC perf: %ux%u@%u codec=%u b=%u -> %llu cyc/s, %lu uV\n",
  			 width, height, fps, codec, num_b_frame, freq_sum, volt);
- 	if (!ret) {
+-	if (!ret)
++	if (!ret) {
  		venc_set_dram_floor(opp_hz);
 +		venc_icc_update(hw, width, height, fps);
- 	}
++	}
  	return ret;
  }
-@@ -771,6 +795,8 @@
+ 
+@@ -770,6 +795,8 @@
  		 * encoder's own hardware is still active, otherwise relax the
  		 * rail.
  		 */
@@ -76,7 +80,7 @@
  		hw->desired_uv = hw->max_uv;
  		if (hw->powered || hw->core[0].owner || hw->core[1].owner) {
  			if (hw->active_uv != (int)hw->max_uv &&
-@@ -938,6 +964,12 @@
+@@ -937,6 +964,12 @@
  		dev_err(dev, "hw_create: vcore regulator: %pe\n", hw->vcore);
  		return ERR_CAST(hw->vcore);
  	}

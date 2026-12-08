@@ -3189,7 +3189,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_drv.c
-@@ -0,0 +1,3563 @@
+@@ -0,0 +1,3620 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Stateful V4L2 decoding through the MT6895 VCP firmware. */
 +#include <linux/atomic.h>
@@ -4760,6 +4760,45 @@
 +	return false;
 +}
 +
++/* True when the access unit in the snapshot carries codec configuration (the
++ * parameter sets).  The header pass can only succeed when the firmware sees
++ * them: either in this buffer or replayed from the cache in submit_source().
++ * A picture that arrives without any parameter set cannot be decoded, and the
++ * firmware holds the instance waiting for a sequence header that will never
++ * come: it then refuses to destroy it and the decoder stays unusable until the
++ * next reboot.  Reject such a buffer instead of submitting it.
++ */
++static bool au_has_config(struct vdec_ctx *c)
++{
++	const u8 *p = c->bs_snapshot;
++	size_t len = c->bs_bytes;
++	size_t i;
++	unsigned int type;
++
++	if (!p || !len)
++		return true;
++	if (c->src_fmt.pixelformat != V4L2_PIX_FMT_H264 &&
++	    c->src_fmt.pixelformat != V4L2_PIX_FMT_HEVC)
++		return true;
++
++	for (i = 0; i + 3 < len; i++) {
++		if (p[i] || p[i + 1] || p[i + 2] != 1)
++			continue;
++		if (c->src_fmt.pixelformat == V4L2_PIX_FMT_HEVC) {
++			type = (p[i + 3] >> 1) & 0x3f;
++			if (type == 32 || type == 33 || type == 34)
++				return true;
++		} else {
++			type = p[i + 3] & 0x1f;
++			if (type == 7 || type == 8)
++				return true;
++		}
++		i += 2;
++	}
++
++	return false;
++}
++
 +/* True when the CAPTURE queue has already been renegotiated to the geometry the
 + * firmware just described.  The header pass publishes SOURCE_CHANGE before the
 + * first picture of a sequence is decoded, so a client that stopped and
@@ -5116,7 +5155,13 @@
 +		memcpy(c->bs.cpu, c->sps_pps, c->sps_pps_len);
 +		memcpy(c->bs.cpu + c->sps_pps_len, c->bs_snapshot, bytes);
 +		c->bs_bytes = c->sps_pps_len + bytes;
-+		c->sps_pps_len = 0;
++		/* The header pass must keep them: the picture it was parsed for
++		 * is submitted again on the decode pass, and Chromium's access
++		 * unit carries the slice only, so dropping the sets here would
++		 * leave the firmware with no picture to decode.
++		 */
++		if (c->header)
++			c->sps_pps_len = 0;
 +	} else {
 +		memcpy(c->bs.cpu, c->bs_snapshot, bytes);
 +	}
@@ -5455,11 +5500,15 @@
 +			VCPDBG("work: header pass, nothing queued on OUTPUT\n");
 +			goto finish;
 +		}
-+		/* HEVC firmware rejects a parameter-set-only access unit; it wants
-+		 * the sequence header and the first picture in one buffer, which
-+		 * is also how the VA-API clients feed it.
++		/* The firmware rejects an access unit without a coded slice: it wants
++		 * the sequence header and the first picture in one buffer, which is
++		 * also how the VA-API clients feed it.  H.264 clients split the same
++		 * way (Chromium queues an access-unit delimiter, then SPS and PPS, as
++		 * their own buffers), and submitting such a buffer here makes the
++		 * firmware fail the header pass and then refuse to destroy the
++		 * instance, which wedges the decoder until the next reboot.
 +		 */
-+		if (c->codec_id == VCP_VDEC_H265) {
++		if (c->codec_id == VCP_VDEC_H264 || c->codec_id == VCP_VDEC_H265) {
 +			ret = snapshot_au(c, src);
 +			if (ret) {
 +				VCPDBG("work: access unit snapshot failed: %d\n", ret);
@@ -5470,6 +5519,14 @@
 +				cache_config_au(c);
 +				src = v4l2_m2m_src_buf_remove(m);
 +				v4l2_m2m_buf_done(src, VB2_BUF_STATE_DONE);
++				goto finish;
++			}
++			if (!c->sps_pps_len && !au_has_config(c)) {
++				/* Nothing to decode with and nothing to replay. */
++				dev_warn_ratelimited(c->dev->dev,
++						     "output buffer without parameter sets; stream cannot be parsed\n");
++				src = v4l2_m2m_src_buf_remove(m);
++				v4l2_m2m_buf_done(src, VB2_BUF_STATE_ERROR);
 +				goto finish;
 +			}
 +		}
