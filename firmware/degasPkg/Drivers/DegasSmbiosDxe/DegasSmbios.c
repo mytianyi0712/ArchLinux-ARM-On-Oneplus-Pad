@@ -117,7 +117,10 @@ EFI_STATUS EFIAPI DegasSmbiosEntry(EFI_HANDLE Parent,EFI_SYSTEM_TABLE *SystemTab
      if(Run>Start && (Start&(EFI_PAGE_SIZE-1))==0 && Count<MAX_SMBIOS_RECORDS){
       Map.ExtendedStartingAddress=Start;
       Map.ExtendedEndingAddress=Run-1;
-      RECORD(Map,sizeof(Map),19,(EFI_SMBIOS_HANDLE)(0x2013+runs),NULL,0);
+      // Handles must stay unique: S->Add rejects a duplicate, and a rejected
+      // record used to be silent. 0x2013+runs collided with the Type32 handle
+      // 0x2020 once the map grew to 15+ runs (Type32 then vanished from DMI).
+      RECORD(Map,sizeof(Map),19,(EFI_SMBIOS_HANDLE)(0x2100+runs),NULL,0);
       runs++;
      }else if(Run>Start){
       Skipped++;
@@ -134,7 +137,7 @@ EFI_STATUS EFIAPI DegasSmbiosEntry(EFI_HANDLE Parent,EFI_SYSTEM_TABLE *SystemTab
    // Memory-map query unavailable: keep one conservative record limited to the
    // first conventional RAM window rather than a whole-RAM claim.
    Map.ExtendedStartingAddress=0x40000000;Map.ExtendedEndingAddress=0x443fffffULL;
-   RECORD(Map,sizeof(Map),19,0x2013,NULL,0);
+   RECORD(Map,sizeof(Map),19,0x2100,NULL,0);
    DEBUG((DEBUG_ERROR,"OPD2407 SMBIOS type19 fallback first_window\n"));
   }
  }
