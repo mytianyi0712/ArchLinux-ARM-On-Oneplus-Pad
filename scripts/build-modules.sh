@@ -3,9 +3,11 @@
 #
 # Usage: ./scripts/build-modules.sh /path/to/linux-7.3.4 [--lenient]
 #
-# The kernel tree must already be configured for OPD2407 (run build-kernel.sh
-# at least through `make modules_prepare`). hi846 is in-tree and is built by
-# the kernel itself.
+# The kernel tree must already be configured for OPD2407 and built through
+# `make modules` (build-kernel.sh does this).  `make modules_prepare` alone is
+# not enough: it does not write the in-tree module symbol versions that
+# external modules such as opd-flash need (e.g. v4l2-flash-led-class).  hi846
+# is in-tree and is built by the kernel itself.
 #
 # Fixes vs the old script (audit §2.4/§2.9):
 #   * touch is no longer built: kernel/drivers/touch is the r215 copy that the
@@ -83,6 +85,35 @@ declared_ko() {
                 if (a[i] ~ /\.o$/) { sub(/\.o$/, ".ko", a[i]); print a[i] }
         }' "$1" | LC_ALL=C sort -u
 }
+
+# External modules are linked against the kernel tree's top-level
+# Module.symvers.  A full `make modules` writes vmlinux and in-tree module
+# exports there; an incremental/partial build can leave a vmlinux-only file,
+# and every external module then fails modpost with undefined symbols (this
+# is what forced the flash/VDEC builds to pass KBUILD_EXTRA_SYMBOLS by hand).
+# Rebuild the symbol table when modules.order is missing or the file has no
+# module provider.  This is a generic kbuild consistency check, not a
+# flash-specific workaround.
+if [ ! -s "$KDIR/modules.order" ] || [ ! -f "$KDIR/Module.symvers" ] ||
+   ! awk '$3 != "vmlinux" { found = 1 } END { exit !found }' "$KDIR/Module.symvers"; then
+    echo "== in-tree module symbols =="
+    if ! command -v bc >/dev/null 2>&1; then
+        echo "error: rebuilding in-tree modules needs 'bc' (timeconst.h)" >&2
+        echo "       install bc (Arch: sudo pacman -S bc) or run build-kernel.sh on a host that has it" >&2
+        exit 1
+    fi
+    rm -f "$KDIR/Module.symvers"
+    if ! make -C "$KDIR" ARCH=arm64 LLVM=1 -j"$jobs" modules; then
+        echo "error: failed to build in-tree modules / Module.symvers" >&2
+        echo "       run build-kernel.sh or: make -C $KDIR ARCH=arm64 LLVM=1 modules" >&2
+        exit 1
+    fi
+fi
+if [ -s "$KDIR/modules.order" ] &&
+   ! awk '$3 != "vmlinux" { found = 1 } END { exit !found }' "$KDIR/Module.symvers"; then
+    echo "error: $KDIR/Module.symvers has no in-tree module symbols" >&2
+    exit 1
+fi
 
 fail=0
 # Several source dirs can publish into the same output dir (backlight and
@@ -202,6 +233,69 @@ else
     else
         echo "error: lvts_thermal needs $KDIR/drivers/thermal/mediatek/lvts_thermal.c" \
              "and CONFIG_MTK_LVTS_THERMAL=m (run build-kernel.sh first)" >&2
+        fail=1
+    fi
+fi
+
+# DVFSRC is in-tree and only binds when the board DTS enables the node.  Ship
+# it next to the other core modules so enabling the provider does not need a
+# second build.  It stays INIT-only until the regulator/ICC consumers exist.
+if grep -q '^CONFIG_MTK_DVFSRC=m' "$KDIR/.config"; then
+    echo "== core (in-tree mtk-dvfsrc) =="
+    rm -f "$KDIR/drivers/soc/mediatek/mtk-dvfsrc.ko"
+    make -C "$KDIR" M="$KDIR/drivers/soc/mediatek" ARCH=arm64 LLVM=1 -j"$jobs" modules
+    mkdir -p "$ROOT/output/modules/core"
+    if check_mod "$KDIR/drivers/soc/mediatek/mtk-dvfsrc.ko" mtk-dvfsrc.ko; then
+        cp "$KDIR/drivers/soc/mediatek/mtk-dvfsrc.ko" "$ROOT/output/modules/core/"
+        "$ROOT/scripts/update-sums.sh" modules/core/mtk-dvfsrc.ko >/dev/null \
+            && echo "  recorded in output/SHA256SUMS"
+    else
+        fail=1
+    fi
+
+    if grep -q '^CONFIG_REGULATOR_MTK_DVFSRC=m' "$KDIR/.config"; then
+        rm -f "$KDIR/drivers/regulator/mtk-dvfsrc-regulator.ko"
+        make -C "$KDIR" M="$KDIR/drivers/regulator" ARCH=arm64 LLVM=1 -j"$jobs" \
+            KBUILD_EXTRA_SYMBOLS="$KDIR/drivers/soc/mediatek/Module.symvers" modules
+        if check_mod "$KDIR/drivers/regulator/mtk-dvfsrc-regulator.ko" \
+                     mtk-dvfsrc-regulator.ko; then
+            cp "$KDIR/drivers/regulator/mtk-dvfsrc-regulator.ko" \
+                "$ROOT/output/modules/core/"
+            "$ROOT/scripts/update-sums.sh" modules/core/mtk-dvfsrc-regulator.ko >/dev/null \
+                && echo "  recorded in output/SHA256SUMS"
+        else
+            fail=1
+        fi
+    fi
+fi
+
+if grep -q '^CONFIG_INTERCONNECT_MTK_MT8196=m' "$KDIR/.config"; then
+    echo "== core (in-tree interconnect) =="
+    rm -f "$KDIR/drivers/interconnect/mediatek/icc-emi.ko" \
+          "$KDIR/drivers/interconnect/mediatek/mt8196.ko"
+    make -C "$KDIR" M="$KDIR/drivers/interconnect/mediatek" ARCH=arm64 LLVM=1 -j"$jobs" \
+        KBUILD_EXTRA_SYMBOLS="$KDIR/drivers/soc/mediatek/Module.symvers" modules
+    for m in icc-emi.ko mt8196.ko; do
+        if check_mod "$KDIR/drivers/interconnect/mediatek/$m" "$m"; then
+            cp "$KDIR/drivers/interconnect/mediatek/$m" "$ROOT/output/modules/core/"
+            "$ROOT/scripts/update-sums.sh" "modules/core/$m" >/dev/null \
+                && echo "  recorded in output/SHA256SUMS"
+        else
+            fail=1
+        fi
+    done
+fi
+
+if grep -q '^CONFIG_DRM_MEDIATEK=m' "$KDIR/.config"; then
+    echo "== display (in-tree mediatek-drm) =="
+    rm -f "$KDIR/drivers/gpu/drm/mediatek/mediatek-drm.ko"
+    make -C "$KDIR" M="$KDIR/drivers/gpu/drm/mediatek" ARCH=arm64 LLVM=1 -j"$jobs" modules
+    if check_mod "$KDIR/drivers/gpu/drm/mediatek/mediatek-drm.ko" mediatek-drm.ko; then
+        cp "$KDIR/drivers/gpu/drm/mediatek/mediatek-drm.ko" \
+            "$ROOT/output/modules/display/"
+        "$ROOT/scripts/update-sums.sh" modules/display/mediatek-drm.ko >/dev/null \
+            && echo "  recorded in output/SHA256SUMS"
+    else
         fail=1
     fi
 fi

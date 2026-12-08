@@ -1,4 +1,6 @@
 // Host regression: actual UEFI types and actual read-only Block I/O callbacks.
+#define DEGAS_UFS_HOST_TEST 1
+#define DEGAS_UFS_SLOT_TEST 1
 #include <Uefi.h>
 #include <Protocol/BlockIo.h>
 #include <Protocol/DevicePath.h>
@@ -86,6 +88,11 @@ static void BootWatchdogFeed(void){MmioWrite32(0x1c00a008,0x1971);}
 static UINTN AsciiSPrint(CHAR8 *Out,UINTN Size,const CHAR8 *Format,...){va_list ap;int N;va_start(ap,Format);N=vsnprintf((char*)Out,Size,(const char*)Format,ap);va_end(ap);return N<0?0:(UINTN)N;}
 static EFI_STATUS Label(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop,UINTN Y,CONST CHAR8 *Text){(void)Gop;(void)Y;if(report_count<8)snprintf((char*)report_lines[report_count++],sizeof(report_lines[0]),"%s",Text);return EFI_SUCCESS;}
 #include "../../mu/Platforms/Xiaomi/degasPkg/Drivers/CheckpointDxe/UfsReadCommand.h"
+/* Host shims for the EDK2 BaseLib helpers used by UfsCopy/UfsBlockIo. */
+static UINT32 ReadUnaligned32(CONST UINT32 *p){UINT32 v;memcpy(&v,p,sizeof v);return v;}
+static void WriteUnaligned32(VOID *p,UINT32 v){memcpy(p,&v,sizeof v);}
+static void MemoryFence(void){__sync_synchronize();}
+static BOOLEAN mUfsBootStarted;
 #include "../../mu/Platforms/Xiaomi/degasPkg/Drivers/CheckpointDxe/UfsCopy.h"
 static BOOLEAN UfsProbePacket(const UINT8 *q,UINT32 n){
  UINT8 *r=(void*)0x44471080,*d=(void*)0x44472000;
@@ -107,6 +114,15 @@ static BOOLEAN UfsProbePacket(const UINT8 *q,UINT32 n){
 }
 #include "../../mu/Platforms/Xiaomi/degasPkg/Drivers/CheckpointDxe/UfsBlockIo.h"
 #include "../../mu/Platforms/Xiaomi/degasPkg/Drivers/CheckpointDxe/UfsFileTest.h"
+static UINT8 slot_image[11 * 4096];
+static unsigned slot_writes;
+static BOOLEAN slot_write_ok;
+static BOOLEAN UfsWriteMisc(CONST UINT8 *Block){
+  if(!slot_write_ok)return FALSE;
+  memcpy(slot_image + 10 * 4096, Block, 4096);
+  slot_writes++;
+  return TRUE;
+}
 static void mutate_transport_state(void){
   if(test_disable_transport_on_locate)mUfsActive=FALSE;
   if(test_record_write_on_locate)mUfsWriteAttempts++;
@@ -230,6 +246,40 @@ static void content(const UINT8 *b,unsigned blocks,UINT32 lba){
  for(unsigned j=0;j<blocks;j++)for(unsigned k=0;k<4096;k++)assert(b[j*4096+k]==(UINT8)(lba+j));
 }
 static void untouched(const UINT8 *b,unsigned n){for(unsigned i=0;i<n;i++)assert(b[i]==0xa5);}
+static void slot_setup(CHAR8 suffix,UINT8 tries,UINT8 current_ok,UINT8 other_ok){
+  UINT8 *C=slot_image + 10 * 4096 + 2048;
+  UINT32 crc;
+  init(0);
+  memset(slot_image,0,sizeof slot_image);
+  C[0]='_';C[1]=(UINT8)suffix;C[2]=0;C[3]=0;
+  C[4]='B';C[5]='C';C[6]='A';C[7]='B'; /* 0x42414342 little-endian */
+  C[8]=1;C[9]=2;
+  if(suffix=='a'){C[16]=15;C[17]=tries;C[18]=current_ok;C[19]=15;C[20]=7;C[21]=other_ok;}
+  else {C[16]=15;C[17]=7;C[18]=other_ok;C[19]=15;C[20]=tries;C[21]=current_ok;}
+  crc=UfsCrc32((volatile UINT8 *)C,28);memcpy(C+28,&crc,4);
+  mBcbValid=TRUE;mUfsBootStarted=TRUE;mUfsActive=TRUE;
+  mMiscLba=10;mMiscBlocks=1;
+  mBootALba=20;mBootABlocks=2;mBootBLba=30;mBootBBlocks=2;
+  mBootSlot=(CHAR16)suffix;mBootSlotSuccessful=current_ok;
+  mBootLba=suffix=='a'?20:30;mBootBlocks=2;
+  read_image=slot_image;read_image_bytes=sizeof slot_image;
+  slot_writes=0;slot_write_ok=TRUE;
+}
+static void test_slot_tick(void){
+  UINT8 bcb[4096];
+  slot_setup('b',3,0,1);memcpy(bcb,slot_image+10*4096,4096);
+  UfsSlotTick(bcb);
+  assert(slot_writes==1&&bcb[2048+1]=='b'&&bcb[2048+20]==2&&mBootLba==30);
+  slot_setup('b',0,0,1);memcpy(bcb,slot_image+10*4096,4096);
+  UfsSlotTick(bcb);
+  assert(slot_writes==1&&bcb[2048+1]=='a'&&mBootLba==20&&mBootBlocks==2);
+  slot_setup('b',0,1,1);memcpy(bcb,slot_image+10*4096,4096);
+  UfsSlotTick(bcb);
+  assert(slot_writes==0&&mBootLba==30);
+  slot_setup('b',0,0,1);slot_write_ok=FALSE;memcpy(bcb,slot_image+10*4096,4096);
+  UfsSlotTick(bcb);
+  assert(!slot_write_ok&&slot_image[10*4096+2048+1]=='b'&&mBootLba==30);
+}
 int main(void){
   assert(mmap((void*)0x44470000,65536,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0)==(void*)0x44470000);
   test_publication_success();test_publication_failures();test_partition_entry_search();
@@ -277,7 +327,8 @@ int main(void){
   content(b+1,14,123);assert(b[0]==0xa5);untouched(b+1+14*4096,sizeof b-1-14*4096);
   assert(UfsBioRead(&mUfsBio,2,0,4096,b)==EFI_DEVICE_ERROR&&packets==2);
  }
+ test_slot_tick();
  assert(munmap((void*)0x44470000,65536)==0);
-  puts("PASS: BlockIO batching/alignment/read-only plus publication stages 1-12, EFI statuses, cleanup and 89 GPT children");
+  puts("PASS: BlockIO batching/alignment/read-only plus publication stages 1-12, EFI statuses, cleanup and 89 GPT children, A/B tick");
  return 0;
 }

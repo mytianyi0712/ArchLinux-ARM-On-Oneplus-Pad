@@ -41,7 +41,7 @@ dd if=/dev/disk/by-partlabel/expdb bs=1M count=8 2>/dev/null | strings | grep -E
 
 若日志中出现 `wdt_status:0x6`，说明设备触发了硬件看门狗复位，通常并非电源供电不足所致。常见诱因包括：
 
-- **进入系统休眠**：s2idle 默认启用。长时间睡眠后若出现 `wdt_status`，先看 `journalctl -b -1 | grep -E "PM: suspend|vcp: (suspend|resume)"` 和 `/sys/power/suspend_stats`；`mtu3` 在 gadget UDC 仍绑定时会返回 `-EBUSY`，确认 `opd-usb-sleep.service` 为 enabled 且 `pre` 步骤没有报错。解码会话存在时挂起会被主动拒绝（`suspend: N codec session(s) still live`），关掉播放器即可重试。
+- **进入系统休眠**：s2idle 默认启用。长时间睡眠后若出现 `wdt_status`，先看 `journalctl -b -1 | grep -E "PM: suspend|vcp: (suspend|resume)"` 和 `/sys/power/suspend_stats`；`mtu3` 在 gadget UDC 仍绑定时会返回 `-EBUSY`，确认 `opd-usb-sleep.service` 为 enabled 且 `pre` 步骤没有报错。解码会话存在时挂起会被主动拒绝（`suspend: N codec session(s) still live`），关掉播放器即可重试；若日志有 `decoder shutdown uncertain; retaining session and DMA`，2026-12-06 起的驱动会在 1 s 后自动重试并每 10 s 再试，直到另一个 VCP 客户端释放或重启。
 - **Wi-Fi DMA 窗口耗尽**：大流量下载触发 `DMA window full`，检查 `dmesg | grep "DMA window"` 以及环形队列/TCP 缓冲配置。
 - **非法物理地址访问**：在内核或用户态读取了安全世界独占的内存或寄存器（避免直接操作 `/dev/mem`）。
 - **相机 IOMMU / LARB 配置错误**：检查 `dmesg` 中是否正常出现 `1e810000.iommu: bound`；若未绑定，唤醒 larb29 时会触发空指针 oops。

@@ -1,15 +1,15 @@
 # 硬件支持状态
 
-本文档记录当前基线版本（**r238-flash**，2026-12-05：PWM 闪光灯驱动；在 r237 的生产 cmdline、r236 的 s2idle、SPMI 2.0 + PMIC keys 中断、MFG 供电域下电、PD 9 V 与扩展坞自动切换供电角色之上；内核 Linux 7.3.4 r238，UEFI FD 仍为 r214）在 OPD2407 上的各子系统支持情况、核心验证结论以及已知遗留问题。
+本文档记录当前基线版本（**r243-dvfsrc-start**，2026-12-06：r238 内核 + DVFSRC/生产 VENC/display ICC DTB + A/B 自动回滚 UEFI FD；内核 Linux 7.3.4 r238，UEFI FD `10d1b63a…`、BIOS 日期 `12/06/2026`）在 OPD2407 上的各子系统支持情况、核心验证结论以及已知遗留问题。
 
-> 2026-12-01 第二轮审计修复已上机 `boot_b`（Image `ab7acce…`）；2026-12-03 的 s2idle/SPMI 配方在设备上连续睡 370 s/100 s 验收；2026-12-04 的 `boot-r236-dock9v-a.img` 已刷入 a 槽，直插 9 V 与经扩展坞 9 V 均实测通过；2026-12-05 的 `boot-r237-prodcmd-a.img` 已刷入 a 槽，cmdline 为 `console=tty0 console=ttyAMA0 loglevel=4 clk_ignore_unused panic=10 oops=panic`；同日 `boot-r238-flash-a.img` 刷入 a 槽，新增 PWM 闪光灯驱动。
+> 2026-12-01 第二轮审计修复已上机 `boot_b`（Image `ab7acce…`）；2026-12-03 的 s2idle/SPMI 配方在设备上连续睡 370 s/100 s 验收；2026-12-04 的 `boot-r236-dock9v-a.img` 已刷入 a 槽，直插 9 V 与经扩展坞 9 V 均实测通过；2026-12-05 的 `boot-r237-prodcmd-a.img` 已刷入 a 槽，cmdline 为 `console=tty0 console=ttyAMA0 loglevel=4 clk_ignore_unused panic=10 oops=panic`；同日 `boot-r238-flash-a.img` 刷入 a 槽，新增 PWM 闪光灯驱动；2026-12-06 22:37 将 `r241-venc-icc` 刷入 a 槽并启动验证，provider/regulator/ICC/VENC 自动加载，1080p60 编码与 ICC 带宽请求正常；同日 23:30 将 `r242-display-icc` 刷入 a 槽并启动验证：display ICC 的 `14000000.syscon` 为 avg 3467304 / peak 5200956 kBps，运行稳定、无复位；同日 23:50 将 `r243-dvfsrc-start` 刷入 a 槽，启动 15 s 后 `START` 正常发出，display/VENC ICC 与 1080p60 编码均通过，运行稳定。
 
 ## 子系统支持矩阵
 
 | 子系统 | 当前状态 | 实测情况与说明 |
 |---|---|---|
 | UEFI 引导 | 可用 | 完成 UFS、GOP 显示及输入枚举；LinuxBoot 从当前活动槽位读取 OPDL；`dmidecode` 与 `hostnamectl` 硬件信息正常 |
-| A/B 槽与 OTA | 可用（手动回滚） | `opd-ota` 写非活动槽并整分区校验、切换 `misc` 的 `bootloader_control`；`opd-slot-successful.service` 启动后标记成功。首级 bootloader 不递减 tries，失败需 `opd-ota rollback` 手动回退，见 [`ota.md`](ota.md) |
+| A/B 槽与 OTA | 可用（UEFI 自动回滚已上机验证） | `opd-ota` 写非活动槽并整分区校验、切换 `misc` 的 `bootloader_control`；`opd-slot-successful.service` 在图形目标后标记成功。`CheckpointDxe` 已实现 tries 递减与耗尽自动换槽。实测确认实际 UEFI FD 来自 **a 槽**：b 槽试写新 FD 后 BIOS 日期不变，b 槽 UEFI 不参与启动；随后把新 FD 写入 a 槽，BIOS 日期变为 `12/06/2026`。停用成功标记后 `activate b` + `pending 1`，b 启动时 tries 从 1 减到 0；再次重启 UEFI 自动切回 a 并从 a 的 OPDL 启动。当前两槽均 successful、a active；新 FD 已纳入 r243-dvfsrc-start 发布产物，见 [`ota.md`](ota.md) |
 | 显示输出 | 可用 | `mediatek-drm` 接管 2800×2000；默认 60 Hz（首次登录 `opd-display-refresh` 一次性设定，可在系统设置切回 120 Hz）；KWin Wayland 配合 `panthor` 正常合成渲染 |
 | 触摸屏 | 可用 | Novatek NT36532 多点触控正常；每次屏幕 modeset/reset 后由驱动自动重载固件 |
 | 背光控制 | 可用 | 双 KTZ8866 驱动屏幕左右两半（`dual=1`），亮度分布均匀且支持开机恢复 |
@@ -24,15 +24,15 @@
 | 人脸解锁（前摄） | 可用 | `opdface` 用 YuNet + SFace 做人脸比对（阈值 0.40，默认不做活体），`sudo`/`kde-face`/`plasmalogin` 已接线；相机开流曾硬复位一次，已加 `hi846` standby 防护并恢复启用、继续观察（见 [`face-unlock.md`](face-unlock.md) 与下文“间歇开流硬复位”）；对外提供 fprintd 兼容的 `net.reactivated.Fprint`。 |
 | 摄像头 | 部分可用 | 前后摄均可输出 3264×2448 @ 30 fps 画面并完成自动对焦，适配 libcamera / PipeWire / `plasma-camera`；暂不支持双摄并发 |
 | 传感器（IMU/ALS/霍尔/磁力计） | 可用 | `opd-sensors.ko`：BMI3xy（SCP SPI1）提供加速度/陀螺/温度，STK37660（SCP I2C3）提供环境光与 RGB，MXG4300（SCP I2C0 `0x0c`）提供三轴磁场（IIO `mxg4300`，Gauss）；MHA100KN 霍尔（GPIO 513）上报 `SW_LID`，`opd-powerkey` 负责合盖关背光、开盖亮屏。KWin 需把 `autoRotation` 设为 `Always`、`automaticBrightness` 设为 `true`（`~/.config/kwinoutputconfig.json`） |
-| 闪光灯 | 可用 | `opd-flash.ko` 注册 LED flash class 与 V4L2 flash subdev：torch 24–120 mA、flash 28–1 180 mA，`flash_strobe` 700 ms 超时自动关断；GPIO16 ENF、GPIO120 ENM/PWM。本板 PWM 计数器实际跑在 32.768 kHz，period 取 100 计数（约 331 Hz），避免 1000 计数下 32 Hz 的可见闪烁 |
+| 闪光灯 | 可用 | `opd-flash.ko` 注册 LED flash class 与 V4L2 flash subdev：torch 24–120 mA、flash 28–1 180 mA，`flash_strobe` 700 ms 超时自动关断；GPIO16 ENF、GPIO120 ENM/PWM。本板 PWM 计数器实际跑在 32.768 kHz，period 取 100 计数（约 331 Hz），避免 1000 计数下 32 Hz 的可见闪烁。2026-12-06 修复超时 work 与 setter/remove 的 `cancel_work_sync()` 死锁（work 改 `mutex_trylock()`，状态读改 `READ_ONCE()`）；`opd-flash.ko` `d1f19db2…` 已上机，100 次 100 ms 超时 + `rmmod` 循环通过 |
 | 振动 / NFC | 无硬件 | 本机生效 overlay（e01-id1）无 haptic/NFC 节点；`mt6368_vibr` 用作后摄 AF 电源，手机变体的 AW86927/SN220T 不适用 |
 | USB-C 扩展坞 | 可用 | `source + host` 与 `sink + host` 两种角色下键鼠、读卡器、NVMe 均正常；先插坞再插供电时由 `opd-dock-role` 主动请求 PR_Swap 完成切换。早期“接 PD 电源后 USB 2.0 失效”经 `e5527f2` 修复并复验 |
 | 充电 | 可用 | 原厂 5 V、直插 9 V PD 与经扩展坞 9 V PD 均实测通过（probe 阶段写 14.5 V 输入 OVP）；SuperVOOC 暂不可用 |
 | 电量计 | 可用 | 采用原厂 ZCV 查表、IR 内阻补偿与库仑计数，电量读数与电压匹配 |
 | 关机 | 可用 | 通过 PSCI 实现完整掉电；若关机时仍插着充电线，PMIC 会按充电逻辑重新拉起开机 |
 | 系统休眠（suspend） | 可用 | s2idle：睡眠前解绑 gadget UDC、halt VCP，唤醒后重载 TCM 重新放核；超过 3 分钟的睡眠依赖 `WatchdogSec=0` drop-in，否则 systemd 会在唤醒瞬间杀掉 logind/journald |
-| 硬件视频解码 | 可用（H.264 ≤ 1080p） | VCP 冷启动、`/dev/video2` 注册；ffmpeg（`h264_v4l2m2m` / VA-API）、GStreamer（`v4l2h264dec`）与 Chromium（`V4L2VideoDecoder`）均能直接调用，1080p 450 帧稳定；HEVC/VP9 与 ≥ 4K 仍是缺口，见 [`vcp-decode.md`](vcp-decode.md) |
-| 硬件视频编码 | 可用（H.264/HEVC，≤ 4K） | `mtk-vcp-venc` 注册 `/dev/video3`（V4L2 M2M）；ffmpeg `h264_v4l2m2m`/`hevc_v4l2m2m`、GStreamer `v4l2h264enc` 可调用，1080p30 30 帧 0.39 s、4K 5 帧与 H.264 High/HEVC Main 实测可解，见 [`vcp-encode.md`](vcp-encode.md) |
+| 硬件视频解码 | 可用（H.264/HEVC/VP9；HEVC 4K） | VCP 冷启动后注册 `/dev/videoN`（节点号由 probe 顺序决定，用 `v4l2-ctl --list-devices` 查；当前 boot 为 `/dev/video3`）；ffmpeg（`h264_v4l2m2m` / `hevc_v4l2m2m` / `vp9_v4l2m2m` / VA-API）、GStreamer 与 Chromium 均能直接调用；1080p H.264 450 帧稳定；2026-12-06 修复 START `data[0]/data[1]` 顺序后，HEVC 320×240 10/10、3840×1920/2160 30 帧 3/3、VP9 320×240 3/3 均通过，无 IOMMU fault；teardown 失败自动延迟重试。更大分辨率/长片源矩阵仍待补，见 [`vcp-decode.md`](vcp-decode.md) |
+| 硬件视频编码 | 可用（H.264/HEVC，≤ 4K） | `mtk-vcp-venc` 注册 `/dev/videoN`（节点号由 probe 顺序决定；当前 boot 为 `/dev/video0`）；ffmpeg `h264_v4l2m2m`/`hevc_v4l2m2m`、GStreamer `v4l2h264enc` 可调用，1080p30 30 帧 0.39 s、4K 5 帧与 H.264 High/HEVC Main 实测可解，见 [`vcp-encode.md`](vcp-encode.md) |
 | 双摄同时开启 | 不支持 | 受限于 libcamera simple pipeline 的单实例限制 |
 
 ---
@@ -43,16 +43,21 @@
 
 | 文件 | SHA256 |
 |---|---|
-| `output/images/boot-r224-audit.img`（刷 `boot_b`） | `7d67278572b5a84458989520db23483901d270f663ed6db92ade6388ff4b9567` |
-| `output/images/boot-r224-audit-a.img`（刷 `boot_a`） | `4c7851d06a1c7c4bd68a941474d43d5e43390b27bf47ad0fad7c99fce1901db9` |
-| `output/images/Image-r224-audit` | `ab7acce55442a5d9e86be71ac99c53975dae745f052ca74c0b26dc4060689fd6` |
-| `output/dtb/opd2407-r224-audit.dtb` | `86ae86d1a69d1b97190db6455fce350ef821c3f9180657d909ce34515ac4206f` |
-| `output/modules/thermal/lvts_thermal.ko` | `beead3214c972d2edf327ca860a8328c40648aac06e6a8f8536839ce1bd15ca1` |
-| `output/modules/thermal/opd_lvts_probe.ko` | `b50ab89ee86e95b716003198b58b1e306531a2a1d41d5208b952d0b5d2fbb6b3` |
-| `output/modules/core/zram.ko` | `eda441efce58a971829a7dfe3d223c20a7b3e07c0f14a42f8a5eadc54f872874` |
-| `output/modules/core/zsmalloc.ko` | `856049e776dedca9fe4c47386ae6d47c0b56f3e7a59861b8704c7a9cf8d674d4` |
-| `output/modules/gpu/opd_gpu_pwr.ko` | `1f6e1bbb6ee9b27ef6589314f12b6b6881aeeb42796d27525236bec1bef3d19c` |
-| `output/kernel/Image`（构建产物，随基线重建） | 见 `output/SHA256SUMS`（`make check` 校验） |
+| `output/images/boot-r243-dvfsrc-start.img`（刷 `boot_b`） | `3bec60de736f8183409e2dd4d4e2ee9708fdf153d0fca0a5d51b06d371203d67` |
+| `output/images/boot-r243-dvfsrc-start-a.img`（刷 `boot_a`） | `3bec60de736f8183409e2dd4d4e2ee9708fdf153d0fca0a5d51b06d371203d67` |
+| `output/images/SILICIUM_UEFI-opd2407-r243-dvfsrc-start.fd` | `10d1b63acf815398b36da235071211bb66d2068272f725eb674e2b6142505e7e` |
+| `output/kernel/Image` | `a4db9d2264478d49cc8f83b5ab3c926aa5871f1afbc006ae13c9c3ae057a4e62` |
+| `output/dtb/opd2407-r243-dvfsrc-start.dtb` | `c229f0eef0440fd0a1c3caedadf839ba58c608e514cfa465f4823494027d3c5d` |
+| `output/modules/leds/opd-flash.ko` | `d1f19db2bdb28022ff75c972fab0344ac53838da14c5ed981f5b0fcccd6d8c3c` |
+| `output/modules/thermal/lvts_thermal.ko` | `fe9dd2d965d3af67f11481d002728e20f20d948f308f5455e8a24a543e4a9abc` |
+| `output/modules/thermal/opd_lvts_probe.ko` | `2f6710e2ea191da0a1b67e2d2decf1a5ddd375bb54f265ae51724b991548891a` |
+| `output/modules/core/zram.ko` | `700231ae5c20473829a563238eb9788fbd114e589057bc6339d36482651292ea` |
+| `output/modules/core/zsmalloc.ko` | `7ceb2512e57772ec9ca1d9264675118624cbe0e7afec7c561be071e7d824b42c` |
+| `output/modules/gpu/opd_gpu_pwr.ko` | `1c9625ab3cf21ee4e6e57f57ff7ad969c97c228e7ea2eef1085202709a9bde3b` |
+| `output/modules/core/mtk-dvfsrc.ko` | `9bfd60b6bdec0d66274e85986d2e09ced7e072255136e486df21812c8a690bbd` |
+| `output/modules/core/mtk-dvfsrc-regulator.ko` | `f2e2b69d63a5947a997d6f35f0254b3bf525661c4511a01079bce95a66621623` |
+| `output/modules/core/icc-emi.ko` | `565448fc4703bd966756a7c38debbb82d4439b045503e1aa80ccf9890df91d87` |
+| `output/modules/core/mt8196.ko` | `e6c58a188d144a2df880fdd42321175a1ab90092fc7d3b78779febe6773020b2` |
 
 回滚与 VCP/VDEC 调试基线的产物（`boot-r221-thermal*`、`boot-r220-larb29`、
 `boot-r223-iommu`、`dtb/opd2407-r220.dtb`/`r221.dtb`、`vcp/`、`vaapi/`）
@@ -65,7 +70,7 @@
 
 在移植和调试过程中，有几项与平台特性密切相关的结论需要留意，修改对应模块时不要轻易推翻：
 
-- **A/B 槽位选择机制**：UEFI 从 `misc` 分区的 `bootloader_control` 读取 `slot_suffix`，两槽的 `Image`/`DTB` 必须相同。早期“一个槽放 UEFI、另一个槽放内核”的方案自 r214 起已彻底废弃；r221/r224-audit 起两个 boot 变体只保留各自槽位的 UEFI FD，因此需按槽写对应变体，不能用一个文件 `both` 覆盖。槽位读写在 Linux 侧由 `opd-ota` 完成（`opd-ota write` / `activate` / `rollback`），控制块只有 32 字节、CRC 覆盖前 28 字节；实测首级 bootloader 不递减 `tries_remaining`，所以回滚是手动的，详见 [`ota.md`](ota.md)。
+- **A/B 槽位选择机制**：UEFI 从 `misc` 分区的 `bootloader_control` 读取 `slot_suffix`，两槽的 `Image`/`DTB` 必须相同。实际运行的 UEFI FD 来自 **a 槽**；b 槽里的 UEFI FD 不参与启动（2026-12-06 用 BIOS 日期标记 FD 写入 b 后切 b 启动，`bios_date` 未变，tries 也未递减）。因此 b 槽只能更新内核/DTB，更新 UEFI 需要写 a 槽，且 a 槽 UEFI 损坏后没有自动恢复路径。槽位读写在 Linux 侧由 `opd-ota` 完成（`opd-ota write` / `activate` / `rollback`），控制块只有 32 字节、CRC 覆盖前 28 字节；首级 bootloader 不递减 `tries_remaining`，现在由 UEFI `CheckpointDxe` 在每次启动时递减并在耗尽后自动换槽。该逻辑已写入 a 槽并在设备上验证：b 的 tries 1→0 后再次重启，UEFI 自动切回 a，详见 [`ota.md`](ota.md)。
 - **UFS 稳定性**：在接管 UFS 的 6 个门控时钟与 3 个复位信号后，冷启动首次探测已经稳定，正常启动不再需要额外 rebind。
 - **8 GB 物理内存与 `MemTotal`**：按本机 43 个 mblock 重建 `reserved-memory` 并经全盘与内存压测验证后，Linux 可见内存 `MemTotal ≈ 6.22 GiB` 属于正常现象。其余部分为固件、安全世界页表与帧缓冲保留区，切勿随意删除保留节点。
 - **相机 IOMMU 与 LARB 分配**：`mdp` IOMMU 的 `mediatek,larbs` 列表不能包含显示侧已占用的 larb13/14，否则会导致 component 框架拒绝绑定 `mdp` 主设备，使 larb29 的 `mmu` 指针为空并在 CAMSV C 唤醒时触发 oops。r220 的设备树已修正此配置。
@@ -123,22 +128,24 @@ PAM 栈保留了 `pam_unix` 兜底：人脸失败或引擎不可用时仍可输�
 
 还有一条容易忽略的坑：s2idle 不冻结 `CLOCK_MONOTONIC`（`kernel/power/suspend.c` 对 `PM_SUSPEND_TO_IDLE` 直接走 `s2idle_loop()`，跳过 `syscore_suspend()`），任何超过 3 分钟的睡眠都会让 systemd 认为 logind/journald 卡死并在唤醒瞬间 SIGABRT 掉它们，桌面随即失去 DRM master。`rootfs` 覆盖层给 systemd 自带的 `logind`/`journald`/`udevd`/`timesyncd`/`localed`/`hostnamed` 加了 `WatchdogSec=0` 的 drop-in（systemd issue #9538 的通行做法），OPD2407 自己的服务不受影响。`logind` 的 `IdleAction` 仍为 `ignore`，自动睡眠交给 `opd-powerkey`。
 
-功耗优化目前完成了 GPU DVFS 与 LVTS 热节流（75/85/95 °C 依次压低 CPU 三簇与 GPU 上限）、GPU runtime 下电（MFG 供电域随 panthor 静默关断）、空闲关背光（`opd-powerkey` 的 `bl_power` 路径，**不使用 DPMS**，因为停 DSI 会打死 TDDI 触摸核）、默认 60 Hz 刷新率（首次登录由 `opd-display-refresh` 一次性设定，可手动切 120 Hz）以及 4 GiB lz4 zram swap（`opd-zram.service`）。s2idle 已打通；剩下的功耗缺口是 CPU 深 idle（固件拒绝 PSCI `CPU_SUSPEND` power-down，需 UEFI 实现或移植 MTK idle 驱动）、DVFSRC，以及媒体 IP 的电源域常开。
+功耗优化目前完成了 GPU DVFS 与 LVTS 热节流（75/85/95 °C 依次压低 CPU 三簇与 GPU 上限）、GPU runtime 下电（MFG 供电域随 panthor 静默关断）、空闲关背光（`opd-powerkey` 的 `bl_power` 路径，**不使用 DPMS**，因为停 DSI 会打死 TDDI 触摸核）、默认 60 Hz 刷新率（首次登录由 `opd-display-refresh` 一次性设定，可手动切 120 Hz）以及 4 GiB lz4 zram swap（`opd-zram.service`）。s2idle 已打通；剩下的功耗缺口是 CPU 深 idle、DVFSRC 消费端与媒体 IP 电源域常开。深 idle 在 2026-12-06 用 vendor 小核参数（`local-timer-stop`、`min-residency-us=1890`）复测，8 个 CPU 的 `state1/usage` 仍为 0、`state1/rejected` 短时间涨到 13.8–31.5 万，确认固件仍拒绝 PSCI `CPU_SUSPEND(0x00010000)`；需要 SILICIUM UEFI/ATF 实现 powerdown 或移植 MTK LPM，内核 DT/governor 不是瓶颈。测试后已回滚 a 槽，b 槽恢复原 r238。DVFSRC 的 MT6897 provider 已按 vendor MT6983 寄存器/OPP 接入 mainline（patch 18，`CONFIG_MTK_DVFSRC=m`，`modules/core/mtk-dvfsrc.ko`），provider/regulator 与 VENC 使用的 ICC `emi` 默认启用；当前由 DTS 的 `mediatek,dvfsrc-start-delay-ms = <15000>` 在启动 15 s 后发 `START`；此时 display CRTC 与 VENC 消费者已注册，无该属性时仍保持 INIT-only。b 槽 INIT-only 实测 `DRAM type 0, 42 OPPs`、`vbuck6 775000 uV`，运行稳定；regulator 子节点也已接入（patch 19，`CONFIG_REGULATOR_MTK_DVFSRC=m`，`modules/core/mtk-dvfsrc-regulator.ko`），电压表为 `575/600/650/725/750/800 mV`；b 槽测试 DTB 同时启用 provider 和 regulator 后，`dvfsrc-vcore` 成功注册并读回 `575000 uV`，运行稳定。ICC provider 也已接入（patch 20，`CONFIG_INTERCONNECT_MTK=y`/`_DVFSRC_EMI=m`/`_MT8196=m`，`modules/core/icc-emi.ko` 与 `mt8196.ko`）；MT6897 暂时复用 mt8196 的 EMI 拓扑和 ID，vendor `mt6873-emi` 的 ID 不同，接 vendor consumer 时要先映射。b 槽测试 DTB 同时启用 provider、regulator 和 `emi` 后，`1c00f000.dvfsrc:emi` 成功绑定，运行稳定。随后做了单 consumer 试验：测试 DTB 把 VENC 的 `dvfsrc-vcore-supply` 从固定 rail 改到新 regulator；VENC 先 `-EPROBE_DEFER`，加载 provider/regulator 后重新 probe 并注册 `/dev/video3`，H.264 720p/1080p 编码 `rc=0`，无复位；临时 `pr_info` 与 1080p60 复测确认：VENC 在编码期间请求 `725000 uV`（OPP3），编码结束后 `venc_vote_idle()` 把请求释放到 0（575000），所以编码后读回的 575000 是 idle 状态，不是请求丢失。请求路径正常；720p/1080p 的选档符合 `venc_dvfs_freq()`/`dvfs_scale_pct=250` 的计算。临时打印已删除。2026-12-06 晚已把生产 DTS 的 VENC 迁到新 regulator：`dvfsrc@1c00f000` 与 `dvfsrc-vcore` 默认 `okay`，VENC 的 `dvfsrc-vcore-supply` 指向新 regulator；b 槽默认 DTB（65,495 B）启动后 provider/regulator 自动加载，VENC 注册为 `/dev/video2`，1080p60 编码 `rc=0`、无复位。`opd-vcp-up.sh` 也显式在 VENC 前 `modprobe mtk-dvfsrc`/`mtk-dvfsrc-regulator`。ICC `emi` 节点在源 DTS 中已默认 `okay`，VENC 增加 `interconnects = <&emi 12 &emi 0>` / `interconnect-names = "venc-ddr"`；b 槽用 1080p60 实测时 `interconnect_summary` 的 VENC 节点为 avg 186624 kBps、peak 279936 kBps，编码结束回 0，`rc=0` 且无复位。生产 VENC 模块更新为 `e35712da…`。2026-12-06 22:37 a 槽刷入 `r242-display-icc` 后验证：BIOS `12/06/2026`，provider/regulator/ICC/VENC 自动加载，1080p60 编码 `rc=0`，编码中 ICC VENC 节点 avg 186624/peak 279936 kBps，编码结束回 0；tries 7→6 后手动 mark-successful，a/b 均 successful。`r243-dvfsrc-start` 发布 DTB 为 65,495 B，已包含 display/VENC 两个 ICC consumer 和 15 s 延迟 START；源树 DTB 同为 65,495 B（距 65,536 B 上限 41 B）。2026-12-06 23:50 a 槽刷入 r243-dvfsrc-start 后，启动 15 s 时打印 `DVFSRC START sent after delayed work`，display/VENC ICC 与 1080p60 编码正常，运行稳定、无复位；r243 已上机。
 
 ### 硬件视频解码（VCP / VDEC）
 
-H.264 硬件解码已可被常用软件直接调用：VCP 固件冷启动后发出 `READY_1`，`remoteproc0` 为 `running`，`mtk_vcp_vdec` 注册 `/dev/video2`（stateful M2M）。ffmpeg `-c:v h264_v4l2m2m` 与 `-hwaccel vaapi`（经 libva-v4l2 桥）、GStreamer `v4l2h264dec`、Chromium 158 的 V4L2 后端都能选中该单元；1080p H.264 实测 450 帧无解码错误，Chromium `chrome://media-internals` 显示 `kVideoDecoderName = V4L2VideoDecoder`。驱动侧的关键修复是三处 vendor ABI 对齐（消息 ID、VSI 布局、CAPTURE 尺寸判定）以及三处客户端契约（profile/level 控制、`ENUM_FRAMESIZES` 步长 2、首个 header 必发 `SOURCE_CHANGE`）。调用方式、部署文件与验证命令见 [`vcp-decode.md`](vcp-decode.md)，VCP 冷启动与 UEFI 侧结论见 [`vcp-preload.md`](vcp-preload.md)。
+H.264 硬件解码已可被常用软件直接调用：VCP 固件冷启动后发出 `READY_1`，`remoteproc0` 为 `running`，`mtk_vcp_vdec` 注册一个 `/dev/videoN`（stateful M2M；节点号由 probe 顺序决定，当前 boot 为 `/dev/video3`）。ffmpeg `-c:v h264_v4l2m2m` 与 `-hwaccel vaapi`（经 libva-v4l2 桥）、GStreamer `v4l2h264dec`、Chromium 158 的 V4L2 后端都能选中该单元；1080p H.264 实测 450 帧无解码错误，Chromium `chrome://media-internals` 显示 `kVideoDecoderName = V4L2VideoDecoder`。驱动侧的关键修复是三处 vendor ABI 对齐（消息 ID、VSI 布局、CAPTURE 尺寸判定）以及三处客户端契约（profile/level 控制、`ENUM_FRAMESIZES` 步长 2、首个 header 必发 `SOURCE_CHANGE`）。调用方式、部署文件与验证命令见 [`vcp-decode.md`](vcp-decode.md)，VCP 冷启动与 UEFI 侧结论见 [`vcp-preload.md`](vcp-preload.md)。
 
-当前缺口：H.265 头解析通过但首帧 5 s 超时（`-110`），VP9 只出 1 帧；单帧超过约 10.5 MiB（3840×1920 及以上）时固件不再发布 display 事件，因此 4K 不可用。编码侧已由 `mtk-vcp-venc` 接通（`/dev/video3`，H.264/HEVC，见 [`vcp-encode.md`](vcp-encode.md)）。HEVC/VP9 的 profile 控制默认不注册（`experimental_profiles=1` 才打开），避免浏览器把流交给会拖垮 VCP 会话的路径。
+2026-12-06 增加了 teardown 延迟重试：`vdec_release()` 发现 `session_stop()` 失败后 1 s 调度 `recover_work`，之后每 10 s 重试同一个 retained ctx；成功后释放 ctx/DMA，`ctx_list` 清空，suspend 不再被永久挡住。`vdec_remove()` 先置 `stopping` 并 `cancel_delayed_work_sync()`。单路 320×240/1080p 解码、两路并发解码、VENC+VDEC 并发回归通过；旧 r238 日志里 118 s 的 `decoder shutdown uncertain; retaining session and DMA` 仍是触发条件，暂时无法人为复现，永久坏固件仍会拒绝 suspend。同轮还修掉了首次解码后 `mtk_vcp_vdec` 的 `refcnt` 停在 1 的问题：`opd-vcp.service` 在启动时把 VCP 启动并保持，`mtk_vcp_shutdown()` 只减少 VDEC 的 boot 引用，`mtk_vcp_is_offline()` 因此为假，旧代码据此跳过 `hw_stop()`，把 `hw->pm_ref` 和模块引用留了下来；现在改为按“最后一个 VDEC 会话”（`ctx_list` 单元素）调用 `hw_stop()`，不再依赖 VCP 是否 offline。验证：单路、两路解码后 `refcnt` 均为 0，`modprobe -r mtk_vcp_vdec`/重新加载成功。
+
+2026-12-06 已修复 H.265 首帧失败与 4K 不出帧：根因是 START 消息把 `data[0]`（固件按已用长度解释）写成缓冲区容量、`data[1]`（容量）写成实际长度，HEVC 固件从 64 KiB 缓冲区读满 64 KiB，越过末尾触发 IOMMU fault 后 `-110`。交换为 `data[0]=bytes`、`data[1]=capacity` 后，HEVC 320×240 10/10、3840×1920/2160 30 帧 3/3、VP9 320×240 3/3 均 `rc=0`，无 fault；更大分辨率、长片源与 VP9 Profile 2/10-bit 仍待回归。编码侧已由 `mtk-vcp-venc` 接通（H.264/HEVC；节点号同样由 probe 顺序决定，见 [`vcp-encode.md`](vcp-encode.md)）。HEVC/VP9 的 profile 控制默认不注册（`experimental_profiles=1` 才打开），避免浏览器在未完整回归的规格上自动选硬解。
 
 ### 摄像头画质与驱动加固
 
-- **色彩偏绿**：缺少 `hi846.yaml` 标定文件，当前使用 libcamera 默认软件 ISP 参数。
+- **色彩偏绿（2026-12-07 复核）**：不是只缺 `hi846.yaml`。把 postmarketOS `libcamera-ipa` 里的 `hi846.yaml` 放到 `/usr/share/libcamera/ipa/simple/` 后，IPA 能加载文件，但 v0.7.2 报 `Failed to create camera sensor helper for hi846`，抓图全黑；移除文件、回到 `uncalibrated.yaml` 后恢复出图。需要先给 libcamera 补 `CameraSensorHelperHi846`（增益模型可参考内核 `HI846_ANAL_GAIN_MIN/MAX/STEP = 0/240/8`，black level 4096），重建 `ipa_soft_simple.so` 后再评估 tuning；postmarketOS 文件里的 CCM 是从 imx355 复制的，也不能直接当 hi846 标定。
 - **双摄并发**：受限于 libcamera simple pipeline 单实例设计，同时打开两路会返回 `-EBUSY`。
-- **录像**：`opd-record`（`libcamerasrc` → x264 → MP4，软编）已实测 1080p30 连续录制，文件可被 `ffprobe`/播放器正常读取；需要 `gst-plugins-ugly` 提供 `x264enc`，没有时自动退回 MPEG-4。`plasma-camera` 与 `kamoso` 走 `pipewiresrc`，节点帧率问题的修复见下方条目；软件 ISP 与软件编码的实际吞吐目前仍在每秒数帧到十余帧，流畅度属于后续性能问题。硬件编码已可选：`v4l2h264enc` / `hevc_v4l2m2m` 直接调用 `/dev/video3`（见 [`vcp-encode.md`](vcp-encode.md)），`opd-record` 仍默认软编以免与解码会话争用 VCP。
-- **CAMSV A（larb14）**：目前仍无法正常写回数据，前摄已固定绕行至 CAMSV C。
+- **录像**：`opd-record`（`libcamerasrc` → x264 → MP4，软编）已实测 1080p30 连续录制，文件可被 `ffprobe`/播放器正常读取；需要 `gst-plugins-ugly` 提供 `x264enc`，没有时自动退回 MPEG-4。`plasma-camera` 与 `kamoso` 走 `pipewiresrc`，节点帧率问题的修复见下方条目；软件 ISP 与软件编码的实际吞吐目前仍在每秒数帧到十余帧，流畅度属于后续性能问题。硬件编码已可选：`v4l2h264enc` / `hevc_v4l2m2m` 直接调用 VENC 的 `/dev/videoN`（节点号由 probe 顺序决定，当前 boot 为 `/dev/video0`，用 `v4l2-ctl --list-devices` 查；见 [`vcp-encode.md`](vcp-encode.md)），`opd-record` 仍默认软编以免与解码会话争用 VCP。
+- **CAMSV A（larb14）**：当前 r238 的 DT 不实例化 `camsv@1a100000`，前摄固定走 CAMSV C/larb29；`larb14` 保持 `suspended`。2026-12-06 用 kexec 加载 live FDT 测试 DTB（A 启用与 A `disabled` 探针各一次），`kexec_file` 日志显示 DTB 已装入（如 `0xad900000`），但每次都在进入用户态前复位，设备随后回到正常 r238；未写 boot 分区，也未取得 A 的运行证据。历史 r217/r218 的“larb14 写回不前进”既未在 r238 复现，也未被新的证据否定。2026-12-02 §21.13 的“CAMSV_A 不出帧已证伪”实际测的是 `1a101000`（B）和 `1a102000`（C），没有 `1a100000`（A），只覆盖前摄绕行 C 的路径。
 - **SMI 空指针防护**：`mtk_smi_larb_config_port_gen2_general()` 已合入 `larb->mmu == NULL` 防护（`08-iommu-memory.patch`，打印 `larb-%d has no iommu: port config skipped` 并跳过端口配置）。
-- **间歇开流硬复位（防护已上，继续观察）**：2026-12-04 17:17 一次 `s_stream(1)` 时整机复位，日志停在 `front sensor format` 之后、`route[after-stream]` 之前，无 pstore 记录；同 boot 此前每次停流都是 `seninf off ret=0`，连续开/关 70 次（含背光切换）未复现。`16-camera-hi846-stream-guard.patch` 增加两处防护：若驱动仍认为传感器在流中，先写 standby 再继续；`0x0034` 调试读改为只在 `dump_regs` 时执行（这块板子流中读寄存器会挂死 SoC）。新增 `trace_stream` 模块参数打印 `set_stream`/`power_on`/流启动各阶段。崩溃取证已落到镜像：`91-opd-debug.conf` 设 `panic=10`、hardlockup/softlockup panic，硬挂会主动 panic 并把 ramoops 落盘。
+- **间歇开流硬复位（防护已上，继续观察）**：2026-12-04 17:17 一次 `s_stream(1)` 时整机复位，日志停在 `front sensor format` 之后、`route[after-stream]` 之前，无 pstore 记录；同 boot 此前每次停流都是 `seninf off ret=0`，连续开/关 70 次（含背光切换）未复现。`16-camera-hi846-stream-guard.patch` 增加两处防护：若驱动仍认为传感器在流中，先写 standby 再继续；`0x0034` 调试读改为只在 `dump_regs` 时执行（这块板子流中读寄存器会挂死 SoC）。新增 `trace_stream` 模块参数打印 `set_stream`/`power_on`/流启动各阶段。崩溃取证已落到镜像：`91-opd-debug.conf` 设 `panic=10`、hardlockup/softlockup panic，硬挂会主动 panic 并把 ramoops 落盘。2026-12-06 打开 `trace_stream=1` 与 `dmesg -n 8` 后先跑 100 次、再跑 400 次全分辨率单帧抓拍（累计 500 次，含此前 70 次共 570 次），全部 `rc=0`，无复位；每次 trace 都完整走完 `power_on` → `stream on done` → `route[after-stream]`。`opdface` 实际使用的 1280×720 libcamerasrc 路径也跑了 100 次（100/100 正常退出，无复位）；随后 20 次冷启动矩阵（每次重启后 2 次开流）全部正常退出，无复位。矩阵里 `trace_stream` 实际没生效：`hi846` 是在 `opdface` 打开相机时才加载，脚本写参数时模块还没到，下一轮要把 `options hi846 trace_stream=1` 放进 modprobe.d 再做更长矩阵。取证前发现设备根文件系统没有安装仓库里的 `opd-crash-report.service`（overlay 有、设备没有），已补装并 `enable`，20 次重启均正常导出到 `/var/log/opd-crash/`（expdb 摘要为空，说明没有 watchdog 复位记录）。
 - **对比度 AF 采样（已修）**：`camsv_af_metric()` 曾在完成中断里每两帧对整帧做一次 `dma_sync_single_for_cpu()` 再抽样。libcamera/kamoso 传入的是导入的 dma-buf，其 sg 地址属于导出方的映射，`iommu_dma_sync_single_for_cpu()` 会把它当作本域 IOVA 换算出未映射的物理地址，在 `dcache_inval_poc_nosync()` 里直接 oops（ramoops：`mtk_camsv_done_irq → __dma_sync_single_for_cpu → dcache_inval_poc_nosync`，地址 `ffff0000b6800000`）；同一个整帧同步也让 kamoso 的录像视频分支只写出 1–2 个 Theora 包。现在中断里只对驱动自己分配的 `VB2_MEMORY_MMAP` 缓冲采样（dma-contig 是 coherent，不需要手工同步），导入缓冲跳过，对焦交给应用。实测同一 camerabin 管线在 640×480 下录像从 2 帧恢复到 182 帧 / 6.07 s，AF 保持开启且无 panic。
 - **零帧启动（已加自愈）**：另有一次 boot 里 CAMSV 只报 `err irq status 0x00000200`（TAG1 OVRUN）、从不产生 pass1-done，vb2 一直等不到 buffer，相机看起来“坏了”，要等下一次关闭或重启才恢复。`mtk-camsv` 的 `start_streaming()` 现在等首帧 `first_frame_ms`（默认 500 ms，可运行时改）：超时就 `hw_stop()` + 重新编程 + 再 arm 一次；仍然没有帧则返回 `-EIO`，让用户态重试，而不是无限等 DQBUF。正常开流首帧在 `hw_vf_on` 的 150 ms 等待内就到达，不会触发重试。
 - **kamoso / camerabin 录像（已修）**：节点由 `pipewire-libcamera` 提供（WirePlumber 关闭 v4l2 监控），它原先不声明帧率、默认尺寸写死 640x480，`camerabin` 因此把编码器 caps fixate 到 `1/2147483647`，只写出一个视频包；同时 `camerabin` 启动录制时会重连 PipeWire 流，造成开头约 2 秒空洞。现在三处补丁：①节点只报 1632x1224（唯一的全画幅模式，2x2 binning）与 24 fps，其他尺寸由客户端缩放；②`pipewiresrc` 在当前 caps 仍满足新约束时跳过重连；③`camerabin` 默认改为 Matroska + H.264（x264enc ultrafast/zerolatency）+ Vorbis，不再重置源 caps。默认输出 1920x1080、16:9、30 fps，`video-capture-caps` 可设 1280x720、2560x1440 等档位；采集始终用 1632x1224 全画幅源，上下裁剪与缩放都在 GStreamer 内完成，降分辨率不裁画面。实测 kamoso 8 秒 211 帧、1920x1080、最大帧间隔 34 ms、按下录制即开始，无空洞；720p 与 2K 同步验证可用（2K 由 1632 源放大）。`v4l2h264enc` 在本驱动上取不到 buffer，已用环境变量降级，camerabin 选 `x264enc`。构建见 `scripts/build-pipewire-libcamera.sh` 与 `scripts/build-gst-camerabin.sh`，细节见 [`camera-recording.md`](camera-recording.md)。节点同时提供 1632x1224（默认）与 3260x2448（8 MP 原生，传感器 3264 列减去 debayer 的 2 像素边界），经 camerabin 实测 3260x2448 H.264 可录；直接请求 3264x2448 会因 caps 不匹配失败。高分辨率快速录制仍可用 `opd-record`（1080p30）。

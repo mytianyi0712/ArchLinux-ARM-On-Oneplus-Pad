@@ -1,0 +1,61 @@
+# OPD2407 Linux 7.3.4 patch series: 23-dvfsrc-delayed-start
+#
+# Vendor keeps the INIT-time high-OPP lock until late_initcall, after
+# regulator/ICC consumers exist, then releases it with START.  MT6897 had
+# to stay INIT-only because the mainline driver STARTed inside probe with no
+# voters and reset the board.  This adds an opt-in delayed START: the DTS
+# property mediatek,dvfsrc-start-delay-ms schedules START after the display
+# CRTC and VENC consumers have probed.  Without the property the driver keeps
+# the existing INIT-only behaviour.
+--- a/drivers/soc/mediatek/mtk-dvfsrc.c
++++ b/drivers/soc/mediatek/mtk-dvfsrc.c
+@@ -85,6 +85,7 @@
+ 	const struct dvfsrc_opp_desc *curr_opps;
+ 	void __iomem *regs;
+ 	int dram_type;
++	struct delayed_work start_work;
+ };
+ 
+ struct dvfsrc_soc_data {
+@@ -661,6 +662,20 @@
+ }
+ EXPORT_SYMBOL(mtk_dvfsrc_query_info);
+ 
++static void mtk_dvfsrc_start_work(struct work_struct *work)
++{
++	struct mtk_dvfsrc *dvfsrc = container_of(work, struct mtk_dvfsrc,
++						 start_work.work);
++	struct arm_smccc_res ares;
++
++	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_START,
++		      0, 0, 0, 0, 0, 0, &ares);
++	if (ares.a0 & BIT(0))
++		dev_err(dvfsrc->dev, "Cannot start DVFSRC: %lu\n", ares.a0);
++	else
++		dev_info(dvfsrc->dev, "DVFSRC START sent after delayed work\n");
++}
++
+ static int mtk_dvfsrc_probe(struct platform_device *pdev)
+ {
+ 	struct arm_smccc_res ares;
+@@ -720,7 +735,19 @@
+ 	 * to the lowest OPP and can reset the board.
+ 	 */
+ 	if (dvfsrc->dvd->no_start) {
+-		dev_info(&pdev->dev, "DVFSRC INIT-only; START deferred\n");
++		u32 delay_ms = 0;
++
++		of_property_read_u32(pdev->dev.of_node,
++				     "mediatek,dvfsrc-start-delay-ms", &delay_ms);
++		if (delay_ms) {
++			INIT_DELAYED_WORK(&dvfsrc->start_work, mtk_dvfsrc_start_work);
++			schedule_delayed_work(&dvfsrc->start_work,
++					      msecs_to_jiffies(delay_ms));
++			dev_info(&pdev->dev,
++				 "DVFSRC INIT-only; START in %u ms\n", delay_ms);
++		} else {
++			dev_info(&pdev->dev, "DVFSRC INIT-only; START deferred\n");
++		}
+ 		return 0;
+ 	}
+ 

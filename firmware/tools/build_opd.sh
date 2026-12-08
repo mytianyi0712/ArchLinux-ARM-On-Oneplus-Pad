@@ -6,7 +6,15 @@ set -eo pipefail
 mode="control-fd"
 case "$mode" in modules|control-fd) ;; *) echo "Usage: $0 [modules|control-fd]"; exit 2 ;; esac
 task_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+# SMBIOS Type 0 must describe the binary that is actually running: refresh the
+# release date and the build stamp (BIOS version string) before every build.
+python3 "$task_root/tools/gen_build_info.py"
 cd "$task_root/mu"
+# Platforms/Xiaomi/degasPkg is a copy of ../degasPkg (README install step 2) and
+# is gitignored. Refresh it so a stale copy can never be the thing that gets
+# flashed; cp -a keeps mtimes, so unchanged files stay incremental.
+rm -rf Platforms/Xiaomi/degasPkg
+cp -a "$task_root/degasPkg" Platforms/Xiaomi/degasPkg
 if [ -f /tmp/venv-mu/bin/activate ]; then
     source /tmp/venv-mu/bin/activate
 elif [ -f "$task_root/../../venv-mu/bin/activate" ]; then

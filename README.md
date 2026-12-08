@@ -8,7 +8,7 @@
 >
 > 该设备的 Bootloader 不支持 `fastboot boot` 临时启动，所有测试均需直接刷写 `boot_a` / `boot_b` 分区。错误的镜像或槽位操作可能导致设备无法启动。
 > 在进行任何刷机操作前，请务必先完整备份原厂分区（参见 [`docs/install.md`](docs/install.md)），并确认手头有一台可正常使用 `fastboot` 的电脑。
-> 日常内核/DTB 更新可用系统内的 `opd-ota` 写非活动槽并切换，见 [`docs/ota.md`](docs/ota.md)；自动回滚尚未实现，失败时需手动 `rollback` 或走 fastboot。
+> 日常内核/DTB 更新可用系统内的 `opd-ota` 写非活动槽并切换，见 [`docs/ota.md`](docs/ota.md)；UEFI `CheckpointDxe` 已实现 tries 递减与自动换槽。实际 UEFI FD 来自 a 槽：b 槽试写新 FD 不生效；新 FD 写入 a 后已上机验证，b 的 tries 1→0 后再次重启会自动切回 a。新 FD 自 r240 起纳入发布产物，当前机器仍可手动 `rollback`。
 
 ---
 
@@ -20,7 +20,7 @@
 | 显示输出 | 可用 | `mediatek-drm` 接管 2800×2000；默认 60 Hz（首次登录由 `opd-display-refresh` 设定，可手动切 120 Hz），配合 `panthor` 运行 KWin Wayland |
 | 触摸与手写笔 | 可用 | Novatek NT36532 多点触控；支持 OnePlus Pencil 蓝牙配对、电量读取与侧键映射 |
 | 背光控制 | 可用 | 双 KTZ8866 驱动屏幕左右分区，支持重启后亮度持久化 |
-| Wi-Fi | 基本可用 | 支持 2.4 GHz / 5 GHz、WPA2 与 DHCP，实测单跳速率可达 654 / 519 Mbps；校准缓存修复已合入，偶发认证失败由驱动 `USE_BACKUP` 恢复与 doctor 有界重启兜底（见下文已知问题） |
+| Wi-Fi | 基本可用 | 支持 2.4 GHz / 5 GHz、WPA2 与 DHCP，实测单跳速率可达 654 / 519 Mbps；冷启动顺序修复已合入（`softdep btmtkbeif pre: mt7921soc`，60 轮 0 失败），校准缓存保留为兜底；WPA3-SAE 等尚未实网验证（见下文已知问题） |
 | 蓝牙 | 可用 | 支持 BLE 键鼠与 A2DP 音频输出；HFP 通话麦克风（SCO）尚未验证 |
 | 音频 | 可用 | MT6897 AFE + MT6368 编解码器 + 四颗 AW88261 功放，支持四扬声器与双麦克风 |
 | GPU | 可用 | `panthor` 配合 GPUEB 固件实现 56 档 DVFS 调频（443 MHz – 1.4 GHz）；其 devfreq 同时注册为冷却设备 `devfreq-13000000.gpu`，由 GPU 温区按档限频 |
@@ -30,17 +30,17 @@
 | 摄像头 | 部分可用 | 前后摄均可在 libcamera / PipeWire / `plasma-camera` 中以 3264×2448 @ 30 fps 出流并支持自动对焦；色彩尚待标定，暂不支持双摄同时开启 |
 | USB-C 与扩展坞 | 可用 | source + host 与 sink + host 两种角色下键鼠、读卡器、NVMe 均正常；先插坞后接供电时由 `opd-dock-role` 主动请求 PR_Swap，自动切到坞供电 |
 | 电池与充电 | 可用 | 原厂 5 V、直插 9 V PD 与经扩展坞 9 V PD 均已实测通过（probe 阶段写 14.5 V 输入 OVP）；SuperVOOC 私有快充暂不可用 |
-| 硬件视频解码 | 可用（H.264 ≤ 1080p） | VCP 冷启动、`/dev/video2`；ffmpeg、GStreamer 与 Chromium 均可调用；HEVC/VP9 与 ≥ 4K 仍是缺口 |
-| 硬件视频编码 | 可用（H.264/HEVC ≤ 4K） | `mtk-vcp-venc` 注册 `/dev/video3`（V4L2 M2M），ffmpeg 与 GStreamer 可调用 |
+| 硬件视频解码 | 可用（H.264/HEVC/VP9；HEVC 4K） | VCP 冷启动后注册 `/dev/videoN`（节点号由 probe 顺序决定，用 `v4l2-ctl --list-devices` 查）；ffmpeg、GStreamer 与 Chromium 均可调用；2026-12-06 修复 HEVC 首帧/4K 的 START 参数顺序后，HEVC 320×240 10/10、3840×1920/2160 30 帧 3/3、VP9 320×240 3/3 通过；teardown 失败自动重试，最后会话关闭时释放 PM 引用 |
+| 硬件视频编码 | 可用（H.264/HEVC ≤ 4K） | `mtk-vcp-venc` 注册 `/dev/videoN`（V4L2 M2M，节点号同样由 probe 顺序决定），ffmpeg 与 GStreamer 可调用 |
 | 闪光灯 | 可用 | `opd-flash.ko` 接 LED flash class 与 V4L2 flash，torch/flash 可用，700 ms 超时自动关断 |
-| A/B 槽与 OTA | 可用（手动回滚） | `opd-ota` 从系统内写非活动槽、整分区校验并切换；启动后自动标记 successful。自动换槽依赖 bootloader，当前需手动 `rollback` |
+| A/B 槽与 OTA | 可用（UEFI 自动回滚已上机验证） | `opd-ota` 从系统内写非活动槽、整分区校验并切换；UEFI `CheckpointDxe` 递减 tries 并在耗尽后自动换槽。实测 UEFI FD 来自 **a 槽**：b 槽试写新 FD 不生效；新 FD 写入 a 后 BIOS 日期变为 `12/06/2026`。停用成功标记后把 b 置 pending tries=1，b 启动时 1→0；再次重启 UEFI 自动切回 a 并从 a 的 OPDL 启动。新 FD 自 r240 起纳入发布产物，日常仍可手动 `rollback` |
 
 ### 当前主要已知问题
 
-- **Wi-Fi 偶发认证失败 / 连上无 IP**：根因是每次启动 ROM 返回的 176 KB EMI 校准负载可能结构有效但校准错误，旧驱动只校验 MCU 响应而无法识别。现已加入校准缓存（`05b`）：健康启动后保存完整负载，后续启动用 `USE_BACKUP 0x02` 恢复、失败回退 `RECAL`；`opd-wifi-doctor` 在失败时删除缓存并最多连续重启 2 次，之后不再干预。详见 [`docs/status.md`](docs/status.md) 与 [`docs/wifi-calibration-cache.md`](docs/wifi-calibration-cache.md)。
-- **休眠与续航优化**：s2idle 已默认可用（含 mtu3/VCP 的挂起与唤醒恢复）；解码会话未关闭时会拒绝挂起，总线径失败可能保留会话直到重启。深 idle（依赖 UEFI PSCI 的 CPU_SUSPEND powerdown）与 DVFSRC 仍是后续工作。
-- **相机画质与多路并发**：缺少 `hi846.yaml` 标定配置，软件 ISP 没有 CCM，成像偏色；受限于 libcamera simple pipeline 单实例机制，前后摄暂不能同时开启。录像可用 `opd-record`（软件 ISP + x264）；相机开流偶有整机复位/零帧，已加 standby 防护与首帧重 arm，根因仍在观察。
-- **硬件视频编解码规格**：H.264 解码到 1080p、编码到 4K；HEVC 解码的若干规格（首帧、4K）与 VP9 仍有缺口，详见 [`docs/vcp-decode.md`](docs/vcp-decode.md)。
+- **Wi-Fi 偶发认证失败 / 连上无 IP**：根因是 BT 与 Wi-Fi 共享 connsys/A-die 的冷启动交错，而不是 EMI 校准负载。2026-12-02 已用 `softdep btmtkbeif pre: mt7921soc` 让 Wi-Fi 先走 `first_power_on`，软依赖组与三组矩阵共 60 轮 0 失败。`05b` 的校准缓存保留为兜底：健康启动后保存完整负载，后续启动用 `USE_BACKUP 0x02` 恢复、失败回退 `RECAL`；`opd-wifi-doctor` 在失败时删除缓存并最多连续重启 2 次。详见 [`docs/status.md`](docs/status.md) 与 [`docs/wifi-calibration-cache.md`](docs/wifi-calibration-cache.md)。
+- **休眠与续航优化**：s2idle 已默认可用（含 mtu3/VCP 的挂起与唤醒恢复）；解码会话未关闭时会拒绝挂起，总线径失败可能保留会话直到重启。深 idle 仍依赖 UEFI PSCI 的 CPU_SUSPEND powerdown；DVFSRC 的 MT6897 provider、VCORE regulator 与 EMI interconnect provider 已接入（INIT-only）；生产 VENC 已改用新的 `dvfsrc-vcore` regulator，1080p60 编码通过，VENC 已通过 EMI ICC provider 报 `venc-ddr` 带宽（1080p60 实测 avg 186624/peak 279936 kBps），`START` 仍待后续。
+- **相机画质与多路并发**：缺少 `hi846.yaml` 标定配置，软件 ISP 没有 CCM，成像偏色；受限于 libcamera simple pipeline 单实例机制，前后摄暂不能同时开启。录像可用 `opd-record`（软件 ISP + x264）；相机开流偶有整机复位/零帧，已加 standby 防护与首帧重 arm，2026-12-06 累计 640 次开流与 20 次冷启动矩阵未再复现，根因仍在观察。
+- **硬件视频编解码规格**：H.264 解码到 1080p、编码到 4K；HEVC 解码 320×240 与 3840×2160 已通过，VP9 320×240 已通过；更大分辨率、长片源与 VP9 Profile 2/10-bit 仍待回归，详见 [`docs/vcp-decode.md`](docs/vcp-decode.md)。
 
 更详细的模块验证记录与基线数据请见 [`docs/status.md`](docs/status.md)。
 
@@ -77,7 +77,7 @@
 │   └── tools/          UEFI 构建与镜像辅助脚本
 ├── kernel/
 │   ├── config/         Linux 7.3.4 配置文件
-│   ├── patches/        按子系统拆分的内核补丁系列（01–17）
+│   ├── patches/        按子系统拆分的内核补丁系列（01–23）
 │   ├── drivers/        树外内核模块（相机、GPU、背光、充电、LVTS 探针；touch/ 为停用留档）
 │   └── dts/            OPD2407 设备树、DTB 生成脚本与 OPDL 打包工具
 ├── initramfs/          基于静态 busybox 的内嵌 init 脚本
@@ -111,7 +111,7 @@
 make kernel KDIR=/path/to/linux-7.3.4
 ```
 
-脚本会先由 `initramfs/` 重建 `build/arch-initramfs.cpio`（并校验归档内 `init` 与源码一致，不改写已发布的 `output/arch-initramfs.cpio`），再复制配置文件、按 `scripts/patch-order.txt` 的显式顺序打入 `kernel/patches/01..12` 补丁（Wi-Fi 校准缓存 `05b` 必须在 `05-net-wireless` 之后，不能用 glob 排序）、编译 `Image` 与内树模块，并重新生成 DTB：`Image` 输出到 `output/kernel/`，DTB 输出到 `output/dtb/opd2407-<RELEASE>.dtb`（`RELEASE` 默认 `r221`，可用第二个参数或 `RELEASE=` 指定）。产物会自动写回 `output/SHA256SUMS`。
+脚本会先由 `initramfs/` 重建 `build/arch-initramfs.cpio`（并校验归档内 `init` 与源码一致，不改写已发布的 `output/arch-initramfs.cpio`），再复制配置文件、按 `scripts/patch-order.txt` 的显式顺序打入 `kernel/patches/` 下的全部补丁（当前 01–23，含 `05b`；不能用 glob 排序）、编译 `Image` 与内树模块，并重新生成 DTB：`Image` 输出到 `output/kernel/`，DTB 输出到 `output/dtb/opd2407-<RELEASE>.dtb`（`RELEASE` 取自 `scripts/release.txt`，当前 `r243-dvfsrc-start`，可用第二个参数或 `RELEASE=` 指定）。`kernel/Image` 与 DTB 会自动写回 `output/SHA256SUMS`。
 
 发布前建议跑一次干净树验证：
 
@@ -136,13 +136,13 @@ make modules KDIR=/path/to/linux-7.3.4
 
 ```bash
 ./scripts/pack-boot.sh \
-  --base  output/images/boot-r224-audit.img \
+  --base  output/images/boot-r243-dvfsrc-start.img \
   --image output/kernel/Image \
-  --dtb   output/dtb/opd2407-r224-audit.dtb \
+  --dtb   output/dtb/opd2407-r243-dvfsrc-start.dtb \
   --out   output/images/boot-custom.img
 ```
 
-打包只替换 `Image` 与 `DTB`，`base` 镜像中保留的 UEFI FD 原样带入；因此需要刷 `boot_a` 时请以 `boot-r224-audit-a.img` 为底包，刷 `boot_b` 时以 `boot-r224-audit.img` 为底包。
+打包只替换 `Image` 与 `DTB`，`base` 镜像中保留的 UEFI FD 原样带入；r243-dvfsrc-start 的两个 boot 变体内容相同，都含新 FD，可直接用 `boot-r243-dvfsrc-start.img` 作为两槽的底包。实际启动的 UEFI FD 仍只来自 a 槽。
 
 64 MiB `boot` 镜像采用如下固定布局：
 
@@ -154,7 +154,7 @@ make modules KDIR=/path/to/linux-7.3.4
 | `0x3400000` | 设备树二进制文件（DTB） |
 | `0x4000000` | 镜像末尾（总长 64 MiB） |
 
-UEFI 会在启动时从 `misc` 分区的 `bootloader_control` 读取当前活动槽位，因此**两槽必须写入同一份内核与 DTB 载荷**。两个 boot 变体只在保留的 UEFI FD 上不同（分别为 `boot_a` / `boot_b` 的原值），请按槽位刷对应变体，不能用一个文件 `both` 覆盖两槽。
+UEFI 会在启动时从 `misc` 分区的 `bootloader_control` 读取当前活动槽位，因此**两槽必须写入同一份内核与 DTB 载荷**。两个 boot 变体只在保留的 UEFI FD 上不同（分别为 `boot_a` / `boot_b` 的原值），请按槽位刷对应变体，不能用一个文件 `both` 覆盖两槽。注意实际启动的 UEFI FD 来自 **a 槽**；b 槽变体里的 UEFI FD 不参与启动，更新 UEFI 必须写 a 槽（见 [`docs/status.md`](docs/status.md)）。
 
 ### 4. 构建 UEFI（可选）
 
@@ -184,8 +184,8 @@ systemctl enable --now opd-thermal.service
 在确认已完成原厂分区备份、校验过镜像 SHA256，且设备已进入 `fastboot` 模式后执行：
 
 ```bash
-./scripts/flash-boot.sh output/images/boot-r224-audit-a.img  a
-./scripts/flash-boot.sh output/images/boot-r224-audit.img    b
+./scripts/flash-boot.sh output/images/boot-r243-dvfsrc-start-a.img  a
+./scripts/flash-boot.sh output/images/boot-r243-dvfsrc-start.img    b
 ```
 
 > **注意**：请勿执行 `fastboot reboot recovery`，也不要在没有串口或 UMS 等应急通道的情况下直接改写 `misc` 分区。具体原因请参见 [`docs/install.md`](docs/install.md)。
@@ -202,15 +202,17 @@ systemctl enable --now opd-thermal.service
 
 ## 当前版本基线
 
-- **基线版本**：`r224-audit`（2026-12-01/02 审计 R2/R3 + WiFi 冷启动顺序修复；内核仍为 `7.3.4`，UEFI FD r214）
-- **boot 镜像**：`output/images/boot-r224-audit.img` (`7d672785…`，刷 `boot_b`)、`output/images/boot-r224-audit-a.img` (`4c7851d0…`，刷 `boot_a`)
-- **内核 Image**：`output/images/Image-r224-audit` (`ab7acce5…`，两槽相同)
-- **设备树 DTB**：`output/dtb/opd2407-r224-audit.dtb` (`86ae86d1…`，64,487 B)
-- **LVTS 模块**：`output/modules/thermal/lvts_thermal.ko` (`beead321…`)
-- **回滚基线**：`r221`（`boot-r221-thermal*.img`、`opd2407-r221.dtb`）与 `r220`（`boot-r220-larb29.img`）
-- **审计修复**：显示/触摸、USB-C/PMIC、相机/VDEC、热管理/IOMMU、rootfs 与 WiFi 的 R2/R3 结果见 `审计-代码缺陷.md` §21
+- **基线版本**：`r243-dvfsrc-start`（2026-12-06：r238 内核 + DVFSRC/VENC/display ICC DTB + A/B 自动回滚 UEFI FD；内核仍为 `7.3.4`，UEFI FD 为 `10d1b63a…`，BIOS `12/06/2026`）
+- **boot 镜像**：`output/images/boot-r243-dvfsrc-start-a.img` (`3bec60de…`，刷 `boot_a`)、`output/images/boot-r243-dvfsrc-start.img` (`3bec60de…`，刷 `boot_b`；两个变体内容相同，b 槽 FD 不参与启动)
+- **UEFI FD**：`output/images/SILICIUM_UEFI-opd2407-r243-dvfsrc-start.fd` (`10d1b63a…`，2,097,152 B)
+- **内核 Image**：`output/kernel/Image` (`a4db9d22…`，45,591,040 B，两槽相同)
+- **设备树 DTB**：`output/dtb/opd2407-r243-dvfsrc-start.dtb` (`c229f0ee…`，65,495 B)
+- **闪光灯模块**：`output/modules/leds/opd-flash.ko` (`d1f19db2…`，超时 work 死锁已修)
+- **LVTS 模块**：`output/modules/thermal/lvts_thermal.ko` (`fe9dd2d9…`)
+- **回滚基线**：`r240`、`r239`、`r238`、`r237`、`r236`、`r235`、`r224`、`r221`、`r220`
+- **审计修复**：显示/触摸、USB-C/PMIC、相机/VDEC、热管理/IOMMU、rootfs 与 WiFi 的 R2/R3 结果见 `审计-代码缺陷.md` §21；r238 闪光灯死锁修复见 §22.10；A/B 自动回滚见 §22.18
 
-`output/SHA256SUMS` 已包含 r224-audit、r221/r220 回滚基线与 VCP/VDEC 产物；`make check` 会校验整份清单、断言 `kernel/Image`/当次 DTB/`lvts_thermal.ko` 都已入清单，并先跑一遍 `check-patches`。
+`output/SHA256SUMS` 已包含 r243-dvfsrc-start、r242-display-icc、r241-venc-icc、r240-dvfsrc、r239-uefi-ab、r238-flash、r237/r236/r235 与 r224/r221/r220 回滚基线及 VCP/VDEC 产物；`make check` 会校验整份清单、断言 `kernel/Image`/当次 DTB/`lvts_thermal.ko` 都已入清单，并先跑一遍 `check-patches`。
 
 发布前还需要一次干净树验证（详见 [`docs/build.md`](docs/build.md) §7）：
 

@@ -55,7 +55,7 @@ sums:
 check: check-patches
 	cd output && sha256sum -c SHA256SUMS
 	./scripts/update-sums.sh --verify \
-	    "dtb/opd2407-$(RELEASE).dtb" modules/thermal/lvts_thermal.ko
+	    "kernel/Image" "dtb/opd2407-$(RELEASE).dtb" modules/thermal/lvts_thermal.ko
 
 check-patches:
 	./scripts/check-patches.sh $(if $(TREE),--tree "$(TREE)")

@@ -1,0 +1,99 @@
+# OPD2407 Linux 7.3.4 patch series: 22-display-icc-consumer
+#
+# The MT6897 display controller has no bandwidth vote in mainline, so the
+# DVFSRC EMI provider never sees display traffic.  Add a consumer on the
+# MMSYS parent ("disp-bw") and vote from CRTC enable/disable with a small
+# user count: avg = pixel clock * 4 bytes (RGB888/ARGB8888), peak = 1.5x.
+# The DT node (opd2407-r215.dts) supplies interconnects = <&emi 10 &emi 0>.
+#
+# The vote is taken after DDP hardware init succeeds, and dropped only when
+# the last CRTC disables, so dual-display paths do not zero each other.
+--- a/drivers/gpu/drm/mediatek/mtk_drm_drv.h
++++ b/drivers/gpu/drm/mediatek/mtk_drm_drv.h
+@@ -7,6 +7,8 @@
+ #define MTK_DRM_DRV_H
+ 
+ #include <linux/io.h>
++#include <linux/interconnect.h>
++#include <linux/atomic.h>
+ #include "mtk_ddp_comp.h"
+ 
+ #define MAX_CONNECTOR	2
+@@ -74,6 +76,8 @@
+ 	struct device_node *mutex_node;
+ 	struct device *mutex_dev;
+ 	struct device *mmsys_dev;
++	struct icc_path *icc;
++	atomic_t icc_users;
+ 	struct device_node *controller_mutex_node[MTK_DRM_MAX_CONTROLLERS];
+ 	struct device_node *controller_mmsys_node[MTK_DRM_MAX_CONTROLLERS];
+ 	struct device *controller_mutex_dev[MTK_DRM_MAX_CONTROLLERS];
+--- a/drivers/gpu/drm/mediatek/mtk_drm_drv.c
++++ b/drivers/gpu/drm/mediatek/mtk_drm_drv.c
+@@ -1201,6 +1201,15 @@
+ 		return -ENODEV;
+ 	}
+ 
++	private->icc = devm_of_icc_get(private->mmsys_dev, "disp-bw");
++	if (IS_ERR(private->icc)) {
++		ret = PTR_ERR(private->icc);
++		if (ret != -ENODEV)
++			return ret;
++		private->icc = NULL;
++	}
++	atomic_set(&private->icc_users, 0);
++
+ 	of_id = of_match_node(mtk_drm_of_ids, phandle);
+ 	if (!of_id)
+ 		return -ENODEV;
+--- a/drivers/gpu/drm/mediatek/mtk_crtc.c
++++ b/drivers/gpu/drm/mediatek/mtk_crtc.c
+@@ -16,6 +16,7 @@
+ 
+ #include <drm/drm_atomic.h>
+ #include <drm/drm_atomic_helper.h>
++#include <linux/interconnect.h>
+ #include <drm/drm_framebuffer.h>
+ #include <drm/drm_print.h>
+ #include <drm/drm_probe_helper.h>
+@@ -1150,6 +1151,24 @@
+ 	mtk_crtc_update_config(mtk_crtc, false);
+ }
+ 
++static void mtk_crtc_icc_set(struct mtk_crtc *mtk_crtc, bool enable)
++{
++	struct mtk_drm_private *priv = mtk_crtc->base.dev->dev_private;
++	struct drm_display_mode *mode = &mtk_crtc->base.state->adjusted_mode;
++	u64 avg;
++
++	if (!priv || !priv->icc)
++		return;
++
++	if (enable) {
++		avg = (u64)mode->clock * 4;
++		icc_set_bw(priv->icc, avg, avg * 3 / 2);
++		atomic_inc(&priv->icc_users);
++	} else if (atomic_dec_and_test(&priv->icc_users)) {
++		icc_set_bw(priv->icc, 0, 0);
++	}
++}
++
+ static void mtk_crtc_atomic_enable(struct drm_crtc *crtc,
+ 				   struct drm_atomic_commit *state)
+ {
+@@ -1176,6 +1195,7 @@
+ 
+ 	drm_crtc_vblank_on(crtc);
+ 	mtk_crtc->enabled = true;
++	mtk_crtc_icc_set(mtk_crtc, true);
+ }
+ 
+ static void mtk_crtc_forget_pending(struct mtk_crtc *mtk_crtc)
+@@ -1261,6 +1281,7 @@
+ 	mtk_crtc->enabled = false;
+ 
+ 	mtk_crtc->enabled = false;
++	mtk_crtc_icc_set(mtk_crtc, false);
+ }
+ 
+ static void mtk_crtc_atomic_begin(struct drm_crtc *crtc,

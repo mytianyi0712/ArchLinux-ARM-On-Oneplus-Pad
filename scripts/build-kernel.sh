@@ -7,9 +7,10 @@
 # applied are detected and skipped, so the script is safe to re-run.
 #
 # `release` names the DTB under output/dtb/opd2407-<release>.dtb and defaults
-# to scripts/release.txt (currently r221).  It used to be hard-coded to r221,
-# so a rebuilt DTB could be renamed or silently overwrite a published file
-# (audit §2.9).  Pass the tag of this build explicitly when cutting a release.
+# to scripts/release.txt (currently r238-flash).  It used to be hard-coded to
+# r221, so a rebuilt DTB could be renamed or silently overwrite a published
+# file (audit §2.9).  Pass the tag of this build explicitly when cutting a
+# release.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 KDIR="${1:-}"
@@ -25,6 +26,16 @@ if [ -z "$KDIR" ] || [ ! -f "$KDIR/Makefile" ]; then
 fi
 KDIR="$(cd -- "$KDIR" && pwd)"
 jobs="${JOBS:-12}"
+
+# Kbuild runs `bc` to generate include/generated/timeconst.h.  Without it the
+# build dies deep inside Kbuild with a bare "bc: command not found"; fail
+# early with the actual dependency instead.  A compatible script earlier in
+# PATH is enough (build.md documents the minimal alternative).
+if ! command -v bc >/dev/null 2>&1; then
+    echo "error: kbuild needs 'bc' to generate include/generated/timeconst.h" >&2
+    echo "       install bc (Arch: sudo pacman -S bc) or put a compatible script in PATH" >&2
+    exit 1
+fi
 
 grep -q '^VERSION = 7' "$KDIR/Makefile" || echo "warning: expected Linux 7.x source tree" >&2
 
@@ -82,6 +93,13 @@ done < <(patch_list)
 
 echo "== build =="
 make -C "$KDIR" ARCH=arm64 LLVM=1 olddefconfig
+# kbuild only refreshes Module.symvers when it decides modpost is out of
+# date.  An incremental `make Image` rewrites it with vmlinux exports; if the
+# in-tree modules are already built, the following `make modules` then skips
+# modpost and never appends their exports.  External modules (opd-flash,
+# mtk-vcp-vdec) fail with "undefined!" against that partial file.  Removing it
+# forces one complete modpost pass over vmlinux and every in-tree module.
+rm -f "$KDIR/Module.symvers" "$KDIR/vmlinux.symvers"
 make -C "$KDIR" ARCH=arm64 LLVM=1 -j"$jobs" Image modules
 
 mkdir -p "$ROOT/output/kernel"
@@ -104,7 +122,7 @@ echo "== checksums =="
 # Refresh output/SHA256SUMS for the artifacts this script (re)generated, so
 # `make check` never validates stale hashes (audit §2.9).  Only entries whose
 # file exists are emitted; the rest of the baseline (published images/modules)
-# is left untouched.  kernel/Image is a transient build product (like the
-# in-tree .ko files) and stays out of the manifest.
+# is left untouched.  kernel/Image is part of the published baseline now:
+# `make check` asserts it is listed, matching README/build.md.
 "$ROOT/scripts/update-sums.sh" \
-    "dtb/opd2407-$RELEASE.dtb" | sed 's/^/  /'
+    "kernel/Image" "dtb/opd2407-$RELEASE.dtb" | sed 's/^/  /'

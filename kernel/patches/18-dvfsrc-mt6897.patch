@@ -1,0 +1,182 @@
+# OPD2407 Linux 7.3.4 patch series: 18-dvfsrc-mt6897
+#
+# MT6897 uses the MT6983-series DVFSRC register layout, not the MT8196 v4
+# layout that the mainline driver defaults to.  The node has no clocks and no
+# power domains; the second "spm" reg in the vendor DTS overlaps the scpsys
+# syscon at 0x1c001000, so only the register window at 0x1c00f000 is mapped.
+#
+# The vendor driver only sends DVFSRC_INIT in probe and keeps the high-OPP
+# lock; it releases it from late_initcall after regulator/ICC/devfreq
+# consumers exist.  Starting DVFSRC from the parent probe on a system with no
+# voters lets it fall to the lowest OPP and hard-resets this board (verified
+# 2026-12-06).  This initial version therefore stays INIT-only.  The OPP
+# tables, v2/v1 accessors and the MT6983 register subset come from the vendor
+# 6.1 kernel; the v4-only TARGET_GEAR/GEAR_INFO/SW_EMI_BW registers do not
+# exist on MT6897 and must not be used.
+--- a/drivers/soc/mediatek/mtk-dvfsrc.c
++++ b/drivers/soc/mediatek/mtk-dvfsrc.c
+@@ -92,6 +92,8 @@
+ 	const u8 *bw_units;
+ 	const bool has_emi_ddr;
+ 	const struct dvfsrc_opp_desc *opps_desc;
++	u32 num_opp_desc;
++	bool no_start;
+ 	u32 (*calc_dram_bw)(struct mtk_dvfsrc *dvfsrc, enum mtk_dvfsrc_bw_type type, u64 bw);
+ 	u32 (*get_target_level)(struct mtk_dvfsrc *dvfsrc);
+ 	u32 (*get_current_level)(struct mtk_dvfsrc *dvfsrc);
+@@ -185,6 +187,18 @@
+ 	[DVFSRC_GEAR_INFO_H] = 0x6b0,
+ };
+ 
++static const int dvfsrc_mt6983_regs[] = {
++	[DVFSRC_BASIC_CONTROL] = 0x0,
++	[DVFSRC_SW_REQ] = 0x18,
++	[DVFSRC_VCORE] = 0x80,
++	[DVFSRC_SW_BW] = 0x1e8,
++	[DVFSRC_SW_PEAK_BW] = 0x1f4,
++	[DVFSRC_SW_HRT_BW] = 0x20c,
++	[DVFSRC_LEVEL] = 0x5f0,
++	[DVFSRC_TARGET_LEVEL] = 0x5f0,
++	[DVFSRC_SW_REQ2] = 0x604,
++};
++
+ static const struct dvfsrc_opp *dvfsrc_get_current_opp(struct mtk_dvfsrc *dvfsrc)
+ {
+ 	u32 level = dvfsrc->dvd->get_current_level(dvfsrc);
+@@ -664,7 +678,7 @@
+ 	if (IS_ERR(dvfsrc->regs))
+ 		return PTR_ERR(dvfsrc->regs);
+ 
+-	dvfsrc->clk = devm_clk_get_enabled(&pdev->dev, NULL);
++	dvfsrc->clk = devm_clk_get_optional_enabled(&pdev->dev, NULL);
+ 	if (IS_ERR(dvfsrc->clk))
+ 		return dev_err_probe(&pdev->dev, PTR_ERR(dvfsrc->clk),
+ 				     "Couldn't get and enable DVFSRC clock\n");
+@@ -678,6 +692,12 @@
+ 	dev_dbg(&pdev->dev, "DRAM Type: %d\n", dvfsrc->dram_type);
+ 
+ 	/* Newer versions of the DVFSRC MCU have pre-programmed gear tables */
++	if (dvfsrc->dvd->num_opp_desc &&
++	    (dvfsrc->dram_type < 0 ||
++	     dvfsrc->dram_type >= dvfsrc->dvd->num_opp_desc))
++		return dev_err_probe(&pdev->dev, -EINVAL,
++				     "invalid DVFSRC DRAM type %d\n", dvfsrc->dram_type);
++
+ 	if (dvfsrc->dvd->get_hw_opps) {
+ 		ret = dvfsrc->dvd->get_hw_opps(dvfsrc);
+ 		if (ret)
+@@ -693,7 +713,17 @@
+ 	if (ret)
+ 		return dev_err_probe(&pdev->dev, ret, "Failed to populate child devices\n");
+ 
+-	/* Everything is set up - make it run! */
++	/*
++	 * Vendor keeps the INIT-time high-OPP lock until late_initcall, after
++	 * regulator/ICC/devfreq consumers exist.  MT6897 currently stays in this
++	 * INIT-only state: releasing it here with no voters lets DVFSRC free-run
++	 * to the lowest OPP and can reset the board.
++	 */
++	if (dvfsrc->dvd->no_start) {
++		dev_info(&pdev->dev, "DVFSRC INIT-only; START deferred\n");
++		return 0;
++	}
++
+ 	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_START,
+ 		      0, 0, 0, 0, 0, 0, &ares);
+ 	if (ares.a0 & BIT(0))
+@@ -953,11 +983,95 @@
+ 	[1] = { .opps = dvfsrc_opp_mt6897_lp5,  .num_opp = ARRAY_SIZE(dvfsrc_opp_mt6897_lp5)  },
+ };
+ 
++static const u8 mt6897_bw_units[] = {
++	[DVFSRC_BW_AVG] = 100,
++	[DVFSRC_BW_PEAK] = 100,
++	[DVFSRC_BW_HRT] = 30,
++};
++
++static u32 dvfsrc_mt6897_get_target_level(struct mtk_dvfsrc *dvfsrc)
++{
++	u32 val = dvfsrc_readl(dvfsrc, DVFSRC_TARGET_LEVEL);
++
++	if (val & BIT(16))
++		return ((val >> 8) & 0x3f) + 1;
++	return 0;
++}
++
++static u32 dvfsrc_mt6897_get_current_level(struct mtk_dvfsrc *dvfsrc)
++{
++	u32 level = (dvfsrc_readl(dvfsrc, DVFSRC_LEVEL) & 0x3f) + 1;
++
++	if (level > dvfsrc->curr_opps->num_opp)
++		return 0;
++	return dvfsrc->curr_opps->num_opp - level;
++}
++
++static void dvfsrc_mt6897_set_dram_bw(struct mtk_dvfsrc *dvfsrc, u64 bw)
++{
++	bw = div_u64(bw, 100000);
++	bw = min_t(u64, bw, 0x3ff);
++	dvfsrc_writel(dvfsrc, DVFSRC_SW_BW, bw);
++}
++
++static void dvfsrc_mt6897_set_dram_peak_bw(struct mtk_dvfsrc *dvfsrc, u64 bw)
++{
++	bw = div_u64(bw, 100000);
++	bw = min_t(u64, bw, 0x3ff);
++	dvfsrc_writel(dvfsrc, DVFSRC_SW_PEAK_BW, bw);
++}
++
++static void dvfsrc_mt6897_set_dram_hrt_bw(struct mtk_dvfsrc *dvfsrc, u64 bw)
++{
++	bw = div_u64(bw, 30000);
++	bw = min_t(u64, bw, 0x3ff);
++	dvfsrc_writel(dvfsrc, DVFSRC_SW_HRT_BW, bw);
++}
++
++static void dvfsrc_mt6897_set_opp_level(struct mtk_dvfsrc *dvfsrc, u32 level)
++{
++	const struct dvfsrc_opp *opp;
++	u32 val;
++
++	if (level >= dvfsrc->curr_opps->num_opp)
++		return;
++
++	opp = &dvfsrc->curr_opps->opps[level];
++	val = dvfsrc_readl(dvfsrc, DVFSRC_SW_REQ);
++	val &= ~DVFSRC_V4_SW_REQ_DRAM_LEVEL;
++	val |= FIELD_PREP(DVFSRC_V4_SW_REQ_DRAM_LEVEL, opp->dram_opp);
++	dvfsrc_writel(dvfsrc, DVFSRC_SW_REQ, val);
++}
++
++static const struct dvfsrc_soc_data mt6897_data = {
++	.opps_desc = dvfsrc_opp_mt6897_desc,
++	.num_opp_desc = ARRAY_SIZE(dvfsrc_opp_mt6897_desc),
++	.regs = dvfsrc_mt6983_regs,
++	.bw_units = mt6897_bw_units,
++	.has_emi_ddr = false,
++	.no_start = true,
++	.get_target_level = dvfsrc_mt6897_get_target_level,
++	.get_current_level = dvfsrc_mt6897_get_current_level,
++	.get_vcore_level = dvfsrc_get_vcore_level_v2,
++	.get_vscp_level = dvfsrc_get_vscp_level_v2,
++	.set_dram_bw = dvfsrc_mt6897_set_dram_bw,
++	.set_dram_peak_bw = dvfsrc_mt6897_set_dram_peak_bw,
++	.set_dram_hrt_bw = dvfsrc_mt6897_set_dram_hrt_bw,
++	.set_opp_level = dvfsrc_mt6897_set_opp_level,
++	.set_vcore_level = dvfsrc_set_vcore_level_v2,
++	.set_vscp_level = dvfsrc_set_vscp_level_v2,
++	.wait_for_opp_level = dvfsrc_wait_for_opp_level_v2,
++	.wait_for_vcore_level = dvfsrc_wait_for_vcore_level_v1,
++	.bw_max_constraints = dvfsrc_bw_max_constr_v2,
++	.bw_min_constraints = dvfsrc_bw_min_constr_none,
++};
++
+ static const struct of_device_id mtk_dvfsrc_of_match[] = {
+ 	{ .compatible = "mediatek,mt6893-dvfsrc", .data = &mt6893_data },
+ 	{ .compatible = "mediatek,mt8183-dvfsrc", .data = &mt8183_data },
+ 	{ .compatible = "mediatek,mt8195-dvfsrc", .data = &mt8195_data },
+ 	{ .compatible = "mediatek,mt8196-dvfsrc", .data = &mt8196_data },
++	{ .compatible = "mediatek,mt6897-dvfsrc", .data = &mt6897_data },
+ 	{ /* sentinel */ }
+ };
+ MODULE_DEVICE_TABLE(of, mtk_dvfsrc_of_match);

@@ -1,0 +1,91 @@
+# OPD2407 Linux 7.3.4 patch series: 21-venc-icc-consumer
+#
+# The VENC frontend already votes a DVFSRC VCORE step, but DRAM bandwidth was
+# left at the default floor.  Describe the VENC -> EMI path through the MT6897
+# EMI provider (the same mt8196 topology used by patch 20) and ask for the
+# pixel-rate bandwidth from venc_set_perf(); drop it when the last encoder
+# instance goes away.  The ICC path is optional: a board without the
+# "venc-ddr" interconnect keeps the old fixed bandwidth behaviour.
+--- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hw.c
++++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hw.c
+@@ -4,6 +4,7 @@
+ #include <linux/soc/mediatek/dvfsrc.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/dma-mapping.h>
++#include <linux/interconnect.h>
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+ #include <linux/iommu.h>
+@@ -150,6 +151,7 @@
+ 	struct venc_hw_core core[VENC_CORES];
+ 	struct clk_bulk_data clocks[VENC_CORES];
+ 	struct regulator *vcore;
++	struct icc_path *icc;
+ 	/*
+ 	 * The step the configured workload needs, and the instance that asked for
+ 	 * it. Firmware powers the cores down between frames, so the step outlives
+@@ -602,6 +604,26 @@
+ }
+ 
+ /*
++ * The EMI interconnect provider aggregates per-master bandwidth and forwards
++ * it to DVFSRC.  Keep the request tied to the configured pixel rate; the
++ * provider's peak request covers short bursts, and release_perf() drops both
++ * when the last instance goes away.
++ */
++static void venc_icc_update(struct mtk_vcp_venc_hw *hw, u32 width, u32 height,
++			    u32 fps)
++{
++	u64 bytes, avg;
++	u32 peak;
++
++	if (!hw->icc)
++		return;
++	bytes = (u64)width * height * fps * 3 / 2;
++	avg = min_t(u64, div_u64(bytes, 1000), U32_MAX);
++	peak = (u32)min_t(u64, avg * 3 / 2, U32_MAX);
++	icc_set_bw(hw->icc, avg, peak);
++}
++
++/*
+  * Ask the shared DVFSRC rail for the operating point this workload needs.
+  *
+  * The vendor OPP table pairs a multimedia mux rate with the VCORE step the
+@@ -688,6 +710,7 @@
+ 	}
+ 	want = volt;
+ 	if (hw->desired_uv == want && hw->active_uv == (int)want) {
++		venc_icc_update(hw, width, height, fps);
+ 		ret = 0;
+ 		goto out;
+ 	}
+@@ -710,6 +733,7 @@
+ 			 width, height, fps, codec, num_b_frame, freq_sum, volt);
+ 	if (!ret) {
+ 		venc_set_dram_floor(opp_hz);
++		venc_icc_update(hw, width, height, fps);
+ 	}
+ 	return ret;
+ }
+@@ -771,6 +795,8 @@
+ 		 * encoder's own hardware is still active, otherwise relax the
+ 		 * rail.
+ 		 */
++		if (hw->icc)
++			icc_set_bw(hw->icc, 0, 0);
+ 		hw->desired_uv = hw->max_uv;
+ 		if (hw->powered || hw->core[0].owner || hw->core[1].owner) {
+ 			if (hw->active_uv != (int)hw->max_uv &&
+@@ -938,6 +964,12 @@
+ 		dev_err(dev, "hw_create: vcore regulator: %pe\n", hw->vcore);
+ 		return ERR_CAST(hw->vcore);
+ 	}
++	hw->icc = devm_of_icc_get(dev, "venc-ddr");
++	if (IS_ERR(hw->icc)) {
++		if (PTR_ERR(hw->icc) != -ENODEV)
++			return ERR_CAST(hw->icc);
++		hw->icc = NULL;
++	}
+ 	/* A table and the rail it names are only useful together: the table is
+ 	 * what maps a workload to a step, and the rail is what the step is asked
+ 	 * of. A device that declares one without the other is misdescribed, and

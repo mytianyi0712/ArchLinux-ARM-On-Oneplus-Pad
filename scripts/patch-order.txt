@@ -26,3 +26,9 @@
 15-spmi-keys-irq.patch
 16-camera-hi846-stream-guard.patch
 17-venc-frontend.patch
+18-dvfsrc-mt6897.patch
+19-dvfsrc-regulator-mt6897.patch
+20-interconnect-mt6897.patch
+21-venc-icc-consumer.patch
+22-display-icc-consumer.patch
+23-dvfsrc-delayed-start.patch

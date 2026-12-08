@@ -226,8 +226,9 @@ def cmd_rollback(_args):
 def cmd_pending(args):
     """Leave the running slot pending with a given try budget.
 
-    Used after an OTA and by the retry/rollback bench test: the bootloader
-    decrements tries_remaining when it hands control to a pending slot.
+    Used after an OTA and by the retry/rollback bench test: UEFI
+    CheckpointDxe decrements tries_remaining on each boot of a pending slot;
+    the first-stage bootloader itself only reads slot_suffix.
     """
     bcb = read_bcb()
     suffix, version, nb_slot, slots = parse(bcb)

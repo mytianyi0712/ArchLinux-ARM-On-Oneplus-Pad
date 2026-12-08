@@ -9,7 +9,7 @@
 - **Bootloader 状态**：需要已解锁 Bootloader（`secure:no`）。OPD2407 的 fastboot **不支持** `fastboot boot` 或 `fastboot fetch`，只能通过 `fastboot flash` 写入分区。
 - **切勿执行 `fastboot reboot recovery`**：该命令会在 `misc` 分区写入 `boot-recovery` BCB 标志；Linux 系统启动后不会清除这一标志，而原厂 LK 会优先解析它，最终导致设备每次重启都尝试进 recovery 并丢失正常的 fastboot 入口。
 - **谨慎操作 `misc` 分区**：在没有串口、UMS 或 SSH 等有效应急通道的情况下，不要主动修改 `misc`。
-- **双槽载荷一致、UEFI 各自保留**：UEFI 会读取 `misc` 中记录的当前活动槽位并从对应分区加载内核和 DTB，因此两槽的 `Image`/`DTB` 必须相同。r221 起 `boot_a` 与 `boot_b` 各有一个镜像变体，内嵌的 UEFI FD 分别沿用两槽原值；不要用 `-a` 变体刷 `boot_b`，也不要用单个文件 `both` 覆盖两槽。
+- **双槽载荷一致、UEFI 各自保留**：UEFI 会读取 `misc` 中记录的当前活动槽位并从对应分区加载内核和 DTB，因此两槽的 `Image`/`DTB` 必须相同。r221 起 `boot_a` 与 `boot_b` 各有一个镜像变体，内嵌的 UEFI FD 分别沿用两槽原值；不要用 `-a` 变体刷 `boot_b`，也不要用单个文件 `both` 覆盖两槽。实际启动的 UEFI FD 来自 **boot_a**，`boot_b` 里的 UEFI FD 不参与启动（2026-12-06 实测）；更新 UEFI 必须写 a 槽。
 - **`misc` 只在必要时动**：当前 `misc` 记录 slot=b，刷写脚本不读写 `misc`；只有此前手动改过槽位时才需要从备份恢复 `misc.img`，且必须确保有串口/UMS 等应急通道。
 - **切勿随意覆盖关键原厂分区**：`vbmeta`、`dtbo`、`init_boot`、`vendor_boot` 与 `super` 等分区在刷写前请反复核对名称与大小。
 
@@ -55,10 +55,12 @@ boot_a boot_b vbmeta_a vbmeta_b init_boot_a init_boot_b dtbo_a dtbo_b misc boot_
 当前基线版本的预编译产物位于 `output/images/` 与 `output/dtb/`：
 
 ```text
-output/images/boot-r224-audit.img              # 完整 boot 镜像（保留 boot_b 原 UEFI FD，64 MiB）
-output/images/boot-r224-audit-a.img            # 完整 boot 镜像（保留 boot_a 原 UEFI FD，64 MiB）
-output/images/Image-r224-audit                 # 内核 Image（两槽相同）
-output/dtb/opd2407-r224-audit.dtb              # 设备树 DTB（R2/R3 审计修复）
+output/images/boot-r243-dvfsrc-start.img            # 完整 boot 镜像（含 A/B 回滚 UEFI FD，64 MiB）
+output/images/boot-r243-dvfsrc-start-a.img          # 同上，两个变体内容相同
+output/images/SILICIUM_UEFI-opd2407-r243-dvfsrc-start.fd  # UEFI FD（2 MiB）
+output/kernel/Image                            # 内核 Image（两槽相同，与 r238 相同）
+output/dtb/opd2407-r243-dvfsrc-start.dtb            # 设备树 DTB（含 DVFSRC provider/regulator、生产 VENC supply、VENC ICC 与 display ICC）
+output/modules/leds/opd-flash.ko               # PWM 闪光灯（LED flash class + V4L2 flash）
 output/modules/thermal/lvts_thermal.ko         # LVTS 模块（需另装到 /lib/modules/7.3.4/extra/thermal）
 output/modules/sensors/opd-sensors.ko          # BMI3xy IMU + STK37660 ALS（装到 /lib/modules/7.3.4/extra/）
 ```
@@ -66,13 +68,14 @@ output/modules/sensors/opd-sensors.ko          # BMI3xy IMU + STK37660 ALS（装
 如需从源码自行构建，请先参考 [`build.md`](build.md)。刷机前核对两个 boot 变体的校验和：
 
 ```bash
-sha256sum output/images/boot-r224-audit.img output/images/boot-r224-audit-a.img
-# 7d67278572b5a84458989520db23483901d270f663ed6db92ade6388ff4b9567  boot-r224-audit.img    (boot_b)
-# 4c7851d06a1c7c4bd68a941474d43d5e43390b27bf47ad0fad7c99fce1901db9  boot-r224-audit-a.img  (boot_a)
+sha256sum output/images/boot-r243-dvfsrc-start.img output/images/boot-r243-dvfsrc-start-a.img
+# 3bec60de736f8183409e2dd4d4e2ee9708fdf153d0fca0a5d51b06d371203d67  boot-r243-dvfsrc-start.img    (boot_b)
+# 3bec60de736f8183409e2dd4d4e2ee9708fdf153d0fca0a5d51b06d371203d67  boot-r243-dvfsrc-start-a.img  (boot_a)
 ```
 
-> r224-audit 的内核与 DTB 与已上机验收的 R2 镜像相同（`boot-audit.img`），
-> 只是按槽位重新打包；r221 的两个 boot 变体仍保留在 `output/images/` 作为回滚。
+> r243-dvfsrc-start 的内核与 r238-flash 相同，DTB 新增 DVFSRC provider/regulator、生产 VENC supply、VENC ICC 与 display ICC；boot 镜像新增 A/B 自动回滚 UEFI FD；
+> 两个变体内容相同，实际启动的 UEFI FD 来自 a 槽。r239/r238/r237/r236/r235/r224/r221/r220 的镜像仍保留在
+> `output/images/` 作为回滚。
 
 ---
 
@@ -102,11 +105,11 @@ fastboot --disable-verity --disable-verification flash vbmeta_a ~/opd2407-backup
 
 ## 6. 刷写 boot 镜像（按槽位写对应变体）
 
-r224-audit 的两个 boot 文件内核与 DTB 完全相同，只保留各自槽位原有的 UEFI FD，因此**不能用一个文件同时刷两槽**：把 `-a` 变体写进 `boot_b` 会把 `boot_a` 的 UEFI FD 带到 b 槽，反之亦然。
+r243-dvfsrc-start 的两个 boot 文件内容相同，都含新的 A/B 自动回滚 UEFI FD；实际启动的 UEFI FD 来自 a 槽，b 槽的 UEFI FD 不参与启动。换 UEFI 需写 a 槽；b 槽写同内容镜像只更新内核/DTB。
 
 ```bash
-./scripts/flash-boot.sh output/images/boot-r224-audit-a.img a
-./scripts/flash-boot.sh output/images/boot-r224-audit.img   b
+./scripts/flash-boot.sh output/images/boot-r243-dvfsrc-start-a.img a
+./scripts/flash-boot.sh output/images/boot-r243-dvfsrc-start.img   b
 fastboot reboot
 ```
 
@@ -115,7 +118,7 @@ fastboot reboot
 的 `ARMd` 标记与 PE `0xaa64`、DTB 的 FDT magic 与 64 KiB 上限；任一不符直接拒绝，
 不会写入。槽位必须显式给 `a` 或 `b`；`--both` 只允许用于 r220 单镜像回滚
 （需 `OPD_ROLLBACK=1`），避免把一个槽的 UEFI FD 写到另一个槽。它只写指定的
-`boot_*` 分区，不碰 `misc`、`vbmeta` 与 `userdata`。当前设备的 `misc` 记录 slot=b，所以实际从 `boot_b` 启动；两槽的 `Image`/`DTB` 一致，切换到 a 槽同样带有热管理。
+`boot_*` 分区，不碰 `misc`、`vbmeta` 与 `userdata`。当前设备的 `misc` 记录 slot=a，实际从 `boot_a` 启动；两槽的 `Image`/`DTB` 一致。
 
 进入系统后，可以通过 Linux 下的分区节点再次读取校验，确认两个槽位写入无误：
 

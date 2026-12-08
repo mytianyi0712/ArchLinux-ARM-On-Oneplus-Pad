@@ -34,6 +34,15 @@ fi
 sleep 1
 
 modprobe mtk_vcp_vdec || { say "modprobe mtk_vcp_vdec failed"; exit 1; }
+# The VENC node asks for the DVFSRC VCORE regulator.  Load the provider and
+# regulator before the encoder so its first probe does not stay deferred; a
+# missing module only costs the encoder, not the decoder.
+modprobe mtk-dvfsrc || say "modprobe mtk-dvfsrc failed (encoder regulator unavailable)"
+modprobe mtk-dvfsrc-regulator || say "modprobe mtk-dvfsrc-regulator failed (encoder regulator unavailable)"
+# VENC also reports DRAM bandwidth through the EMI ICC provider.  Load the
+# provider before the encoder; older rootfs images without it still decode.
+modprobe icc-emi || say "modprobe icc-emi failed (encoder ICC unavailable)"
+modprobe mt8196 || say "modprobe mt8196 failed (encoder ICC unavailable)"
 # Optional: the VENC front end is a separate module, so a missing file (older
 # rootfs) must not keep the decoder down.
 modprobe mtk-vcp-venc || say "modprobe mtk-vcp-venc failed (encoder unavailable)"

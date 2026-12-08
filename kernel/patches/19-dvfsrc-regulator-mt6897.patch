@@ -1,0 +1,42 @@
+# OPD2407 Linux 7.3.4 patch series: 19-dvfsrc-regulator-mt6897
+#
+# MT6897's DVFSRC VCORE rail has six voltages, 575/600/650/725/750/800 mV.
+# The vendor regulator child is matched through the parent's compatible; the
+# mainline regulator driver matches the child's own compatible instead, so
+# reuse the mt6893 flow with a MT6897 table and match entry.  Only the VCORE
+# rail exists on this SoC (no VSCP).
+--- a/drivers/regulator/mtk-dvfsrc-regulator.c
++++ b/drivers/regulator/mtk-dvfsrc-regulator.c
+@@ -184,6 +184,24 @@
+ 	.size = ARRAY_SIZE(mt8196_regulators),
+ };
+ 
++static const unsigned int mt6897_voltages[] = {
++	575000,
++	600000,
++	650000,
++	725000,
++	750000,
++	800000,
++};
++
++static const struct regulator_desc mt6897_regulators[] = {
++	MTK_DVFSRC_VREG("dvfsrc-vcore", VCORE, mt6897_voltages),
++};
++
++static const struct dvfsrc_regulator_pdata mt6897_data = {
++	.descs = mt6897_regulators,
++	.size = ARRAY_SIZE(mt6897_regulators),
++};
++
+ static int dvfsrc_vcore_regulator_probe(struct platform_device *pdev)
+ {
+ 	struct regulator_config config = { .dev = &pdev->dev };
+@@ -214,6 +232,7 @@
+ 	{ .compatible = "mediatek,mt8192-dvfsrc-regulator", .data = &mt6873_data },
+ 	{ .compatible = "mediatek,mt8195-dvfsrc-regulator", .data = &mt8195_data },
+ 	{ .compatible = "mediatek,mt8196-dvfsrc-regulator", .data = &mt8196_data },
++	{ .compatible = "mediatek,mt6897-dvfsrc-regulator", .data = &mt6897_data },
+ 	{ /* sentinel */ }
+ };
+ MODULE_DEVICE_TABLE(of, mtk_dvfsrc_regulator_match);

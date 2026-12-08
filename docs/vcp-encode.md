@@ -7,9 +7,21 @@
 
 ## 0. 一句话状态
 
-`/dev/video3`（`mtk-vcp-enc`，V4L2 M2M H.264/HEVC）已经能被 **ffmpeg
-（`h264_v4l2m2m` / `hevc_v4l2m2m`）与 GStreamer（`v4l2h264enc`）** 直接使用；
-1080p30 与 4K 均实测可解。固件只输出裸 slice，SPS/PPS 由驱动生成。
+`/dev/videoN`（`mtk-vcp-enc`，V4L2 M2M H.264/HEVC；节点号由 probe 顺序决定）
+已经能被 **ffmpeg（`h264_v4l2m2m` / `hevc_v4l2m2m`）与 GStreamer
+（`v4l2h264enc`）** 直接使用；1080p30 与 4K 均实测可解。下文的 `/dev/video3`
+是早期 boot 的示例，当前 boot 可能是 `/dev/video0`，请先用
+`v4l2-ctl --list-devices` 查 `mtk-vcp-enc` 对应的节点。固件只输出裸 slice，
+SPS/PPS 由驱动生成。
+
+VENC 的 `dvfsrc-vcore-supply` 现在指向 DVFSRC 的 VCORE regulator（不是原来的
+固定 800 mV `dvfsrc_vcore`）。`opd-vcp-up.sh` 会在 `mtk-vcp-venc` 前加载
+`mtk-dvfsrc` 和 `mtk-dvfsrc-regulator`；如果这两个模块缺失，VENC 会停在
+`-EPROBE_DEFER`，但不影响解码。DVFSRC 本身仍是 INIT-only，不发送 `START`。VENC 还通过 `interconnects =
+<&emi 12 &emi 0>`（`venc-ddr`）向 EMI provider 报带宽：1080p60 实测
+`interconnect_summary` 中 VENC 为 avg 186624 kBps / peak 279936 kBps，
+编码结束回 0。该路径依赖 `icc-emi.ko` 与 `mt8196.ko`（`extra/core/`），
+缺少时 `devm_of_icc_get()` 返回 `-ENODEV`，VENC 仍可编码，只是不报带宽。
 
 ## 1. 已实测可用的调用路径
 
@@ -27,9 +39,13 @@ ffmpeg 自己以 “Encoder requires nv12 pixel format” 拒绝，与驱动无�
 
 | 文件 | 作用 |
 |---|---|
-| `/lib/modules/7.3.4/kernel/drivers/media/platform/mediatek/vcodec/vcp/mtk-vcp-venc.ko` | VENC V4L2 M2M 前端；注册 `/dev/video3` |
+| `/lib/modules/7.3.4/kernel/drivers/media/platform/mediatek/vcodec/vcp/mtk-vcp-venc.ko` | VENC V4L2 M2M 前端；注册 `/dev/videoN`（probe 顺序决定） |
 | `/lib/modules/7.3.4/kernel/drivers/remoteproc/mtk_vcp.ko` | VCP 冷启动与 IPI（编码走 `MTK_VCP_ENCODER`，mbox2/service 3） |
-| `/etc/systemd/system/opd-vcp.service` → `/usr/local/sbin/opd-vcp-up.sh` | 冷启动 VCP、加载 `mtk-vcp-vdec`，并尝试 `modprobe mtk-vcp-venc`（缺文件只告警，不影响解码） |
+| `/lib/modules/7.3.4/extra/core/mtk-dvfsrc.ko` | DVFSRC provider；VENC 的 `dvfsrc-vcore` 由它提供 |
+| `/lib/modules/7.3.4/extra/core/mtk-dvfsrc-regulator.ko` | DVFSRC VCORE regulator（575–800 mV） |
+| `/lib/modules/7.3.4/extra/core/icc-emi.ko`、`mt8196.ko` | EMI interconnect provider；VENC 的 `venc-ddr` 带宽由它转发给 DVFSRC |
+| `/lib/modules/7.3.4/extra/core/mtk-dvfsrc-regulator.ko` | `dvfsrc-vcore` regulator（575/600/650/725/750/800 mV） |
+| `/etc/systemd/system/opd-vcp.service` → `/usr/local/sbin/opd-vcp-up.sh` | 冷启动 VCP、加载 `mtk-vcp-vdec`、`mtk-dvfsrc`、`mtk-dvfsrc-regulator`，再尝试 `modprobe mtk-vcp-venc`（缺文件只告警，不影响解码） |
 
 源码位置：`kernel/patches/17-venc-frontend.patch` 在 `04-media-camera.patch`
 之后应用，替换 venc 后端（`mtk_vcp_venc*.c/h`）并新增

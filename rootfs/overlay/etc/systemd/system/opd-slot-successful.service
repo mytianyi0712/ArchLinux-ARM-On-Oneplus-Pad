@@ -1,6 +1,6 @@
 [Unit]
 Description=Mark the current A/B slot successful
-After=local-fs.target
+After=local-fs.target graphical.target
 ConditionPathExists=/dev/disk/by-partlabel/misc
 
 [Service]
@@ -9,4 +9,4 @@ ExecStart=/usr/local/sbin/opd-ota mark-successful
 RemainAfterExit=yes
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=graphical.target

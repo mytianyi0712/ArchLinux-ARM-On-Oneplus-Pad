@@ -7,15 +7,22 @@
 
 ## 0. 一句话状态
 
-`/dev/video2`（`mtk-vcp-dec`，stateful M2M H.264）已经能被 **ffmpeg（v4l2m2m /
-VA-API 两种方式）、GStreamer（`v4l2h264dec`）、Chromium（V4L2 后端）** 直接使用；
-1080p H.264 实测稳定。HEVC、VP9、≥ 4K 与硬件编码仍未打通。
+`/dev/videoN`（`mtk-vcp-dec`，stateful M2M H.264/HEVC/VP9；节点号由 probe
+顺序决定）已经能被 **ffmpeg（v4l2m2m / VA-API 两种方式）、GStreamer
+（`v4l2h264dec`）、Chromium（V4L2 后端）** 直接使用；1080p H.264 实测稳定。
+下文的 `/dev/video2` 是早期 boot 的示例，当前 boot 可能是 `/dev/video3`，请先用
+`v4l2-ctl --list-devices` 查 `mtk-vcp-dec` 对应的节点。2026-12-06 已修掉 HEVC
+首帧失败与 4K 不出帧的根因（START 消息 `data[0]`/`data[1]` 顺序反了），
+HEVC 320×240 与 3840×2160 均连续解码通过；硬件编码见
+[`vcp-encode.md`](vcp-encode.md)。
 
 ## 1. 已实测可用的调用路径
 
 | 软件 | 调用方式 | 实测结果 |
 |---|---|---|
 | ffmpeg | `ffmpeg -c:v h264_v4l2m2m -i in.mp4 -f null -` | 1080p 450 帧，约 47 fps，0 decode error |
+| ffmpeg | `ffmpeg -c:v hevc_v4l2m2m -i in.h265 -f null -` | 320×240 10/10、3840×1920/2160 30 帧 3/3，0 IOMMU fault |
+| ffmpeg | `ffmpeg -c:v vp9_v4l2m2m -i in.ivf -f null -` | 320×240 3/3，0 decode error |
 | ffmpeg | `ffmpeg -hwaccel vaapi -vaapi_device /dev/dri/renderD128 ...` | 1080p 450 帧（经 VA-API 桥，约 22 fps） |
 | GStreamer | `gst-launch-1.0 filesrc location=in.mp4 ! qtdemux ! h264parse ! v4l2h264dec ! fakesink` | 1080p 正常 preroll/播放，输出 `video/x-raw(memory:DMABuf)` NV12 |
 | Chromium | 默认 V4L2 后端 + feature flags | 1080p 选中 `V4L2VideoDecoder`（`chrome://media-internals`），450 帧/7 dropped |
@@ -32,7 +39,7 @@ VA-API 两种方式）、GStreamer（`v4l2h264dec`）、Chromium（V4L2 后端�
 
 | 文件 | 作用 |
 |---|---|
-| `/lib/modules/7.3.4/kernel/drivers/media/platform/mediatek/vcodec/vcp/mtk-vcp-vdec.ko` | VDEC V4L2 前端；注册 `/dev/video2` |
+| `/lib/modules/7.3.4/kernel/drivers/media/platform/mediatek/vcodec/vcp/mtk-vcp-vdec.ko` | VDEC V4L2 前端；注册 `/dev/videoN`（节点号由 probe 顺序决定，用 `v4l2-ctl --list-devices` 查） |
 | `/lib/modules/7.3.4/kernel/drivers/remoteproc/mtk_vcp.ko` | VCP 冷启动与 IPI |
 | `/etc/modprobe.d/90-opd-vcp.conf` | `mtk_vcp` 启动参数（`tcm_load=1 ack_s0=1 assume_ready=1 no_thread=1 gipc_clear=1 stop_ms=0`；`wdt_off/no_reset/dump_fail/manual_release/pm_reinit` 为调试开关，已移到 `zz-opd-vcp-debug.conf.example`，**默认不启用**） |
 | `/etc/modprobe.d/zz-vcp-noload.conf` | 关闭 udev 自动加载，改由 `opd-vcp.service` 按顺序加载 |
@@ -82,11 +89,25 @@ resume: firmware READY after the suspend release
   scratch 覆盖，不重载就放核，等于让核跑一段被清掉的 loader。`tcm_load=0` 时驱动
   会打印 `resume: no TCM copy to reload` 提示这一点。
 
-唤醒仍然失败时，驱动会把 VCP 标记为离线：`/dev/video2` 还在，但
+唤醒仍然失败时，驱动会把 VCP 标记为离线：`/dev/videoN` 还在，但
 `VIDIOC_STREAMON` 直接返回 `-ENODEV`，浏览器/播放器据此回落软解，不会再出现
 IPI 超时、`crashed` 或 `-EHOSTDOWN` 刷屏；离线状态到下一次重启才清除。
 `pm_reinit=0/1` 保留给对比测试，分别对应 vendor 的 `RESET_RELEASE(0)` 与
 `RESET_RELEASE(1)`。
+
+会话 teardown 失败现在会自动重试：`vdec_release()` 在 `session_stop()` 失败后
+1 s 调度 `recover_work`，之后每 10 s 重试同一个 retained ctx；成功后释放
+ctx/DMA，`ctx_list` 清空，suspend 不再被永久挡住。`vdec_remove()` 会先置
+`stopping` 并取消延迟工作。旧 r238 日志中的
+`decoder shutdown uncertain; retaining session and DMA` 是触发条件；永久坏固件
+仍会拒绝 suspend，此时只能重启。
+
+2026-12-06 还修掉了首次解码后 `mtk_vcp_vdec` 的 `refcnt` 停在 1 的问题。
+根因是 `opd-vcp.service` 在启动时主动启动并保持 VCP，`mtk_vcp_shutdown()` 只减少
+VDEC 自己的 boot 引用，`mtk_vcp_is_offline()` 仍为假；旧代码把“VCP offline”
+当作“最后一个 VDEC 会话”的条件，于是跳过 `hw_stop()`，`hw->pm_ref` 和模块引用
+就留了下来。现在改为按 `ctx_list` 是否只剩当前会话决定是否调用 `hw_stop()`，
+单路/两路解码后 `refcnt` 均回到 0，模块可以正常卸载。
 
 对应仓库位置：`rootfs/overlay/etc/`、`output/modules/vcp/`、`output/modules/vaapi/`。
 `v4l2_drv_video.so` 必须放在世界可读路径；放在 `/root` 下时普通用户
@@ -102,8 +123,8 @@ stateful 解码器除了 `VIDIOC_ENUM_FMT` 里的 `H264` 之外，还要满足�
   `v4l2_video_decoder.cc` 与 libva-v4l2 的 `vav4l2_stateful_usable()` 都把
   这些控制的存在当作“该节点支持该编码”的判据。固件从码流自行识别 profile，
   这些控制只是声明能力。HEVC/VP9 的 profile 控制默认不注册，只有
-  `insmod ... experimental_profiles=1` 时才出现——在 HEVC/VP9 修好之前，
-  避免浏览器把流交给会超时、进而拖垮整个 VCP 会话的路径。
+  `insmod ... experimental_profiles=1` 时才出现；HEVC/VP9 解码已在 2026-12-06
+  修好，但默认仍保持关闭，避免浏览器在未做完整回归的规格上自动选硬解。
 - **`VIDIOC_ENUM_FRAMESIZES` 的步长必须是 2**：coded 4:2:0 帧只要求偶数，
   1080 不是 16 的倍数。步长写成 16 时 GStreamer 会把所有 1080 行码流判为
   不支持（`not-negotiated`）。
@@ -136,7 +157,8 @@ ffmpeg -hwaccel vaapi -hwaccel_output_format vaapi \
 ```
 
 `dmesg` 里的 `mtk-vcp-dec ...: header parsed: 1920x1088 dpb=5 surfaces=8` 表示
-码流已进固件解析；`decode failed` 出现说明会话出错，HEVC 超时后需重启恢复。
+码流已进固件解析；`decode failed` 出现说明会话出错。2026-12-06 修复后，
+HEVC/VP9/4K 的正常路径不再触发 `mtk-iommu ... fault` 或首帧 `-110`。
 
 ## 5. libva-v4l2 桥
 
@@ -157,16 +179,20 @@ ffmpeg -hwaccel vaapi -hwaccel_output_format vaapi \
 - 桥按 `VIDIOC_ENUM_FMT` + profile 控制 + request API 自动发现节点；
   本机探测结果：H.264/HEVC/VP9 → `/dev/video2`，AV1/VP8/MPEG-2 → 无。
 
-## 6. 已知缺口
+## 6. 已知缺口与回归边界
 
-1. **HEVC**：头解析通过（`320x240 dpb=8 surfaces=11`），首帧 5 s 超时 `-110`，
-   会话失效且整个 VCP 需重启恢复。待查 `probe_surface()`、`dec_params` 与
-   首包 SPS/PPS+IDR 的拼接。
-2. **VP9**：能进固件并解析头，但只出 1 帧后停住。
-3. **≥ 4K 分辨率**：3840×1808 与 2560×2160 正常；3840×1920、3840×2160
-   只出 1 帧，固件不再发布 display 事件（无 `decode failed`）。按实测，
-   单帧约 10.5 MiB 以内可靠，超过即失败。浏览器播放 4K 会选中硬解但画面
-   停在首帧，这是当前固件限制，不是驱动崩溃。
+1. **HEVC / VP9 / 4K 首帧失败（已修复 2026-12-06）**：根因是 START 消息把
+   `data[0]` 写成缓冲区容量、`data[1]` 写成实际码流长度，而 vendor
+   `mtk_vcodec_mem` 的语义是 `size`=bytesused、`length`=capacity。HEVC 固件
+   把 `data[0]` 当已用长度，从 64 KiB 缓冲区读满 64 KiB，正好越过末尾触发
+   IOMMU fault（`bs.dma + 0x10000`），随后 `-110`。交换为
+   `data[0]=bytes`、`data[1]=capacity` 后，H.265 320×240 10/10、
+   3840×2160 30 帧 3/3、VP9 320×240 3/3 均 `rc=0`，无 fault、无
+   `decode failed`。仍需补更大分辨率/更长片源的矩阵。
+2. **VP9 规格覆盖**：目前只验证 320×240 Profile 0 的 3 次完整解码；
+   更高分辨率、Profile 2/10-bit 与长片源未测。
+3. **4K 规格覆盖**：HEVC 3840×2160 已通过，H.264 4K、VP9 4K 与
+   3840×1920 等中间分辨率尚未逐一回归。
 4. **硬件编码**：2026-12-05 起已接入 V4L2 M2M 编码前端
    （`17-venc-frontend.patch`），`/dev/video3` 支持 H.264/HEVC，
    ffmpeg `h264_v4l2m2m`/`hevc_v4l2m2m` 与 GStreamer `v4l2h264enc`

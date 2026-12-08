@@ -166,9 +166,20 @@ static void opd_flash_work(struct work_struct *work)
 {
 	struct opd_flash *flash = container_of(work, struct opd_flash, work);
 
-	mutex_lock(&flash->lock);
+	/*
+	 * Never wait for flash->lock here.  The brightness, strobe and remove
+	 * paths hold that lock while calling cancel_work_sync(), so a blocking
+	 * lock would make cancel_work_sync() wait for this work while this
+	 * work waits for the lock.  If trylock fails, a setter already owns
+	 * the hardware and will program the state the caller asked for; this
+	 * expired timeout must not override it.
+	 */
+	if (!mutex_trylock(&flash->lock))
+		return;
+
 	if (flash->on)
 		opd_hw_off(flash);
+
 	mutex_unlock(&flash->lock);
 }
 
@@ -246,7 +257,7 @@ static int opd_flash_strobe_get(struct led_classdev_flash *fled, bool *state)
 	struct opd_flash *flash =
 		container_of(fled, struct opd_flash, fled);
 
-	*state = flash->on;
+	*state = READ_ONCE(flash->on);
 	return 0;
 }
 

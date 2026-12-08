@@ -7,8 +7,9 @@ STATIC BOOLEAN UfsProbePacket(CONST UINT8 *Packet,UINT32 Bytes){
  UINTN I;UINT32 Door=1,Is=0;BOOLEAN Good;STATIC UINT32 PacketCount;
  if(Bytes!=0 && Bytes!=32 && !DegasUfsReadValid(Packet,Bytes))return FALSE;
  if(Bytes==32 && (Packet[0]!=1 || Packet[1]!=0x40 || Packet[2]!=2 || Packet[16]!=0x9e || Packet[17]!=0x10))return FALSE;
- if(Bytes==0 && (Packet[0]!=0x16 || Packet[13]!=1 ||
-    !((Packet[12]==6 && Packet[5]==0x81)||(Packet[12]==5 && Packet[5]==1))))return FALSE;
+ if(Bytes==0 && !( (Packet[0]==0x16 && Packet[13]==1 &&
+    ((Packet[12]==6 && Packet[5]==0x81)||(Packet[12]==5 && Packet[5]==1))) ||
+    (Packet[0]==1 && Packet[1]==0 && Packet[2]==2 && Packet[16]==0x35 && Packet[17]==0) ))return FALSE;
  if((MmioRead32(0x112b0030)&15)!=15 || MmioRead32(0x112b0024)!=0 ||
     MmioRead32(0x112b0050)!=0x44470000 || MmioRead32(0x112b0054)!=0 ||
     MmioRead32(0x112b0058)!=0 || MmioRead32(0x112b0060)!=0)return FALSE;

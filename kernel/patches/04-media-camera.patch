@@ -1602,8 +1602,8 @@
 +		.msg_id = cpu_to_le32(VCP_VDEC_AP_START),
 +		.ctx_id = cpu_to_le32(lower_32_bits(d->cookie)),
 +		.vcp_inst_addr = cpu_to_le64(d->address),
-+		/* Vendor order: buffer size, used length, flags. */
-+		.data = { cpu_to_le32(capacity), cpu_to_le32(bytes), 0 },
++		/* Vendor mtk_vcodec_mem: size is bytesused, length is capacity. */
++		.data = { cpu_to_le32(bytes), cpu_to_le32(capacity), 0 },
 +	};
 +	unsigned int i, slot = 64, frames = 0, frame_slot = 64;
 +	bool parsing_header;
@@ -3189,7 +3189,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_drv.c
-@@ -0,0 +1,3476 @@
+@@ -0,0 +1,3510 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Stateful V4L2 decoding through the MT6895 VCP firmware. */
 +#include <linux/atomic.h>
@@ -3332,6 +3332,8 @@
 +	struct workqueue_struct *queue;
 +	struct mutex lock;
 +	struct list_head ctx_list;
++	struct delayed_work recover_work;
++	bool stopping;
 +	struct mtk_vcp_vdec_engine *engine;
 +};
 +struct vdec_surface {
@@ -3747,6 +3749,7 @@
 +static int session_teardown(struct vdec_ctx *c)
 +{
 +	int ret = 0, stopped, i;
++	bool last;
 +
 +	release_direct_slots(c);
 +	if (!c->decoder)
@@ -3770,14 +3773,17 @@
 +	if (!stopped)
 +		c->booted = false;
 +	/* hw_stop() powers down the shared VDEC block and recovers its engines,
-+	 * so only the last session on the VCP may run it. While another session
-+	 * keeps the VCP up, this one retires only its own firmware instance.
++	 * so only the last VDEC session may run it.  Do not gate this on the
++	 * VCP being offline: opd-vcp.service keeps the VCP booted (and another
++	 * codec can do the same), so mtk_vcp_shutdown() only drops our boot
++	 * reference while the core stays up.  With that old gate the last
++	 * session skipped hw_stop(), leaving hw->pm_ref and this module pinned.
 +	 */
-+	if (stopped || (ret && !mtk_vcp_is_offline(c->dev->vcp)) ||
-+	    (mtk_vcp_is_offline(c->dev->vcp) &&
-+	     mtk_vcp_vdec_hw_stop(c->dev->hw))) {
-+		VCPDBG("teardown: retain (deinit=%d shutdown=%d offline=%d)\n",
-+		       ret, stopped, mtk_vcp_is_offline(c->dev->vcp));
++	last = !list_empty(&c->list) && list_is_singular(&c->dev->ctx_list);
++	if (stopped || (ret && !last) ||
++	    (last && mtk_vcp_vdec_hw_stop(c->dev->hw))) {
++		VCPDBG("teardown: retain (deinit=%d shutdown=%d offline=%d last=%d)\n",
++		       ret, stopped, mtk_vcp_is_offline(c->dev->vcp), last);
 +		goto retain;
 +	}
 +	stopped = mtk_vcp_vdec_destroy(c->decoder, !!ret);
@@ -3859,6 +3865,27 @@
 +		kfree(c);
 +	}
 +	return 0;
++}
++
++/*
++ * A teardown can fail because another VCP client still keeps the core online.
++ * That client may close later, after the file that owned this context is gone,
++ * so keep retrying the same teardown instead of waiting for an unrelated
++ * open().  Only the teardown path runs; a permanently wedged firmware still
++ * refuses suspend, but a transient/other-session failure now recovers on its
++ * own.
++ */
++static void recover_work_fn(struct work_struct *work)
++{
++	struct vdec_dev *d = container_of(work, struct vdec_dev,
++					  recover_work.work);
++	int ret;
++
++	mutex_lock(&d->lock);
++	ret = recover_released_session(d);
++	mutex_unlock(&d->lock);
++	if (ret && !READ_ONCE(d->stopping))
++		schedule_delayed_work(&d->recover_work, msecs_to_jiffies(10000));
 +}
 +
 +static dma_addr_t plane_dma(const struct sg_table *sgt, size_t need);
@@ -6437,6 +6464,7 @@
 +{
 +	struct vdec_ctx *c = file_ctx(file);
 +	struct vdec_dev *d = c->dev;
++	bool retry = false;
 +
 +	mutex_lock(&d->lock);
 +	vdec_state(c, "release/in");
@@ -6444,7 +6472,8 @@
 +	wake_up(&c->wait);
 +	v4l2_m2m_ctx_release(c->fh.m2m_ctx);
 +	flush_work(&c->work);
-+	session_stop(c);
++	if (session_stop(c))
++		retry = true;
 +	v4l2_ctrl_handler_free(&c->controls);
 +	v4l2_fh_del(&c->fh, file);
 +	v4l2_fh_exit(&c->fh);
@@ -6452,6 +6481,8 @@
 +		kfree(c);
 +	else
 +		c->released = true;
++	if (retry && !READ_ONCE(d->stopping))
++		schedule_delayed_work(&d->recover_work, msecs_to_jiffies(1000));
 +	mutex_unlock(&d->lock);
 +	VCPDBG("release: done\n");
 +	return 0;
@@ -6499,6 +6530,7 @@
 +	d->dev = &pdev->dev;
 +	mutex_init(&d->lock);
 +	INIT_LIST_HEAD(&d->ctx_list);
++	INIT_DELAYED_WORK(&d->recover_work, recover_work_fn);
 +	d->bs_dev = get_dma_device(d->dev, "mediatek,vcp-vdec-dma");
 +	if (IS_ERR(d->bs_dev))
 +		return PTR_ERR(d->bs_dev);
@@ -6567,6 +6599,8 @@
 +{
 +	struct vdec_dev *d = platform_get_drvdata(pdev);
 +
++	WRITE_ONCE(d->stopping, true);
++	cancel_delayed_work_sync(&d->recover_work);
 +	video_unregister_device(&d->video);
 +	mtk_vcp_vdec_engine_destroy(d->engine);
 +	v4l2_m2m_release(d->m2m);
