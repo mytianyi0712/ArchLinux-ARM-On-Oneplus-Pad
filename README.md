@@ -30,7 +30,7 @@
 | 摄像头 | 部分可用 | 前后摄均可在 libcamera / PipeWire / `plasma-camera` 中以 3264×2448 @ 30 fps 出流并支持自动对焦；色彩尚待标定，暂不支持双摄同时开启 |
 | USB-C 与扩展坞 | 可用 | source + host 与 sink + host 两种角色下键鼠、读卡器、NVMe 均正常；先插坞后接供电时由 `opd-dock-role` 主动请求 PR_Swap，自动切到坞供电 |
 | 电池与充电 | 可用 | 原厂 5 V、直插 9 V PD 与经扩展坞 9 V PD 均已实测通过（probe 阶段写 14.5 V 输入 OVP）；SuperVOOC 私有快充暂不可用 |
-| 硬件视频解码 | 可用（H.264/HEVC/VP9；HEVC 4K） | VCP 冷启动后注册 `/dev/videoN`（节点号由 probe 顺序决定，用 `v4l2-ctl --list-devices` 查）；ffmpeg、GStreamer 与 Chromium 均可调用；2026-12-06 修复 HEVC 首帧/4K 的 START 参数顺序后，HEVC 320×240 10/10、3840×1920/2160 30 帧 3/3、VP9 320×240 3/3 通过；teardown 失败自动重试，最后会话关闭时释放 PM 引用 |
+| 硬件视频解码 | 可用（H.264/HEVC/VP9；HEVC 4K） | VCP 冷启动后注册 `/dev/videoN`（节点号由 probe 顺序决定，用 `v4l2-ctl --list-devices` 查）；ffmpeg、GStreamer 与 Chromium 均可调用；2026-12-06 修复 HEVC 首帧/4K 的 START 参数顺序后，HEVC 320×240 10/10、3840×1920/2160 30 帧 3/3、VP9 320×240 3/3 通过；2026-12-09 修回属性表双键（`layout.debug 1` + `layout.mode 0`）后出图与软件解码**逐字节一致**（320×240 与 1080p High+B 帧的 Y/UV 均 PSNR=inf），Chromium 播 4K 画面正常；teardown 失败自动重试，最后会话关闭时释放 PM 引用。注意 3840×2160 的 H.264 在 ffmpeg 下受客户端 capture buffer 数量限制会报 `can't request capture buffers`（HEVC 4K 不受影响） |
 | 硬件视频编码 | 可用（H.264/HEVC ≤ 4K） | `mtk-vcp-venc` 注册 `/dev/videoN`（V4L2 M2M，节点号同样由 probe 顺序决定），ffmpeg 与 GStreamer 可调用 |
 | 闪光灯 | 可用 | `opd-flash.ko` 接 LED flash class 与 V4L2 flash，torch/flash 可用，700 ms 超时自动关断 |
 | A/B 槽与 OTA | 可用（UEFI 自动回滚已上机验证） | `opd-ota` 从系统内写非活动槽、整分区校验并切换；UEFI `CheckpointDxe` 递减 tries 并在耗尽后自动换槽。实测 UEFI FD 来自 **a 槽**：b 槽试写新 FD 不生效；新 FD 写入 a 后 BIOS 日期变为 `12/06/2026`。停用成功标记后把 b 置 pending tries=1，b 启动时 1→0；再次重启 UEFI 自动切回 a 并从 a 的 OPDL 启动。新 FD 自 r240 起纳入发布产物，日常仍可手动 `rollback` |

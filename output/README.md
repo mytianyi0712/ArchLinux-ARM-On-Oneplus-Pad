@@ -83,9 +83,9 @@ output/
 | `images/boot-r239-uefi-ab.img` | `0b632d499409b73efa207b3764c979d0d77f81801aa68dcb37332b7579d9db18` | 刷 `boot_b`（内容相同；b 槽 FD 不参与启动） |
 | `dtb/opd2407-r238-flash.dtb` | `a00530290ebf98a0e719017f88a5944d4a120f7215debdb364446f289c7dc8de` | r238 回滚基线（65,231 B） |
 | `modules/leds/opd-flash.ko` | `d1f19db2bdb28022ff75c972fab0344ac53838da14c5ed981f5b0fcccd6d8c3c` | 闪光灯，torch/flash + V4L2 flash；超时 work 死锁已修 |
-| `modules/core/opd-mt6375.ko` | `05f61a3d93b1a6e6ffb3692b03ff1b6dfeafdd44ccbef4315451d953ff5ee6a7` | charger/OTG，probe 阶段写 14.5 V OVP |
-| `modules/core/mtk-dvfsrc.ko` | `9bfd60b6bdec0d66274e85986d2e09ced7e072255136e486df21812c8a690bbd` | MT6897 DVFSRC provider；当前 INIT-only，节点默认 disabled |
-| `modules/core/mtk-dvfsrc-regulator.ko` | `f2e2b69d63a5947a997d6f35f0254b3bf525661c4511a01079bce95a66621623` | MT6897 DVFSRC VCORE regulator；575/600/650/725/750/800 mV |
+| `modules/core/opd-mt6375.ko` | `7636a3a0f2de016da280f1524f65837d802d16d208aad1d8b0b1d2b36c1e723a` | charger/OTG，probe 阶段写 14.5 V OVP |
+| `modules/core/mtk-dvfsrc.ko` | `0f22040f2975fb4bc0f77e70cd64433a9f4010543d435426e15444e1a080d935` | MT6897 DVFSRC provider；当前 INIT-only，节点默认 disabled |
+| `modules/core/mtk-dvfsrc-regulator.ko` | `45bd0c12da382e968f500e65ce2f88e0301e76d950b341696cfd388ef43783b6` | MT6897 DVFSRC VCORE regulator；575/600/650/725/750/800 mV |
 | `modules/core/icc-emi.ko` | `565448fc4703bd966756a7c38debbb82d4439b045503e1aa80ccf9890df91d87` | EMI ICC provider；通过 dvfsrc 发带宽请求 |
 | `modules/core/mt8196.ko` | `e6c58a188d144a2df880fdd42321175a1ab90092fc7d3b78779febe6773020b2` | EMI ICC provider；MT6897 复用 mt8196 拓扑/ID |
 | `modules/gpu/opd_gpu_pwr.ko` | `1c9625ab3cf21ee4e6e57f57ff7ad969c97c228e7ea2eef1085202709a9bde3b` | GPU runtime 关断 MFG 供电域 |
@@ -214,9 +214,9 @@ r234 直接从 DT 里去掉 `/cpus/idle-states`：`cpuidle-psci` 的 `dt_init_id
 | 文件 | SHA256 | 用途 |
 |---|---|---|
 | `images/boot-r223-iommu.img` | `1a6d8b838376b3613cb2a194b69e6413403b2ad7d90e4a1fe5caeb105407a271` | 刷 `boot_b`；内置 r221 DTB，VCP/VDEC iommus 为 `0x50560` |
-| `modules/vcp/mtk-vcp-vdec.ko` | `8b2effa5d03d6b3d7a8a719fbdcd5626ac5f91005e736af4e2b96fa27b8800fc` | 装到 `/lib/modules/7.3.4/kernel/drivers/media/platform/mediatek/vcodec/vcp/`；2026-12-08 只公布有回归矩阵的 codec（H.264/HEVC/VP9，AV1/VP8/MPEG-2/4/H.263 需 `enable_unverified_codecs=1`）+ teardown 重试 9 次后停手；沿用 2026-12-06 的 teardown 延迟重试、最后会话释放 PM 引用与 H.265/VP9/4K START 参数顺序修复 |
-| `modules/vcp/mtk-vcp-venc.ko` | `e35712da2cb3905b4d9a3a92da2a9e05ad423320144d7b8c866f76e0545eaca6` | 同上目录；编码前端（H.264/HEVC），带 VENC→EMI ICC 带宽请求 |
-| `modules/vcp/mtk_vcp.ko` | `f8940007f2b7b710b1613412b50c36fd83f20b8c45c449c0a28eb8f933f9fe85` | 装到 `/lib/modules/7.3.4/kernel/drivers/remoteproc/` |
+| `modules/vcp/mtk-vcp-vdec.ko` | `5b9d97bf8d1701f69152dc196e833b91daddf90f0c737b5f296ebb533db11c08` | 装到 `/lib/modules/7.3.4/kernel/drivers/media/platform/mediatek/vcodec/vcp/`；2026-12-08 只公布有回归矩阵的 codec（H.264/HEVC/VP9，AV1/VP8/MPEG-2/4/H.263 需 `enable_unverified_codecs=1`）+ teardown 重试 9 次后停手；**2026-12-09 修回属性表双键（`layout.debug 1` + `layout.mode 0`），缺任一键固件会输出 HyFBC 压缩帧、出图是绿色雪花**；沿用 2026-12-06 的 teardown 延迟重试、最后会话释放 PM 引用与 H.265/VP9/4K START 参数顺序修复 |
+| `modules/vcp/mtk-vcp-venc.ko` | `a6ad96e4d8d9c6dcf9d468438a4b783c4d8b9d69748ea53b4dc6262f91fb220d` | 同上目录；编码前端（H.264/HEVC），带 VENC→EMI ICC 带宽请求 |
+| `modules/vcp/mtk_vcp.ko` | `eb5b617447276ccf16f1b99018615d518cbf00161675716214c4994d788b45d8` | 装到 `/lib/modules/7.3.4/kernel/drivers/remoteproc/` |
 | `modules/vaapi/v4l2_drv_video.so` | `701e108f8490a866ef4a32327e525d1b03e827299afb7918a49f135c58406e66` | 装到 `/usr/lib/dri/`（libva-v4l2 桥） |
 
 ## 回滚基线（r220）

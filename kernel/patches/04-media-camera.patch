@@ -749,7 +749,7 @@
 +mtk-vcp-vdec-y := mtk_vcp_vdec.o mtk_vcp_vdec_hw.o mtk_vcp_vdec_drv.o
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec.c
-@@ -0,0 +1,1106 @@
+@@ -0,0 +1,1112 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* MT6895 firmware protocol for the stateful decoder frontend. */
 +#include <linux/atomic.h>
@@ -1343,7 +1343,16 @@
 +
 +int mtk_vcp_vdec_init(struct mtk_vcp_vdec *d)
 +{
-+	static const char layout[] = "vendor.mtk.vdec.frame.layout.mode 0";
++	/* The firmware compresses its output (HyFBC) by default.  The debug
++	 * switch gates the layout override, so both keys are required to get
++	 * the uncompressed MM21 tiles the CPU detiler expects; writing only the
++	 * mode leaves the firmware on HyFBC and the detile turns that into the
++	 * green-noise picture.  Keep both entries in one C string so the
++	 * firmware's strstr-style lookup can see the second key.
++	 */
++	static const char layout[] =
++		"vendor.mtk.vdec.frame.layout.debug 1\n"
++		"vendor.mtk.vdec.frame.layout.mode 0";
 +	struct mtk_vcp_mem properties;
 +	struct vcp_vdec_init msg = {
 +		.msg_id = cpu_to_le32(VCP_VDEC_AP_INIT),
