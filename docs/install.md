@@ -105,7 +105,17 @@ fastboot --disable-verity --disable-verification flash vbmeta_a ~/opd2407-backup
 
 ## 6. 刷写 boot 镜像（按槽位写对应变体）
 
-r243-dvfsrc-start 的两个 boot 文件内容相同，都含新的 A/B 自动回滚 UEFI FD；实际启动的 UEFI FD 来自 a 槽，b 槽的 UEFI FD 不参与启动。换 UEFI 需写 a 槽；b 槽写同内容镜像只更新内核/DTB。
+**实际参与启动的 UEFI FD 来自 a 槽**，b 槽的 FD 区不会被用到（b 只提供内核/DTB 回滚）。因此：换 UEFI 要写 a 槽；写 b 槽只更新内核/DTB。
+
+`flash-boot.sh` 会先读 `fastboot getvar current-slot`，**拒绝改写正在运行的槽**（与设备侧 `opd-ota` 要求 `--force` 同一理由：改写运行中的槽没有 A/B 兜底）——真的需要时设 `OPD_FORCE_ACTIVE=1`。常规做法是「写非活动槽 → 重启进新槽 → 再写另一槽」：
+
+```bash
+./scripts/flash-boot.sh output/images/boot-r248-uefi-type32.img b   # 当前 a 运行
+fastboot reboot
+./scripts/flash-boot.sh output/images/boot-r248-uefi-type32.img a
+fastboot reboot
+```
+（下文示例里的 r243 文件名是历史记录，机制相同。）
 
 ```bash
 ./scripts/flash-boot.sh output/images/boot-r243-dvfsrc-start-a.img a
@@ -114,8 +124,9 @@ fastboot reboot
 ```
 
 脚本会校验镜像大小是否为完整的 64 MiB（67,108,864 字节），并校验内容：`ANDROID!`
-头、`0x700000` 处的 OPDL 描述表（magic/version/Image 与 DTB 范围）、arm64 `Image`
-的 `ARMd` 标记与 PE `0xaa64`、DTB 的 FDT magic 与 64 KiB 上限；任一不符直接拒绝，
+头、`0x1000` 处的 gzip 载荷（UEFI arena）、`0x700000` 处的 OPDL 描述表（magic/version/
+header size/Image 与 DTB 的页对齐与范围，与固件 `Checkpoint.c` 的判据逐条一致）、arm64
+`Image` 的 `ARMd` 标记与 PE `0xaa64`、DTB 的 FDT magic 与 64 KiB 上限；任一不符直接拒绝，
 不会写入。槽位必须显式给 `a` 或 `b`；`--both` 只允许用于 r220 单镜像回滚
 （需 `OPD_ROLLBACK=1`），避免把一个槽的 UEFI FD 写到另一个槽。它只写指定的
 `boot_*` 分区，不碰 `misc`、`vbmeta` 与 `userdata`。当前设备的 `misc` 记录 slot=a，实际从 `boot_a` 启动；两槽的 `Image`/`DTB` 一致。
@@ -124,7 +135,8 @@ fastboot reboot
 
 ```bash
 sha256sum /dev/disk/by-partlabel/boot_a /dev/disk/by-partlabel/boot_b
-# boot_a 应以 cb66dd5e… 开头，boot_b 应以 02298b6f… 开头
+# 对比 output/SHA256SUMS 里对应 images/boot-*.img 的哈希（别信文档里的旧哈希，
+# 每一版都会变）
 ```
 
 首次启动会先进入内嵌的 initramfs，其执行流程为：
@@ -142,7 +154,7 @@ sha256sum /dev/disk/by-partlabel/boot_a /dev/disk/by-partlabel/boot_b
 r220 是单文件 A/B 通用镜像，回滚时两槽刷同一个文件，内嵌 UEFI 与内核/DTB 一起退回 r220 基线：
 
 ```bash
-./scripts/flash-boot.sh output/images/boot-r220-larb29.img both
+OPD_ROLLBACK=1 ./scripts/flash-boot.sh output/images/boot-r220-larb29.img a --both
 fastboot reboot
 ```
 
@@ -190,7 +202,7 @@ fastboot reboot
 
 - 不要执行 `fastboot reboot recovery`。
 - 不要在没有完整备份时修改 `misc`、`vbmeta`、`dtbo`、`vendor_boot` 或 `init_boot`。
-- 不要在刷机时只更新其中一个槽位，请保持 `boot_a` 与 `boot_b` 完全一致。
+- 不要把「刷机」当成「OTA」：`opd-ota write` 走的是单槽 + 重启 + 自动成功的正常升级路径；`flash-boot.sh`/fastboot 直接覆写分区时才有「两槽都要一致 / 别写运行中的槽」的要求（脚本已强制）。
 - 不要在用户态通过 `/dev/mem` 直接读写未知的物理寄存器地址，误读安全保留区会导致整机立即挂死。
 - 系统挂起（s2idle）默认可用，但依赖两处配套：`opd-usb-sleep.service` 必须 enabled（睡眠前解绑 gadget UDC，否则 `mtu3` 返回 `-EBUSY`），以及 `systemd-*.service.d/99-opd-s2idle-watchdog.conf` 里的 `WatchdogSec=0`（sleep 超过 3 分钟时 systemd 会误杀 logind/journald）。这两项都在 `rootfs` 覆盖层里，不要单独删除。
 - 手动编译内核时切勿遗漏 `ARCH=arm64 LLVM=1`。

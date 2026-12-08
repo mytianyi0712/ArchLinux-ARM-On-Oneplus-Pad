@@ -120,12 +120,18 @@ def write_bcb(bcb):
     parse(read_bcb())
 
 
-def set_slots(slots, active, active_successful):
+def set_slots(slots, active, active_successful, other_successful=1):
     """Android-style slot bookkeeping.
 
-    The slot being left is the one we are running from, so it is recorded as
-    known-good at lower priority; rollback can always return to it.  The active
-    slot stays pending until opd-slot-successful.service marks it.
+    A normal OTA writes the slot we are *not* running from, so that slot becomes
+    active and pending (marked later by opd-slot-successful.service), while the
+    slot being left is recorded as known-good at lower priority: rollback can
+    always return to it.
+
+    `other_successful=None` keeps the other slot's flag untouched.  Passing it
+    is required for the forced rewrite of the running slot, where "the slot
+    being left" is not a slot we booted this time, so claiming successful=1 for
+    it would hand rollback a slot nobody has verified.
     """
     for i, s in enumerate(slots):
         if i >= 2:
@@ -138,7 +144,8 @@ def set_slots(slots, active, active_successful):
         else:
             s["priority"] = PRIO_OTHER
             s["tries"] = TRIES
-            s["successful"] = 1
+            if other_successful is not None:
+                s["successful"] = other_successful
     return slots
 
 
@@ -272,7 +279,10 @@ def cmd_write(args):
              % (part, want, got))
     log("verified slot %s (%d bytes, sha256 %s)" % (target, done, got[:16]))
     if args.activate:
-        slots = set_slots(slots, target, active_successful=0)
+        # Forced rewrite of the running slot: do not invent a "known good" flag
+        # for the other slot, we did not boot it in this flow.
+        slots = set_slots(slots, target, active_successful=0,
+                          other_successful=None if target == current else 1)
         write_bcb(build(target, slots, version, nb_slot))
         log("slot %s active, pending first boot" % target)
     return 0

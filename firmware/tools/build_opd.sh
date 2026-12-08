@@ -3,7 +3,7 @@
 # Optional control-fd mode builds the donor RELEASE FD for host inspection.
 # No Android packaging or phone commands are performed in either mode.
 set -eo pipefail
-mode="control-fd"
+mode="${1:-control-fd}"
 case "$mode" in modules|control-fd) ;; *) echo "Usage: $0 [modules|control-fd]"; exit 2 ;; esac
 task_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 # SMBIOS Type 0 must describe the binary that is actually running: refresh the
@@ -64,6 +64,15 @@ if [ "$mode" = control-fd ]; then
         tail -n 65 "$log"
         exit 1
     fi
+    # Prove the artefact: EDK2 exits 0 for a no-op build too, so a missing or
+    # truncated FD used to look like success and the previous FD got flashed.
+    fd="$WORKSPACE/Build/degasPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
+    [ -s "$fd" ] || { echo "no FD produced at $fd" >&2; exit 1; }
+    size=$(stat -c%s "$fd")
+    [ "$size" -eq 2097152 ] || { echo "FD $fd is $size bytes, expected 2097152" >&2; exit 1; }
+    grep -q "OnePlus Pad (OPD2407) UEFI $(sed -n 's/^#define DEGAS_BUILD_STAMP "\(.*\)".*/\1/p' "$task_root/degasPkg/Include/DegasBuildInfo.h")" <(strings -a "$fd" "$WORKSPACE/Build/degasPkg/DEBUG_CLANGPDB/AARCH64/degasPkg/Drivers/DegasSmbiosDxe/DegasSmbiosDxe/OUTPUT/DegasSmbiosDxe.efi") \
+        || { echo "FD does not carry the current build stamp; degasPkg was not rebuilt" >&2; exit 1; }
+    echo "FD sha256 $(sha256sum "$fd" | cut -d" " -f1)"
     exit 0
 fi
 common_args+=(-b DEBUG

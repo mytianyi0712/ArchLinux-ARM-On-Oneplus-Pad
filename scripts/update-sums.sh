@@ -42,7 +42,9 @@ for rel in "$@"; do
     rel="${rel#./}"
     file="$OUTDIR/$rel"
     if [ "$verify" = 1 ]; then
-        got="$(sha256sum "$file" 2>/dev/null | cut -d' ' -f1)"
+        # `|| true`: under pipefail a missing file would abort the script here
+        # (set -e) instead of reaching the documented "not built" branch.
+        got="$(sha256sum "$file" 2>/dev/null | cut -d' ' -f1 || true)"
         line="$(awk -v p="./$rel" '$2 == p' "$tmp")"
         if [ -z "$got" ]; then
             # Not built on this machine (e.g. only the published baseline is

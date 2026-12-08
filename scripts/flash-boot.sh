@@ -50,6 +50,14 @@ size=$(stat -c%s "$IMG")
     exit 1
 }
 
+# 1b) The first 4 MiB after the page header is a gzip stream that expands to
+#     the 2 MiB gop65 loader + 2 MiB UEFI FD.  A truncated or non-gzip body is
+#     exactly what leaves a slot unbootable while the sizes still look right.
+[ "$(od -An -tx1 -N2 -j $((0x1000)) "$IMG" | tr -d ' \n')" = "1f8b" ] || {
+    echo "refusing: no gzip stream at 0x1000 (the UEFI arena is missing)" >&2
+    exit 1
+}
+
 # 2) OPDL table: magic, version, and the Image/DTB ranges must be sane and
 #    inside the 64 MiB image.  These are the fields the firmware reads.
 [ "$(bytes_at $OPDL_OFFSET 4)" = "OPDL" ] || {
@@ -59,6 +67,14 @@ size=$(stat -c%s "$IMG")
 opdl_ver=$(rd_le32 $((OPDL_OFFSET + 4)))
 [ "$opdl_ver" = "1" ] || {
     echo "refusing: OPDL version is $opdl_ver, this tool writes/expects 1" >&2
+    exit 1
+}
+h_size=$(rd_le64 $((OPDL_OFFSET + 0x08)))
+# Same predicate as the firmware (CheckpointDxe/Checkpoint.c UfsBootLinux): a
+# tail that passes here but fails there leaves a slot that never boots, so the
+# host must reject every field the firmware rejects.
+[ "$h_size" -ge 80 ] && [ "$h_size" -le 4096 ] || {
+    echo "refusing: OPDL header size $h_size is outside 80..4096 (firmware rejects it)" >&2
     exit 1
 }
 k_off=$(rd_le64 $((OPDL_OFFSET + 0x10)))
@@ -73,12 +89,32 @@ d_size=$(rd_le64 $((OPDL_OFFSET + 0x28)))
     echo "refusing: OPDL kernel range runs past the end of the image" >&2
     exit 1
 }
+[ $((k_off & 0xFFF)) -eq 0 ] || {
+    echo "refusing: OPDL kernel offset 0x$(printf %x "$k_off") is not page aligned" >&2
+    exit 1
+}
+[ "$k_off" -ge $((0x800000)) ] || {
+    echo "refusing: OPDL kernel offset 0x$(printf %x "$k_off") is below 0x800000 (it would sit inside the loader/OPDL table)" >&2
+    exit 1
+}
+[ "$k_size" -le $((0x4000000)) ] || {
+    echo "refusing: OPDL kernel size $k_size exceeds 0x4000000 (firmware rejects it)" >&2
+    exit 1
+}
 [ "$d_off" -ge "$k_off" ] && [ "$d_size" -gt 0 ] || {
     echo "refusing: OPDL DTB range is invalid (offset $d_off size $d_size)" >&2
     exit 1
 }
 [ $((d_off + d_size)) -le $BOOT_SIZE ] || {
     echo "refusing: OPDL DTB range runs past the end of the image" >&2
+    exit 1
+}
+[ $((d_off & 0xFFF)) -eq 0 ] || {
+    echo "refusing: OPDL DTB offset 0x$(printf %x "$d_off") is not page aligned" >&2
+    exit 1
+}
+[ $((k_off + k_size)) -le "$d_off" ] || {
+    echo "refusing: kernel range ends at 0x$(printf %x $((k_off + k_size))), past the DTB at 0x$(printf %x "$d_off") (firmware rejects it)" >&2
     exit 1
 }
 
@@ -136,9 +172,26 @@ if [ -n "${EXPECTED_SHA256:-}" ]; then
 fi
 
 # ------------------------------------------------------------- device gate --
-"$FB" devices
+devices=$("$FB" devices 2>&1 || true)
+[ -n "$devices" ] || {
+    echo "refusing: no device in fastboot mode ('$FB devices' printed nothing)" >&2
+    exit 1
+}
 echo "== current slot =="
-"$FB" getvar current-slot 2>&1 | tail -1 || true
+# `fastboot getvar` prints "current-slot: a" on stdout and "(bootloader)
+# current-slot: a" on stderr depending on the version, so keep both.
+active=$("$FB" getvar current-slot 2>&1 | sed -n 's/.*current-slot: *\([ab]\).*/\1/p' | tail -1 || true)
+echo "active slot: ${active:-unknown} (target $SLOT)"
+# Rewriting the running slot is a flash operation with no A/B fallback: the
+# bootloader still picks it, and a bad loader/FD region cannot be rolled back
+# from the device.  The device-side opd-ota asks for --force here; the host
+# script asks for OPD_FORCE_ACTIVE=1.
+if [ -n "$active" ] && [ "$active" = "$SLOT" ] && [ "${OPD_FORCE_ACTIVE:-0}" != "1" ]; then
+    echo "refusing: slot $SLOT is the running slot." >&2
+    echo "  Write the other slot, reboot into it, then write $SLOT; or set" >&2
+    echo "  OPD_FORCE_ACTIVE=1 if you really are outside the running system." >&2
+    exit 1
+fi
 
 echo "image: $IMG ($size bytes)"
 sha256sum "$IMG"
