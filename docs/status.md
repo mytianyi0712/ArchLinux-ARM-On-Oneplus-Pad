@@ -31,7 +31,7 @@
 | 电量计 | 可用 | 采用原厂 ZCV 查表、IR 内阻补偿与库仑计数，电量读数与电压匹配 |
 | 关机 | 可用 | 通过 PSCI 实现完整掉电；若关机时仍插着充电线，PMIC 会按充电逻辑重新拉起开机 |
 | 系统休眠（suspend） | 可用 | s2idle：睡眠前解绑 gadget UDC、halt VCP，唤醒后重载 TCM 重新放核；超过 3 分钟的睡眠依赖 `WatchdogSec=0` drop-in，否则 systemd 会在唤醒瞬间杀掉 logind/journald |
-| 硬件视频解码 | 可用（H.264/HEVC/VP9；HEVC 4K） | VCP 冷启动后注册 `/dev/videoN`（节点号由 probe 顺序决定，用 `v4l2-ctl --list-devices` 查；当前 boot 为 `/dev/video3`）；ffmpeg（`h264_v4l2m2m` / `hevc_v4l2m2m` / `vp9_v4l2m2m` / VA-API）、GStreamer 与 Chromium 均能直接调用；1080p H.264 450 帧稳定；2026-12-06 修复 START `data[0]/data[1]` 顺序后，HEVC 320×240 10/10、3840×1920/2160 30 帧 3/3、VP9 320×240 3/3 均通过，无 IOMMU fault；teardown 失败自动延迟重试。更大分辨率/长片源矩阵仍待补，见 [`vcp-decode.md`](vcp-decode.md) |
+| 硬件视频解码 | 可用（H.264/HEVC/VP9；HEVC 4K；10-bit → P010） | VCP 冷启动后注册 `/dev/videoN`（节点号由 probe 顺序决定，用 `v4l2-ctl --list-devices` 查；当前 boot 为 `/dev/video3`）；ffmpeg（`h264_v4l2m2m` / `hevc_v4l2m2m` / `vp9_v4l2m2m` / VA-API）、GStreamer 与 Chromium 均能直接调用；1080p H.264 450 帧稳定；2026-12-06 修复 START `data[0]/data[1]` 顺序后，HEVC 320×240 10/10、3840×1920/2160 30 帧 3/3、VP9 320×240 3/3 均通过，无 IOMMU fault；teardown 失败自动延迟重试；2026-12-09 起 8-bit 出图与软件解码逐字节一致，10-bit（固件 `MT2R`）解码到 P010、亮度逐像素相等。更大分辨率/长片源矩阵仍待补，见 [`vcp-decode.md`](vcp-decode.md) |
 | 硬件视频编码 | 可用（H.264/HEVC，≤ 4K） | `mtk-vcp-venc` 注册 `/dev/videoN`（节点号由 probe 顺序决定；当前 boot 为 `/dev/video0`）；ffmpeg `h264_v4l2m2m`/`hevc_v4l2m2m`、GStreamer `v4l2h264enc` 可调用，1080p30 30 帧 0.39 s、4K 5 帧与 H.264 High/HEVC Main 实测可解，见 [`vcp-encode.md`](vcp-encode.md) |
 | 双摄同时开启 | 不支持 | 受限于 libcamera simple pipeline 的单实例限制 |
 

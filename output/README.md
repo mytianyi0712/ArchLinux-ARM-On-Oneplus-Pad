@@ -214,7 +214,7 @@ r234 直接从 DT 里去掉 `/cpus/idle-states`：`cpuidle-psci` 的 `dt_init_id
 | 文件 | SHA256 | 用途 |
 |---|---|---|
 | `images/boot-r223-iommu.img` | `1a6d8b838376b3613cb2a194b69e6413403b2ad7d90e4a1fe5caeb105407a271` | 刷 `boot_b`；内置 r221 DTB，VCP/VDEC iommus 为 `0x50560` |
-| `modules/vcp/mtk-vcp-vdec.ko` | `5b9d97bf8d1701f69152dc196e833b91daddf90f0c737b5f296ebb533db11c08` | 装到 `/lib/modules/7.3.4/kernel/drivers/media/platform/mediatek/vcodec/vcp/`；2026-12-08 只公布有回归矩阵的 codec（H.264/HEVC/VP9，AV1/VP8/MPEG-2/4/H.263 需 `enable_unverified_codecs=1`）+ teardown 重试 9 次后停手；**2026-12-09 修回属性表双键（`layout.debug 1` + `layout.mode 0`），缺任一键固件会输出 HyFBC 压缩帧、出图是绿色雪花**；沿用 2026-12-06 的 teardown 延迟重试、最后会话释放 PM 引用与 H.265/VP9/4K START 参数顺序修复 |
+| `modules/vcp/mtk-vcp-vdec.ko` | `d9e40fb1ccc11cb4cb07d34be80e420bcfa9dcf9a644f686f0328051fe6b0206` | 装到 `/lib/modules/7.3.4/kernel/drivers/media/platform/mediatek/vcodec/vcp/`；2026-12-08 只公布有回归矩阵的 codec（H.264/HEVC/VP9，AV1/VP8/MPEG-2/4/H.263 需 `enable_unverified_codecs=1`）+ teardown 重试 9 次后停手；**2026-12-09 修回属性表双键（`layout.debug 1` + `layout.mode 0`），缺任一键固件会输出 HyFBC 压缩帧、出图是绿色雪花**；**同日加入 10-bit（MT2R）支持：H.264 High 10 解码到 P010，亮度与软件解码逐像素相等、色度差 ≤3（不是错误的绿色雪花），并修掉 10-bit 旧路径「一次 `-EOPNOTSUPP` 就 orphan 整个 boot」的楔死**；沿用 2026-12-06 的 teardown 延迟重试、最后会话释放 PM 引用与 H.265/VP9/4K START 参数顺序修复 |
 | `modules/vcp/mtk-vcp-venc.ko` | `a6ad96e4d8d9c6dcf9d468438a4b783c4d8b9d69748ea53b4dc6262f91fb220d` | 同上目录；编码前端（H.264/HEVC），带 VENC→EMI ICC 带宽请求 |
 | `modules/vcp/mtk_vcp.ko` | `eb5b617447276ccf16f1b99018615d518cbf00161675716214c4994d788b45d8` | 装到 `/lib/modules/7.3.4/kernel/drivers/remoteproc/` |
 | `modules/vaapi/v4l2_drv_video.so` | `701e108f8490a866ef4a32327e525d1b03e827299afb7918a49f135c58406e66` | 装到 `/usr/lib/dri/`（libva-v4l2 桥） |

@@ -749,7 +749,7 @@
 +mtk-vcp-vdec-y := mtk_vcp_vdec.o mtk_vcp_vdec_hw.o mtk_vcp_vdec_drv.o
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec.c
-@@ -0,0 +1,1112 @@
+@@ -0,0 +1,1132 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* MT6895 firmware protocol for the stateful decoder frontend. */
 +#include <linux/atomic.h>
@@ -805,7 +805,7 @@
 +	u64 cookie, next_memory;
 +	u32 address, expected, codec_id;
 +	int error;
-+	bool initialized, broken, firmware_live, picture_known;
++	bool initialized, broken, firmware_live, picture_known, frames_queued;
 +	unsigned long cores;
 +	u8 response[64] __aligned(8);
 +	size_t response_size, work_bytes;
@@ -1395,6 +1395,7 @@
 +		goto out;
 +	}
 +	d->initialized = true;
++	d->frames_queued = false;
 +	d->vsi->dec.planes = cpu_to_le32(2);
 +	d->vsi->ipi_blocked = 0;
 +	d->vsi->general_dma = cpu_to_le64(~0ULL);
@@ -1470,9 +1471,9 @@
 +}
 +EXPORT_SYMBOL_GPL(mtk_vcp_vdec_query_cap);
 +
-+/* The firmware only delivers 8-bit MM21 and 10-bit MT2T pictures; anything
-+ * else (other bit depths, 4:2:2/4:4:4, compressed layouts) has no frontend
-+ * conversion path.
++/* The firmware delivers 8-bit MM21 pictures and 10-bit pictures in either of
++ * the two MT2110 layouts; anything else (other bit depths, 4:2:2/4:4:4,
++ * compressed layouts) has no frontend conversion path.
 + */
 +static bool vcp_vdec_layout_ok(struct vcp_vdec_vsi *v, struct vcp_vdec_picture *p)
 +{
@@ -1481,7 +1482,11 @@
 +	if (depth == 10) {
 +		u64 luma = (u64)p->stride * p->buffer_height * 5 / 4;
 +
-+		return p->fourcc == V4L2_PIX_FMT_MT2T && !(p->stride & 31) &&
++		/* MT2R only moves the two low bits to raster order: the tile
++		 * grid, the five-byte container and the plane sizes are the
++		 * ones MT2T uses, so the geometry checks are shared.
++		 */
++		return vcp_vdec_ten_bit(p->fourcc) && !(p->stride & 31) &&
 +		       !(p->buffer_height & 63) &&
 +		       !le32_to_cpu(v->pic.layout) && p->size[0] == luma &&
 +		       p->size[1] == p->size[0] / 2;
@@ -1518,9 +1523,9 @@
 +	p->crop_top = le32_to_cpu(v->crop_top);
 +	p->crop_width = le32_to_cpu(v->crop_width);
 +	p->crop_height = le32_to_cpu(v->crop_height);
-+	/* 10-bit pictures arrive in the MT2T tile layout at 10 bits per sample:
-+	 * five bytes per four samples. Chroma tiles need an even tile column
-+	 * count, hence the 32-aligned stride.
++	/* 10-bit pictures arrive in the MT2T or MT2R tile layout at 10 bits per
++	 * sample: five bytes per four samples. Chroma tiles need an even tile
++	 * column count, hence the 32-aligned stride.
 +	 *
 +	 * The firmware advertises a 4096x2176 envelope for H.264/HEVC/VP9/AV1,
 +	 * but the picture geometry is firmware-owned and the hardware tiles are
@@ -1589,11 +1594,14 @@
 +	mutex_unlock(&d->rx_lock);
 +	if (!d->vsi->input_driven) {
 +		/* NON_INPUT_DRIVEN supplies one frame in the next START VSI. */
++		d->frames_queued = true;
 +		ret = 0;
 +		goto out;
 +	}
 +	memcpy(msg.data, &f, sizeof(f));
 +	ret = dec_command(d, &msg, sizeof(msg), VCP_VDEC_DONE);
++	if (!ret)
++		d->frames_queued = true;
 +	goto out;
 +unlock:
 +	mutex_unlock(&d->rx_lock);
@@ -1663,6 +1671,7 @@
 +		if (fb_cookie)
 +			*fb_cookie = s->cookie;
 +		s->pending = false;
++		d->frames_queued = true;
 +	}
 +	d->vsi->dec.timestamp = cpu_to_le64(timestamp);
 +	d->vsi->dec.queued_frames = cpu_to_le32(frames);
@@ -1748,8 +1757,11 @@
 +		}
 +		mutex_unlock(&d->rx_lock);
 +	}
-+	if (!ret && !drain)
++	if (!ret && !drain) {
 +		d->picture_known = false;
++		/* A flush reset gives every queued frame back to the AP. */
++		d->frames_queued = false;
++	}
 +out:
 +	VCPDBG("reset: drain=%d initialized=%d -> %d\n", drain, d->initialized,
 +	       ret);
@@ -1807,8 +1819,13 @@
 +	ret = -EINVAL;
 +	if (!d->initialized)
 +		goto out;
-+	/* Deinitializing with unused frames in service2 crashes xaga firmware. */
-+	ret = !d->vsi->input_driven ? 0 :
++	/* Deinitializing with unused frames in service2 crashes xaga firmware,
++	 * and the null FRAME_BUFFER flush is what triggers it. A session that
++	 * never queued a frame has no such queue (it failed before the first
++	 * picture), so it only resets and deinits: otherwise its instance could
++	 * never be destroyed and the decoder would stay wedged.
++	 */
++	ret = (!d->vsi->input_driven || !d->frames_queued) ? 0 :
 +		dec_command(d, &flush, sizeof(flush), VCP_VDEC_DONE);
 +	if (!ret)
 +		ret = dec_simple_command(d, VCP_VDEC_AP_RESET, VCP_VDEC_RESET_DONE, 0);
@@ -2212,7 +2229,7 @@
 +#endif
 --- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_bitstream.h
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_bitstream.h
-@@ -0,0 +1,983 @@
+@@ -0,0 +1,1006 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef MTK_VCP_VDEC_BITSTREAM_H
 +#define MTK_VCP_VDEC_BITSTREAM_H
@@ -2226,8 +2243,8 @@
 +/* Upstream V4L2 has no HEIF fourcc; matches vendor V4L2_PIX_FMT_HEIF and the
 + * firmware format table ('HEIF'). Upstream spells AV1 'AV01' while the
 + * firmware table spells it 'AV10'; the driver bridges the two, the guard
-+ * only sees the V4L2 spelling. MT2T is vendor V4L2_PIX_FMT_MT2110T, the
-+ * firmware 10-bit tile layout reported for 10-bit pictures.
++ * only sees the V4L2 spelling. MT2T is vendor V4L2_PIX_FMT_MT2110T and MT2R
++ * vendor V4L2_PIX_FMT_MT2110R, the two 10-bit layouts the firmware reports.
 + */
 +#ifndef V4L2_PIX_FMT_HEIF
 +#define V4L2_PIX_FMT_HEIF v4l2_fourcc('H', 'E', 'I', 'F')
@@ -2235,6 +2252,21 @@
 +#ifndef V4L2_PIX_FMT_MT2T
 +#define V4L2_PIX_FMT_MT2T v4l2_fourcc('M', 'T', '2', 'T')
 +#endif
++/* MT2R is vendor V4L2_PIX_FMT_MT2110R: the same 16x32/16x16 tile grid and the
++ * same 640-byte partitions as MT2T, with the two least significant bits kept
++ * in raster order instead of one byte per column of four samples.
++ */
++#ifndef V4L2_PIX_FMT_MT2R
++#define V4L2_PIX_FMT_MT2R v4l2_fourcc('M', 'T', '2', 'R')
++#endif
++
++/* Both 10-bit layouts carry four samples in five bytes and differ only in
++ * where those two low bits live.
++ */
++static inline bool vcp_vdec_ten_bit(u32 fourcc)
++{
++	return fourcc == V4L2_PIX_FMT_MT2T || fourcc == V4L2_PIX_FMT_MT2R;
++}
 +
 +/* MPEG-1/2/4 and H.263 use plain MSB-first fields with no RBSP emulation
 + * prevention. Single reads stay at 16 bits or less so the 32-bit cache
@@ -2299,9 +2331,10 @@
 +}
 +
 +/* A bounded SPS-prefix reader, not a complete codec parser. The frontend can
-+ * only deliver 8-bit 4:2:0. Reject incompatible sequence headers before the
-+ * firmware sees them, including headers replacing an already running sequence.
-+ * The remaining syntax and parameter-set references are still firmware-owned.
++ * only deliver 4:2:0 at 8 bits (MM21) or 10 bits (MT2T/MT2R). Reject
++ * incompatible sequence headers before the firmware sees them, including
++ * headers replacing an already running sequence. The remaining syntax and
++ * parameter-set references are still firmware-owned.
 + */
 +struct vcp_rbsp {
 +	const u8 *data;
@@ -2371,6 +2404,7 @@
 +	case 88: /* Extended: implicit 8-bit 4:2:0 */
 +		break;
 +	case 100: /* High */
++	case 110: /* High 10 */
 +		chroma = vcp_rbsp_ue(&r);
 +		if (r.error)
 +			return -EINVAL;
@@ -2380,11 +2414,17 @@
 +		colour = vcp_rbsp_ue(&r);
 +		break;
 +	default:
-+		/* High 10/422/444, scalable and multiview paths are not supported. */
++		/* High 422/444, scalable and multiview paths are not supported. */
 +		return -EOPNOTSUPP;
 +	}
 +	if (r.error)
 +		return -EINVAL;
++	/* High 10 declares the depth the same way High declares 8 bits, so the
++	 * depth fields are what decides: only 10-bit samples have a frontend
++	 * conversion path besides MM21.
++	 */
++	if (profile == 110)
++		return luma == 2 && colour == 2 ? 0 : -EOPNOTSUPP;
 +	return luma || colour ? -EOPNOTSUPP : 0;
 +}
 +
@@ -3198,7 +3238,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_drv.c
-@@ -0,0 +1,3620 @@
+@@ -0,0 +1,3662 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Stateful V4L2 decoding through the MT6895 VCP firmware. */
 +#include <linux/atomic.h>
@@ -3789,11 +3829,13 @@
 +		return 0;
 +	VCPDBG("teardown: init=%d boot=%d orphan=%d\n", c->initialized,
 +	       c->booted, c->orphan);
-+	/* Before sequence parsing, service2 has no frame queue. Sending its
-+	 * null FRAME_BUFFER flush at that point crashes xaga firmware. Stop
-+	 * the VCP and use the reset cleanup path for such partial sessions.
++	/* A session that never parsed a sequence header has no frame queue of
++	 * its own, and deinit skips the null FRAME_BUFFER flush for it. So even a
++	 * stream the frontend rejected can be deinitialized instead of being
++	 * retained until the next reboot; keeping the old -EIO here left such a
++	 * session with firmware_live set, which destroy() refuses.
 +	 */
-+	if (c->initialized && c->booted && c->header)
++	if (c->initialized && c->booted)
 +		ret = mtk_vcp_vdec_deinit(c->decoder);
 +	else
 +		ret = -EIO;
@@ -4098,17 +4140,18 @@
 +}
 +
 +/* MM21: 16x32 luma tiles and 16x16 interleaved chroma tiles in raster order.
-+ * MT2T luma: the same 16x32 grid at 10 bits per sample. Each 16x4 slab
-+ * stores 16 LSB bytes then 64 MSB bytes; LSB byte k packs samples
-+ * four vertical samples at bits 1:0 through 7:6; MSBs are row-major.
-+ * Thus MSB index is row * 16 + col, but LSB pair is col * 4 + row.
-+ * MT2T chroma: U and V share one grid of 8x4 row-major groups. Group
++ * MT2T/MT2R luma: the same 16x32 grid at 10 bits per sample. Each 16x4 slab
++ * stores 16 LSB bytes then 64 MSB bytes. MSB index is row * 16 + col. MT2T
++ * packs the LSB pair of a column of four samples per byte (col * 4 + row),
++ * MT2R the four samples of a raster row (row * 16 + col).
++ * MT2T/MT2R chroma: U and V share one grid of 8x4 row-major groups. Group
 + * (gx, gy) covers columns 8 * (gx / 4)..+7 and rows 16 * gy + 4 * (gx % 4)
 + * ..+3 with the same geometry for U and V. Each 80-byte group stores 8
 + * U LSB bytes interleaved with 8 V LSB bytes ([U0 V0 U1 V1 ...]), then
 + * 32 U MSB bytes interleaved with 32 V MSB bytes; even bytes belong to U,
 + * odd bytes to V. Cell (i, j) is MSB index j * 8 + i and LSB pair
-+ * k = i * 4 + j of its own plane (MSBs remain row-major).
++ * k = i * 4 + j of its own plane (MSBs remain row-major); MT2R moves only the
++ * LSB pair to j * 8 + i.
 + */
 +static void detile(void *destination, const void *source, u32 src_stride,
 +		   u32 dst_stride, u32 height, u32 tile_h)
@@ -4125,7 +4168,7 @@
 +}
 +
 +static void detile_10_chroma(__le16 *dst_uv, const u8 *source, u32 stride,
-+			       u32 buffer_height)
++			     u32 buffer_height, bool raster)
 +{
 +	u32 wc = stride / 2, hc = buffer_height / 2;
 +	u32 groups_per_row = wc / 2, slabs = hc / 16;
@@ -4150,7 +4193,8 @@
 +				for (j = 0; j < 4; j++) {
 +					for (i = 0; i < 8; i++) {
 +						unsigned int k = j * 8 + i;
-+						unsigned int low = i * 4 + j;
++						unsigned int low = raster ? j * 8 + i :
++									   i * 4 + j;
 +						u32 u = (u32)group[16 + 2 * k] << 2 |
 +							((group[2 * (low / 4)] >>
 +							  (2 * (low % 4))) & 3);
@@ -4171,7 +4215,7 @@
 +}
 +
 +static void detile_10_plane(__le16 *destination, const u8 *source, u32 words,
-+			    u32 xstep, u32 grid_w, u32 grid_h)
++			    u32 xstep, u32 grid_w, u32 grid_h, bool raster)
 +{
 +	u32 tx, ty, y;
 +
@@ -4190,7 +4234,7 @@
 +				for (r = 0; r < 4; r++) {
 +					for (x = 0; x < 16; x++) {
 +						unsigned int k = r * 16 + x;
-+						u32 low = x * 4 + r;
++						u32 low = raster ? k : x * 4 + r;
 +						u32 value = (u32)msb[k] << 2 |
 +							((lsb[low / 4] >> (2 * (low % 4))) & 3);
 +
@@ -4213,15 +4257,15 @@
 +	u32 luma = c->pic.size[0], chroma = c->pic.size[1];
 +	u32 stride = capture_stride(c);
 +
-+	/* Direct capture hands the firmware's own MM21/MT2T tiles straight to
-+	 * the client, so the buffer only has to hold the two tiled planes -
++	/* Direct capture hands the firmware's own MM21/MT2T/MT2R tiles straight
++	 * to the client, so the buffer only has to hold the two tiled planes -
 +	 * there is no linear form to convert into.
 +	 */
 +	if (c->direct_capture)
 +		return vb2_plane_size(&vb->vb2_buf, 0) >= luma &&
 +		       vb2_plane_size(&vb->vb2_buf, 1) >= chroma;
-+	/* P010 output is larger than the MT2T tiles it is converted from. */
-+	if (c->pic.fourcc == V4L2_PIX_FMT_MT2T)
++	/* P010 output is larger than the 10-bit tiles it is converted from. */
++	if (vcp_vdec_ten_bit(c->pic.fourcc))
 +		return vb2_plane_size(&vb->vb2_buf, 0) >=
 +			(size_t)stride * c->pic.buffer_height * 3;
 +	/* The firmware pads each plane by up to a page, but the CPU detiler
@@ -4364,14 +4408,16 @@
 +			v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
 +			return ret;
 +		}
-+		if (c->pic.fourcc == V4L2_PIX_FMT_MT2T) {
++		if (vcp_vdec_ten_bit(c->pic.fourcc)) {
 +			/* 10-bit output as standard single-plane P010. Luma
 +			 * detiles from plane 0; U and V share plane 1 with one
 +			 * 8x4 row-major group per 80 bytes and land interleaved
-+			 * in the P010 chroma plane.
++			 * in the P010 chroma plane. Only the two low bits differ
++			 * between the MT2T and MT2R layouts the firmware reports.
 +			 */
 +			__le16 *base = vb2_plane_vaddr(&vb->vb2_buf, 0);
 +			u32 stride = c->pic.stride, bh = c->pic.buffer_height;
++			bool raster = c->pic.fourcc == V4L2_PIX_FMT_MT2R;
 +			size_t y_words = (size_t)stride * bh;
 +			size_t total = (y_words + y_words / 2) * 2;
 +
@@ -4385,19 +4431,19 @@
 +				u64 t0 = ktime_get_ns(), t1, t2;
 +
 +				detile_10_plane(base, s->plane[0].cpu, stride,
-+						1, stride, bh);
++						1, stride, bh, raster);
 +				t1 = ktime_get_ns();
 +				detile_10_chroma(base + y_words, s->plane[1].cpu,
-+						 stride, bh);
++						 stride, bh, raster);
 +				t2 = ktime_get_ns();
 +				pr_info("VCPERF seq=%u ready_us=%llu y_us=%llu c_us=%llu\n",
 +					c->sequence, (t0 - p->fw_done_ns) / 1000,
 +					(t1 - t0) / 1000, (t2 - t1) / 1000);
 +			} else {
 +				detile_10_plane(base, s->plane[0].cpu, stride,
-+						1, stride, bh);
++						1, stride, bh, raster);
 +				detile_10_chroma(base + y_words, s->plane[1].cpu,
-+						 stride, bh);
++						 stride, bh, raster);
 +			}
 +			vb2_set_plane_payload(&vb->vb2_buf, 0, total);
 +			goto delivered;
@@ -5027,7 +5073,7 @@
 + */
 +/* The picture geometry is firmware-owned; only the layout family is the
 + * client's choice. Linear NV12/P010 is what the CPU detiler produces; MM21 and
-+ * MT2T are the firmware's own tile layouts, handed over untouched so the frame
++ * MT2T/MT2R are the firmware's own tile layouts, handed over untouched so the frame
 + * never leaves the buffer the decoder wrote it into.
 + */
 +/* The CPU detiler writes the picture into a client-allocated buffer whose row
@@ -5046,7 +5092,7 @@
 +static void picture_format(struct vdec_ctx *c, struct v4l2_pix_format_mplane *f,
 +			   bool tiled)
 +{
-+	bool ten_bit = c->pic.fourcc == V4L2_PIX_FMT_MT2T;
++	bool ten_bit = vcp_vdec_ten_bit(c->pic.fourcc);
 +	u32 stride = capture_stride(c);
 +
 +	f->width = stride;
@@ -5057,7 +5103,11 @@
 +	f->ycbcr_enc = c->src_fmt.ycbcr_enc;
 +	f->quantization = c->src_fmt.quantization;
 +	if (tiled) {
-+		f->pixelformat = ten_bit ? V4L2_PIX_FMT_MT2T : V4L2_PIX_FMT_MM21;
++		/* Report the layout the firmware actually wrote. It picks MT2T
++		 * or MT2R per stream and a direct-capture client has to read the
++		 * one that is in the buffer.
++		 */
++		f->pixelformat = ten_bit ? c->pic.fourcc : V4L2_PIX_FMT_MM21;
 +		f->num_planes = 2;
 +		f->plane_fmt[0].bytesperline = c->pic.stride;
 +		f->plane_fmt[1].bytesperline = c->pic.stride;
@@ -5260,13 +5310,13 @@
 +};
 +
 +/* Never provision below the floor the port was measured with: 60 for H.264 and
-+ * 75 for HEVC/MT2T, the 1.25 complexity allowance the 4K steps were chosen
++ * 75 for HEVC/10-bit, the 1.25 complexity allowance the 4K steps were chosen
 + * with.
 + */
 +static u32 vdec_codec_floor_fps(const struct vdec_ctx *c)
 +{
 +	return (c->codec_id == VCP_VDEC_H265 ||
-+		c->pic.fourcc == V4L2_PIX_FMT_MT2T) ? 75 : 60;
++		vcp_vdec_ten_bit(c->pic.fourcc)) ? 75 : 60;
 +}
 +
 +/* The rate the OPP request falls back to when the client declared none. */
@@ -5396,7 +5446,7 @@
 +	 * of decoding at a step nobody was granted.
 +	 */
 +	if (!ret) {
-+		/* HEVC and MT2T/Main10 need the next multimedia step at 4K60.
++		/* HEVC and 10-bit Main10 need the next multimedia step at 4K60.
 +		 * The plain pixel-rate request lands at 594 MHz because
 +		 * 3840*2160*60 is below that OPP; measured HEVC throughput there
 +		 * is only about 49 fps. vdec_codec_floor_fps() keeps that 1.25
@@ -6228,11 +6278,16 @@
 +		f->pixelformat = V4L2_PIX_FMT_MM21;
 +	} else if (f->index == 4) {
 +		f->pixelformat = V4L2_PIX_FMT_MT2T;
++	} else if (f->index == 5) {
++		/* The 10-bit raster-low-bit variant the firmware reports for some
++		 * streams; the CPU detiler converts it to P010 like MT2T.
++		 */
++		f->pixelformat = V4L2_PIX_FMT_MT2R;
 +	} else {
 +		return -EINVAL;
 +	}
 +	f->flags = (f->pixelformat == V4L2_PIX_FMT_MM21 ||
-+		    f->pixelformat == V4L2_PIX_FMT_MT2T) ?
++		    vcp_vdec_ten_bit(f->pixelformat)) ?
 +		V4L2_FMT_FLAG_COMPRESSED : 0;
 +	return 0;
 +}
@@ -6256,8 +6311,18 @@
 +		 * negotiates CAPTURE after the first SOURCE_CHANGE may still pick
 +		 * either of the supported layouts for it.
 +		 */
-+		picture_format(c, p, p->pixelformat == V4L2_PIX_FMT_MM21 ||
-+				    p->pixelformat == V4L2_PIX_FMT_MT2T);
++		bool tiled = p->pixelformat == V4L2_PIX_FMT_MM21 ||
++			     vcp_vdec_ten_bit(p->pixelformat);
++
++		/* A tiled layout means the client's own buffers are the frame
++		 * buffer. That only works when the pool was taken from them while
++		 * the picture was parsed; otherwise the firmware keeps writing
++		 * into the driver's surfaces and the client would be handed
++		 * untouched memory marked DONE.
++		 */
++		if (tiled && c->pool_count && c->surfaces[0].sgt)
++			return -EINVAL;
++		picture_format(c, p, tiled);
 +		return 0;
 +	}
 +	p->field = V4L2_FIELD_NONE;
@@ -6290,40 +6355,52 @@
 +		    p->pixelformat != V4L2_PIX_FMT_NV12 &&
 +		    p->pixelformat != V4L2_PIX_FMT_P010 &&
 +		    p->pixelformat != V4L2_PIX_FMT_MM21 &&
-+		    p->pixelformat != V4L2_PIX_FMT_MT2T)
++		    !vcp_vdec_ten_bit(p->pixelformat))
 +			p->pixelformat = V4L2_PIX_FMT_NV12M;
 +		p->colorspace = c->src_fmt.colorspace;
 +		p->xfer_func = c->src_fmt.xfer_func;
 +		p->ycbcr_enc = c->src_fmt.ycbcr_enc;
 +		p->quantization = c->src_fmt.quantization;
-+		if (p->pixelformat == V4L2_PIX_FMT_MM21 ||
-+		    p->pixelformat == V4L2_PIX_FMT_MT2T) {
-+			/* Tiles: the same 16x32 grid the firmware writes, so
-+			 * the plane sizes have to match its picture exactly.
-+			 */
-+			size_t luma = (size_t)p->width * p->height;
++		/* The picture has not been parsed yet, so the storage size is
++		 * not known: firmware pads the stride to 32 bytes and the height
++		 * to 64 rows, which is what the sizes below have to cover. A
++		 * client that allocates before the first frame keeps these
++		 * buffers, so an unpadded width * height would leave every frame
++		 * too small to deliver.
++		 */
++		{
++			size_t cols = ALIGN(p->width, 32);
++			size_t rows = ALIGN(p->height, 64);
++			size_t y = cols * rows;
 +
-+			if (p->pixelformat == V4L2_PIX_FMT_MT2T)
-+				luma = luma * 5 / 4;
-+			p->num_planes = 2;
-+			p->plane_fmt[0].bytesperline = p->width;
-+			p->plane_fmt[1].bytesperline = p->width;
-+			p->plane_fmt[0].sizeimage = luma;
-+			p->plane_fmt[1].sizeimage = luma / 2;
-+		} else if (p->pixelformat == V4L2_PIX_FMT_P010) {
-+			p->num_planes = 1;
-+			p->plane_fmt[0].bytesperline = p->width * 2;
-+			p->plane_fmt[0].sizeimage = (size_t)p->width * p->height * 3;
-+		} else if (p->pixelformat == V4L2_PIX_FMT_NV12) {
-+			p->num_planes = 1;
-+			p->plane_fmt[0].bytesperline = p->width;
-+			p->plane_fmt[0].sizeimage = p->width * p->height * 3 / 2;
-+		} else {
-+			p->num_planes = 2;
-+			p->plane_fmt[0].bytesperline = p->width;
-+			p->plane_fmt[1].bytesperline = p->width;
-+			p->plane_fmt[0].sizeimage = p->width * p->height;
-+			p->plane_fmt[1].sizeimage = p->width * p->height / 2;
++			if (p->pixelformat == V4L2_PIX_FMT_MM21 ||
++			    vcp_vdec_ten_bit(p->pixelformat)) {
++				/* Tiles: the same 16x32 grid the firmware
++				 * writes, so the plane sizes have to match its
++				 * picture exactly.
++				 */
++				if (vcp_vdec_ten_bit(p->pixelformat))
++					y = y * 5 / 4;
++				p->num_planes = 2;
++				p->plane_fmt[0].bytesperline = p->width;
++				p->plane_fmt[1].bytesperline = p->width;
++				p->plane_fmt[0].sizeimage = y;
++				p->plane_fmt[1].sizeimage = y / 2;
++			} else if (p->pixelformat == V4L2_PIX_FMT_P010) {
++				p->num_planes = 1;
++				p->plane_fmt[0].bytesperline = p->width * 2;
++				p->plane_fmt[0].sizeimage = y * 3;
++			} else if (p->pixelformat == V4L2_PIX_FMT_NV12) {
++				p->num_planes = 1;
++				p->plane_fmt[0].bytesperline = p->width;
++				p->plane_fmt[0].sizeimage = y * 3 / 2;
++			} else {
++				p->num_planes = 2;
++				p->plane_fmt[0].bytesperline = p->width;
++				p->plane_fmt[1].bytesperline = p->width;
++				p->plane_fmt[0].sizeimage = y;
++				p->plane_fmt[1].sizeimage = y / 2;
++			}
 +		}
 +	}
 +	return 0;
@@ -6332,6 +6409,7 @@
 +{
 +	struct vdec_ctx *c = file_ctx(file);
 +	u32 requested = f->fmt.pix_mp.pixelformat;
++	bool direct;
 +	int ret;
 +
 +	if (!valid_type(f->type))
@@ -6341,10 +6419,14 @@
 +	/* The tiled layouts are the firmware's own frame buffer, so choosing
 +	 * one switches the whole delivery path, not just the reported format.
 +	 */
-+	if (!is_output(f->type))
++	if (!is_output(f->type)) {
++		direct = c->direct_capture;
 +		c->direct_capture = requested == V4L2_PIX_FMT_MM21 ||
-+				    requested == V4L2_PIX_FMT_MT2T;
++				    vcp_vdec_ten_bit(requested);
++	}
 +	ret = try_format(file, priv, f);
++	if (ret && !is_output(f->type))
++		c->direct_capture = direct;
 +	if (!ret) {
 +		*queue_format(c, f->type) = f->fmt.pix_mp;
 +		if (is_output(f->type)) {

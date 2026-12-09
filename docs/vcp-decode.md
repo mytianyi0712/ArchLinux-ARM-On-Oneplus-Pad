@@ -13,8 +13,9 @@
 下文的 `/dev/video2` 是早期 boot 的示例，当前 boot 可能是 `/dev/video3`，请先用
 `v4l2-ctl --list-devices` 查 `mtk-vcp-dec` 对应的节点。2026-12-06 已修掉 HEVC
 首帧失败与 4K 不出帧的根因（START 消息 `data[0]`/`data[1]` 顺序反了），
-HEVC 320×240 与 3840×2160 均连续解码通过；硬件编码见
-[`vcp-encode.md`](vcp-encode.md)。
+HEVC 320×240 与 3840×2160 均连续解码通过；2026-12-09 起 8-bit 出图与软件
+解码逐字节一致，并新增 10-bit（H.264 High 10 / HEVC Main10）到 P010 的转换，
+见 §1.1。硬件编码见 [`vcp-encode.md`](vcp-encode.md)。
 
 ## 1. 已实测可用的调用路径
 
@@ -34,6 +35,37 @@ HEVC 320×240 与 3840×2160 均连续解码通过；硬件编码见
 `VaapiVideoDecoder` 打开硬解；Linux 硬解的 feature 名是
 `AcceleratedVideoDecoder`（不是 `VaapiVideoDecoder`），Wayland + GL 合成还需要
 `AcceleratedVideoDecodeLinuxGL`。
+
+### 1.1 10-bit（MT2T / MT2R → P010）
+
+固件对 10-bit 序列返回两种 10-bit tile 布局：`MT2T`（vendor
+`V4L2_PIX_FMT_MT2110T`，样本低 2 bit 按列打包）与 `MT2R`（`V4L2_PIX_FMT_MT2110R`，
+低 2 bit 按光栅行打包）。两者几何完全相同（16×32 亮度 tile、16×16 色度 tile，
+每 tile 640 字节 = 8 个 80 字节分区，每 4 个样本 5 字节），所以驱动共用
+`vcp_vdec_layout_ok()` 的尺寸校验，只在取帧时按 `raster` 标志选低 2 bit 的排布；
+客户端要 `P010`（非直通）时统一转成 `V4L2_PIX_FMT_P010`。
+
+已实测（1920×1080 H.264 High 10，30 个 AU）：
+
+| 项 | 结果 |
+|---|---|
+| 图片校验 | 固件报 `MT2R`，`header parsed: 1920x1080 dpb=8 surfaces=11`，不再 `unsupported picture` |
+| 亮度 | 与 ffmpeg 软件解码（`-pix_fmt p010le`）**逐像素相等**（26 帧全 0 差） |
+| 色度 | 26 帧 U/V 最大差 3（10-bit 满量程 1023），属固件与软件解码的舍入差 |
+| 直通 | 预置 `MT2R` 直接拿到固件 tile，27 帧 × 3916800 字节；预置 `P010` 得到 26 帧 × 6266880 字节 |
+| 会话收尾 | `stop_streaming` 后 `teardown: complete`、refcnt 归 0，节点可重复打开 |
+
+客户端要注意两点：
+
+1. **ffmpeg 的 v4l2m2m 不认识 P010**：`libavcodec/v4l2_fmt.c` 的格式表没有
+   `V4L2_PIX_FMT_P010` 映射，即使驱动出图正确，ffmpeg 也会每条包报一次
+   `An invalid frame was output by a decoder`（`frame->format` 被映射成
+   `AV_PIX_FMT_NONE`）。10-bit 需要自己在 `SOURCE_CHANGE` 后收 P010，或走
+   GStreamer；8-bit 路径不受影响。
+2. **CAPTURE 缓冲要在 STREAMON 前按对齐尺寸申请**：驱动在 header 解析前就按
+   `ALIGN(width,32) × ALIGN(height,64)` 回报 `sizeimage`（1920×1080 的 P010 是
+   6266880 字节）。若客户端按未对齐尺寸分配并一直沿用，header 解析后
+   `capture_fits()` 全部不通过，作业永不运行（表现为客户端无输出地挂住）。
 
 ## 2. 部署文件
 
@@ -218,7 +250,13 @@ HEVC/VP9/4K 的正常路径不再触发 `mtk-iommu ... fault` 或首帧 `-110`�
    更高分辨率、Profile 2/10-bit 与长片源未测。
 3. **4K 规格覆盖**：HEVC 3840×2160 已通过，H.264 4K、VP9 4K 与
    3840×1920 等中间分辨率尚未逐一回归。
-4. **硬件编码**：2026-12-05 起已接入 V4L2 M2M 编码前端
+4. **10-bit 规格覆盖**：H.264 High 10 1080p 已验证（见 §1.1）；HEVC Main10
+   与 VP9 Profile 2 未测（设备上的 libx265 只输出 8-bit，需换片源）。旧版驱动
+   遇到 10-bit 的 `MT2R` 会直接 `-EOPNOTSUPP`，错误路径又把会话 retain 成
+   orphan，导致整个 boot 的硬解都打不开（`open` 报 `EIO`，要重启才恢复）；
+   2026-12-09 已修：`MT2R` 现在被接受，且 header 前失败的会话也能正常
+   RESET+DEINIT 回收。
+5. **硬件编码**：2026-12-05 起已接入 V4L2 M2M 编码前端
    （`17-venc-frontend.patch`），`/dev/video3` 支持 H.264/HEVC，
    ffmpeg `h264_v4l2m2m`/`hevc_v4l2m2m` 与 GStreamer `v4l2h264enc`
    均可直接调用，详见 [`vcp-encode.md`](vcp-encode.md)。编码与解码共用

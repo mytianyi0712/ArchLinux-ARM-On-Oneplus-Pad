@@ -1,4 +1,4 @@
-eff771639bf5dd66b38a34fec6d5bc79614dc723b53d744e1dd31547a83682e5  ./README.md
+d837d7e1b79d0903dcba58425a03caf31bcca413da1727da126897b190b633e7  ./README.md
 ff29fea8f0e9282ddbe01f7a3f880534f4b3b7952c4623daee7a9da0b832d6ad  ./arch-initramfs.cpio
 efec29b26694b9548d7bc268342be63fea6f35da1901235cd93feb14a5f36f30  ./dtb/opd2407-r220.dtb
 e2a7410493afb4d4442f4f12af2a3da1d98ba26640d17c0977fdbaf3e4b550c9  ./dtb/opd2407-r221.dtb
@@ -113,7 +113,7 @@ d1f19db2bdb28022ff75c972fab0344ac53838da14c5ed981f5b0fcccd6d8c3c  ./modules/leds
 fe9dd2d965d3af67f11481d002728e20f20d948f308f5455e8a24a543e4a9abc  ./modules/thermal/lvts_thermal.ko
 2f6710e2ea191da0a1b67e2d2decf1a5ddd375bb54f265ae51724b991548891a  ./modules/thermal/opd_lvts_probe.ko
 701e108f8490a866ef4a32327e525d1b03e827299afb7918a49f135c58406e66  ./modules/vaapi/v4l2_drv_video.so
-5b9d97bf8d1701f69152dc196e833b91daddf90f0c737b5f296ebb533db11c08  ./modules/vcp/mtk-vcp-vdec.ko
+d9e40fb1ccc11cb4cb07d34be80e420bcfa9dcf9a644f686f0328051fe6b0206  ./modules/vcp/mtk-vcp-vdec.ko
 a6ad96e4d8d9c6dcf9d468438a4b783c4d8b9d69748ea53b4dc6262f91fb220d  ./modules/vcp/mtk-vcp-venc.ko
 eb5b617447276ccf16f1b99018615d518cbf00161675716214c4994d788b45d8  ./modules/vcp/mtk_vcp.ko
 c4bfa7ad088a6bd8e257faf1c50efe80e79b6cb316c8aca99e91a577a0f99c90  ./modules/wifi/cfg80211.ko
