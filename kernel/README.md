@@ -123,7 +123,7 @@ cd kernel/dts
 python3 patch-dts.py
 ```
 
-脚本会生成 `opd2407-frontrear.dts` 与 `opd2407-frontrear.dtb`（`build-kernel.sh` 复制为 `output/dtb/opd2407-r221.dtb`）。除前后摄与 IOMMU 修复外，`patch-dts.py` 还生成 3 个 `lvts` provider、30 个温区与 42 条 cooling-map；随后可通过 `mk-boot.py` 或 `./scripts/pack-boot.sh` 打入 64 MiB `boot` 镜像。
+脚本会生成 `opd2407-frontrear.dts` 与 `opd2407-frontrear.dtb`（`build-kernel.sh` 复制为 `output/dtb/opd2407-<RELEASE>.dtb`，当前发布件是 `opd2407-r250-dtb-soc.dtb`、65,374 B）。生成后跑 `scripts/check-dts.py`：它检查 UEFI 的 `0x10000` 尺寸上限、phandle 引用完整性（dtc 查不了源码里手写的数字 phandle）与 reg/unit-address 一致性，理由与逐条修法见 `dts/DTB-结构分析.md`。除前后摄与 IOMMU 修复外，`patch-dts.py` 还生成 3 个 `lvts` provider、30 个温区与 42 条 cooling-map；随后可通过 `mk-boot.py` 或 `./scripts/pack-boot.sh` 打入 64 MiB `boot` 镜像。
 
 ---
 

@@ -4,6 +4,15 @@
 
 当前基线为 **r243-dvfsrc-start**（2026-12-06：r238 内核 + DVFSRC/VENC/display ICC DTB + A/B 自动回滚 UEFI FD）：`kernel/Image`、`dtb/opd2407-r243-dvfsrc-start.dtb`、`images/boot-r243-dvfsrc-start*.img`、`images/SILICIUM_UEFI-opd2407-r243-dvfsrc-start.fd` 与 `modules/` 下的驱动来自同一棵已上机验收的 7.3.4 树。两个 boot 变体都含 2026-12-06 自建 FD，内容相同；实际启动的 UEFI FD 仍只来自 a 槽，b 槽的 FD 不参与启动。r242/r242/r241/r240/r239/r238/r237/r236/r235/r224/r221/r220 保留为回滚基线。
 
+> **2026-12-09 17:26 起的新增产物**（下面那段“当前基线 r243”与目录树是历史记录，暂未重排）：
+> - `dtb/opd2407-r250-dtb-soc.dtb` `6f587a21c70afd22564b860e94367f2631d42b2163714f969d7c72ef1b3662f1`（65,374 B）：
+>   soc 节点改为上游写法的 `/soc` 并补 40 位 `dma-ranges`，另修 12 项 unit address / reg / cells，
+>   六个不可寻址节点移出 `simple-bus`；功能内容与 r245-thermal-poll 相同。校验入口 `scripts/check-dts.py`。
+> - `images/boot-r250-dtb-soc.img` `ad3de892313e672bf892c136bf4da9899c1c19249862aa79c8b9689d55ee96b2`（64 MiB）：
+>   在 r249 镜像上只换 DTB（内核 `a4db9d22…` 与 arena 未动），已 dd 写入 a 槽并上机验证；
+>   b 槽仍是 `boot-r249-uefi-auditround3.img`（`05e7f912…`），可直接回退。
+> - 内核基线仍为 r245-thermal-poll `Image` `a4db9d22…`，UEFI FD 仍为 r249-auditround3 `54dad533…`。
+
 > 与 r224 的差异：s2idle 打通（VCP `pm_halt=1`/`pm_reinit=2`、`opd-usb-sleep`、
 > systemd 六单元 `WatchdogSec=0`）、SPMI 2.0 与 PMIC keys 中断、GPU runtime 下电（MFG 供电域）、
 > PD PPS/AVS 合同不再误跑 BC1.2（扩展坞 USB2）、sink PDO 增加 9 V/2 A 且 probe 阶段写 14.5 V

@@ -1,5 +1,11 @@
 # 硬件支持状态
 
+> **2026-12-09 17:26 更新**：设备 a 槽当前运行 `boot-r250-dtb-soc.img`（`ad3de892…`）＝ r245 内核
+> `a4db9d22…` + **r250-dtb-soc DTB**（65,374 B）+ r249 UEFI FD `54dad533…`；b 槽仍是 r249 镜像
+> `05e7f912…`，可回退。新的 DTB 把 soc 节点从 `/soc@0` 改成上游写法的 `/soc` 并补 40 位
+> `dma-ranges`，另修 12 项 unit address / reg / cells 错误，上机后背光、两路 camsv、前摄录制
+> 均已复验；逐条对照见 `kernel/dts/DTB-结构分析.md`。本文以下各节仍以 r243 为叙述基线。
+
 本文档记录当前基线版本（**r243-dvfsrc-start**，2026-12-06：r238 内核 + DVFSRC/生产 VENC/display ICC DTB + A/B 自动回滚 UEFI FD；内核 Linux 7.3.4 r238，UEFI FD `10d1b63a…`、BIOS 日期 `12/06/2026`）在 OPD2407 上的各子系统支持情况、核心验证结论以及已知遗留问题。
 
 > 2026-12-01 第二轮审计修复已上机 `boot_b`（Image `ab7acce…`）；2026-12-03 的 s2idle/SPMI 配方在设备上连续睡 370 s/100 s 验收；2026-12-04 的 `boot-r236-dock9v-a.img` 已刷入 a 槽，直插 9 V 与经扩展坞 9 V 均实测通过；2026-12-05 的 `boot-r237-prodcmd-a.img` 已刷入 a 槽，cmdline 为 `console=tty0 console=ttyAMA0 loglevel=4 clk_ignore_unused panic=10 oops=panic`；同日 `boot-r238-flash-a.img` 刷入 a 槽，新增 PWM 闪光灯驱动；2026-12-06 22:37 将 `r241-venc-icc` 刷入 a 槽并启动验证，provider/regulator/ICC/VENC 自动加载，1080p60 编码与 ICC 带宽请求正常；同日 23:30 将 `r242-display-icc` 刷入 a 槽并启动验证：display ICC 的 `14000000.syscon` 为 avg 3467304 / peak 5200956 kBps，运行稳定、无复位；同日 23:50 将 `r243-dvfsrc-start` 刷入 a 槽，启动 15 s 后 `START` 正常发出，display/VENC ICC 与 1080p60 编码均通过，运行稳定。

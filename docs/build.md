@@ -186,6 +186,17 @@ python3 patch-dts.py        # 生成 opd2407-frontrear.dts 与 opd2407-frontrear
 
 `kernel/dts/base/opd2407-r215.dts` 是冻结的基线源文件，`patch-dts.py` 在此基础上以脚本化方式完成前后摄端点配置、CAMSV C（`camsv@1a102000` / larb29）接入、`mdp` IOMMU larb 列表修正（改为 `<0x54 0x55 0x77>`，避免与显示 IOMMU 争抢 larb13/14）、288 MHz 链路频率，以及 3 个 `lvts` 节点、30 个温区与 42 条 cooling-map 的生成。`build-kernel.sh` 会把结果复制为 `output/dtb/opd2407-<RELEASE>.dtb`（`RELEASE` 取自 `scripts/release.txt`，当前 `r243-dvfsrc-start`，或用第二个参数 / `RELEASE=` 指定；`make dtb` 同样使用该变量）。
 
+生成后跑一次校验，再往下走：
+
+```bash
+cd ../.. && scripts/check-dts.py       # 尺寸上限 / phandle 完整性 / 结构化 dtc 警告
+```
+
+它守三件事：DTB 不超过 UEFI `CheckpointDxe` 的 `0x10000` 上限（现在 65,374 B，余量 162 B）、
+每个 phandle 引用都能解析（dtc 对源码里手写的数字 phandle 是盲的）、没有 reg 与 unit address
+不符这类结构化错误。`dtc` 报的 `clocks_property`/`iommus_property` 一类警告属于数字 phandle
+盲区，不算失败。结构对照与逐条修法见 `kernel/dts/DTB-结构分析.md`。
+
 只调整设备树时无需重编整个内核，重新生成 DTB 后直接以现有 `boot` 镜像为底包重新打包即可。
 
 ---

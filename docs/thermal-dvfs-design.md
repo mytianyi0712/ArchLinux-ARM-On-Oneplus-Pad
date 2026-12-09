@@ -324,7 +324,7 @@ vendor 先让所有控制器用 NT golden（`soc_temp_lvts.c:4071-4072`）；若
 
 ### 2.5 当前设备 DTB 没有 efuse 节点
 
-实机 `/proc/device-tree/soc@0/` 下没有 `efuse@11e80000`，也没有 `lvts`/`thermal-zones`（只读 `ls` 确认）。当前 `kernel/dts/base/opd2407-r215.dts` 也没有 `efuse@`、`lvts@`、`thermal-zones` 节点（全文 grep 无匹配）。这意味着：
+实机 `/proc/device-tree/soc/` 下没有 `efuse@11e80000`，也没有 `lvts`/`thermal-zones`（只读 `ls` 确认）。当前 `kernel/dts/base/opd2407-r215.dts` 也没有 `efuse@`、`lvts@`、`thermal-zones` 节点（全文 grep 无匹配）。这意味着：
 
 - 不能依赖 `nvmem-cells` 读校准；主线 `lvts_calibration_read()` 在没有 cell 时 `calib` 为 NULL、`calib_len=0`，随后 `lvts_golden_temp_init()` 会解引用空指针（`lvts_thermal.c:890-938`）。上主线前必须先补 efuse 节点。
 - 当前可用的校准值是 bootloader 已经写入的 `EDATA0..3`。这也是推荐“EDATA 作为 count_r”的直接原因。
@@ -585,12 +585,12 @@ APU `0x19004000` 当前未上电（ID/CLKEN=0），暂不建节点，IRQ 635 暂
 
 ### 4.3 DT 节点示例
 
-以下片段按当前 decompiled DTS 的数值风格写（`interrupt-parent = <0x01>`、中断 cell 用 `<0 264 4 0>`），并假定可以用 `&{/soc@0}` 追加节点。三个 LVTS 节点分别对应 mainline 的三个 compatible。
+以下片段按当前 decompiled DTS 的数值风格写（`interrupt-parent = <0x01>`、中断 cell 用 `<0 264 4 0>`），并假定可以用 `&{/soc}` 追加节点。三个 LVTS 节点分别对应 mainline 的三个 compatible。
 
 **efuse：**
 
 ```dts
-&{/soc@0} {
+&{/soc} {
     efuse@11e80000 {
         compatible = "mediatek,efuse";
         reg = <0 0x11e80000 0 0x1000>;
@@ -610,7 +610,7 @@ APU `0x19004000` 当前未上电（ID/CLKEN=0），暂不建节点，IRQ 635 暂
 **LVTS：**
 
 ```dts
-&{/soc@0} {
+&{/soc} {
     lvts_mcu: lvts@10316000 {
         compatible = "mediatek,mt6897-lvts-mcu";
         reg = <0 0x10316000 0 0x1000>;
@@ -794,7 +794,7 @@ mainline 的 `lvts_thermal.c` 只注册“物理 sensor”zone，没有 vendor �
 
 ### 5.4 DTS 片段
 
-在 `opd2407-r215.dts` 中增加（或追加到 `&{/soc@0}`）：
+在 `opd2407-r215.dts` 中增加（或追加到 `&{/soc}`）：
 
 ```dts
 #include <dt-bindings/thermal/thermal.h>
@@ -805,7 +805,7 @@ mainline 的 `lvts_thermal.c` 只注册“物理 sensor”zone，没有 vendor �
 &{/cpus/cpu@200} { #cooling-cells = <2>; };
 
 /* GPU cooling */
-&{/soc@0/gpu@13000000} { #cooling-cells = <2>; };
+&{/soc/gpu@13000000} { #cooling-cells = <2>; };
 
 / {
     thermal-zones {

@@ -28,7 +28,11 @@ OPD2407 没有指纹，也没有 TPM。这里用前摄做一套人脸认证，�
 
 ## 识别
 
-1. `libcamerasrc` 打开前摄 `/base/soc@0/i2c@11cc1000/camera@21`（前摄，`camera@20` 是后摄）。
+1. `libcamerasrc` 打开前摄 `/base/soc/i2c@11cc1000/camera@21`（前摄，`camera@20` 是后摄）。
+   这个名字由 libcamera 从内核设备树的路径生成，而 2026-12-09 起 soc 节点按上游写法
+   从 `/soc@0` 改成了 `/soc`，所以 `opdface.py` 的 `_dt_camera_name()` 会先看
+   `/sys/firmware/devicetree/base/soc` 是否存在、不存在再退回 `soc@0`；`opd-record`
+   用同样的判定。这样镜像与 DTB 版本错开时也不会突然找不到前摄。
 2. YuNet 在 1280×720 帧上检测人脸，取面积最大的一张，同时得到两眼、鼻尖、嘴角五个关键点。
 3. SFace `alignCrop` + `feature` 得到 128 维特征，与登记模板算余弦相似度，阈值 0.40（OpenCV SFace 默认 0.363；0.50 在本机正常坐姿距离下会误拒，实测同人 0.46–0.47）。
 4. 命中即返回，不再要求眨眼或其它动作，通常 1–2 秒完成（含约 1 秒开流）。
