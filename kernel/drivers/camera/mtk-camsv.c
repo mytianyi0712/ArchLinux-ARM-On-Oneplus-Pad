@@ -1487,9 +1487,19 @@ static void mtk_camsv_return_buffers(struct mtk_camsv *priv,
  * clock is running: the sub-common register file is gated by it and the
  * writes are silently dropped otherwise.
  */
+/* The bus node is /soc in mainline style and was /soc@0 in r215..r245. */
+static struct device_node *camsv_soc_node(void)
+{
+	struct device_node *soc = of_find_node_by_path("/soc");
+
+	if (!soc)
+		soc = of_find_node_by_path("/soc@0");
+	return soc;
+}
+
 static struct platform_device *camsv_pdev_by_addr(u32 addr)
 {
-	struct device_node *soc = of_find_node_by_path("/soc@0");
+	struct device_node *soc = camsv_soc_node();
 	struct device_node *np;
 	struct platform_device *pdev = NULL;
 
@@ -1521,7 +1531,7 @@ static struct platform_device *camsv_pdev_by_addr(u32 addr)
 static void __iomem *mtk_camsv_map_phys(struct device *dev, u32 addr,
 					resource_size_t size, const char *what)
 {
-	struct device_node *soc = of_find_node_by_path("/soc@0");
+	struct device_node *soc = camsv_soc_node();
 	struct device_node *np;
 	bool covered = false;
 

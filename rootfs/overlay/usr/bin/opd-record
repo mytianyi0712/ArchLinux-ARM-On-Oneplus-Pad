@@ -25,9 +25,16 @@ esac
 width=${size%x*}
 height=${size#*x}
 
+# camera-name 跟着 DTB 走：2026-12-09 起 soc 节点改叫 /soc（旧 DTB 是 /soc@0）。
+if [ -d /sys/firmware/devicetree/base/soc@0 ]; then
+	soc=/base/soc@0
+else
+	soc=/base/soc
+fi
+
 case "$facing" in
-	前|front) cam=/base/soc@0/i2c@11cc1000/camera@21 ;;
-	后|rear|back) cam=/base/soc@0/i2c@11b71000/camera@20 ;;
+	前|front) cam="$soc/i2c@11cc1000/camera@21" ;;
+	后|rear|back) cam="$soc/i2c@11b71000/camera@20" ;;
 	*) usage ;;
 esac
 

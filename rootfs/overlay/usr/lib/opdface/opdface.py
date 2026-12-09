@@ -27,9 +27,23 @@ import numpy as np
 MODELS = os.environ.get("OPDFACE_MODELS", "/usr/lib/opdface/models")
 STATE = os.environ.get("OPDFACE_STATE", "/var/lib/opdface")
 SOCKET = os.environ.get("OPDFACE_SOCKET", "/run/opdface/ctl.sock")
-CAMERA = os.environ.get(
-    "OPDFACE_CAMERA", "/base/soc@0/i2c@11cc1000/camera@21"
-)
+
+
+def _dt_camera_name():
+    """libcamerasrc 的 camera-name 取自内核设备树路径，跟着 DTB 走。
+
+    2026-12-09 起 soc 节点按上游写法叫 /soc（旧 DTB 是 /soc@0），所以按
+    实际存在的那个拼路径，避免镜像与 DTB 版本不同步时前摄直接找不到。
+    """
+    for path in ("/sys/firmware/devicetree/base/soc",
+                 "/sys/firmware/devicetree/base/soc@0"):
+        if os.path.isdir(path):
+            return path.replace("/sys/firmware/devicetree", "") + \
+                "/i2c@11cc1000/camera@21"
+    return "/base/soc/i2c@11cc1000/camera@21"
+
+
+CAMERA = os.environ.get("OPDFACE_CAMERA") or _dt_camera_name()
 WIDTH, HEIGHT = 1280, 720
 MATCH_THRESHOLD = 0.40      # SFace 余弦相似度（OpenCV 默认 0.363）
 BLINK_CLOSED = 0.35         # 归一化后“闭眼”概率上限

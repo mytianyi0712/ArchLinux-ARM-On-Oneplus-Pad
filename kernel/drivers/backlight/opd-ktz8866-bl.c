@@ -59,12 +59,15 @@
 #define KTZ_RAMP_OFF		0xFD	/* 640 ms ramp, used for bl == 0 */
 
 /* M0 r168: the two hardware controllers, by DT path (bus numbers vary) */
-#define OPD_I2C6_NODE		"/soc@0/i2c@11280000"
-#define OPD_I2C11_NODE		"/soc@0/i2c@11b73000"
+#define OPD_I2C6_NODE		"/soc/i2c@11280000"
+#define OPD_I2C6_NODE_BASE	"/soc@0/i2c@11280000"
+#define OPD_I2C11_NODE		"/soc/i2c@11b73000"
+#define OPD_I2C11_NODE_BASE	"/soc@0/i2c@11b73000"
 
 struct opd_bus {
 	const char *name;
 	const char *node_path;
+	const char *node_path_alt;	/* pre-r246 DTB, bus named soc@0 */
 	struct i2c_adapter *adap;	/* NULL until found              */
 	bool acked;			/* KTZ8866 answered              */
 	u8 bl_en;			/* cached 0x08 value             */
@@ -72,8 +75,8 @@ struct opd_bus {
 };
 
 static struct opd_bus opd_buses[] = {
-	{ .name = "i2c6",  .node_path = OPD_I2C6_NODE  },
-	{ .name = "i2c11", .node_path = OPD_I2C11_NODE },
+	{ .name = "i2c6",  .node_path = OPD_I2C6_NODE,  .node_path_alt = OPD_I2C6_NODE_BASE  },
+	{ .name = "i2c11", .node_path = OPD_I2C11_NODE, .node_path_alt = OPD_I2C11_NODE_BASE },
 };
 
 static bool dual = true;
@@ -295,6 +298,8 @@ static int opd_bus_lookup(struct opd_bus *b)
 	mutex_init(&b->lock);
 
 	np = of_find_node_by_path(b->node_path);
+	if (!np && b->node_path_alt)
+		np = of_find_node_by_path(b->node_path_alt);
 	if (!np) {
 		pr_err("opd-bl: %s: DT node %s not found (is the r168 DTB loaded?)\n",
 		       b->name, b->node_path);
