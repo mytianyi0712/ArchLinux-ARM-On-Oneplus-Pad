@@ -521,16 +521,35 @@
  
  	spin_lock_bh(&dev->mt76.lock);
  	__skb_queue_tail(&phy->scan_event_list, skb);
-@@ -227,7 +232,7 @@
+@@ -204,6 +209,17 @@
+ 					mt7921_mcu_connection_loss_iter, event);
+ }
+ 
++/* The firmware pushes a PWR TINFO/RATIO/SINFO burst about every 30 s.  At
++ * info level that is ~14k journal lines a day on a device whose journald has
++ * a 512 MiB cap, so the relay is off unless asked for:
++ *   echo 1 > /sys/module/mt7921_common/parameters/mt7921_fwlog
++ * (a new module instance only; the value is read at message time, so the
++ * parameter can be flipped at runtime).
++ */
++static bool mt7921_fwlog;
++module_param(mt7921_fwlog, bool, 0644);
++MODULE_PARM_DESC(mt7921_fwlog, "mirror firmware log events to the kernel log");
++
+ static void
+ mt7921_mcu_debug_msg_event(struct mt792x_dev *dev, struct sk_buff *skb)
+ {
+@@ -227,7 +243,8 @@
  			if (!msg->content[i])
  				msg->content[i] = ' ';
  		}
 -		wiphy_info(mt76_hw(dev)->wiphy, "%.*s", len, msg->content);
-+		wiphy_dbg(mt76_hw(dev)->wiphy, "%.*s", len, msg->content);
++		if (mt7921_fwlog)
++			wiphy_info(mt76_hw(dev)->wiphy, "%.*s", len, msg->content);
  	}
  }
  
-@@ -356,6 +361,12 @@
+@@ -356,6 +373,12 @@
  		return;
  	}
  
@@ -543,7 +562,7 @@
  	rxd = (struct mt76_connac2_mcu_rxd *)skb->data;
  
  	if (rxd->option & MCU_UNI_CMD_UNSOLICITED_EVENT) {
-@@ -423,7 +434,8 @@
+@@ -423,7 +446,8 @@
  
  	dev->phy.clc_chan_conf = 0xff;
  	dev->regd_user = false;
@@ -553,7 +572,7 @@
  		return 0;
  
  	if (mt76_is_mmio(&dev->mt76)) {
-@@ -633,7 +645,10 @@
+@@ -633,7 +657,10 @@
  							     skb);
  			break;
  		case MT_NIC_CAP_CHIP_CAP:
@@ -565,7 +584,7 @@
  			break;
  		default:
  			break;
-@@ -663,7 +678,10 @@
+@@ -663,7 +690,10 @@
  {
  	int err;
  
@@ -577,7 +596,7 @@
  	if (err)
  		return err;
  
-@@ -787,6 +805,7 @@
+@@ -787,6 +817,7 @@
  	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_MU_EDCA_PARMS),
  				 &req_mu, sizeof(req_mu), false);
  }
@@ -585,7 +604,7 @@
  
  int mt7921_mcu_set_roc(struct mt792x_phy *phy, struct mt792x_vif *vif,
  		       struct ieee80211_channel *chan, int duration,
-@@ -834,6 +853,10 @@
+@@ -834,6 +865,10 @@
  		},
  	};
  
@@ -596,7 +615,7 @@
  	if (chan->hw_value < center_ch)
  		req.roc.sco = 1; /* SCA */
  	else if (chan->hw_value > center_ch)
-@@ -881,6 +904,9 @@
+@@ -881,6 +916,9 @@
  		},
  	};
  
@@ -606,7 +625,7 @@
  	return mt76_mcu_send_msg(&dev->mt76, MCU_UNI_CMD(ROC),
  				 &req, sizeof(req), false);
  }
-@@ -955,6 +981,9 @@
+@@ -955,6 +993,9 @@
  		.format = EE_FORMAT_WHOLE,
  	};
  
@@ -616,7 +635,7 @@
  	return mt76_mcu_send_msg(&dev->mt76, MCU_EXT_CMD(EFUSE_BUFFER_MODE),
  				 &req, sizeof(req), true);
  }
-@@ -1070,6 +1099,7 @@
+@@ -1070,6 +1111,7 @@
  	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_BSS_CONNECTED),
  				 &req, sizeof(req), false);
  }
@@ -624,7 +643,7 @@
  
  int mt7921_mcu_sta_update(struct mt792x_dev *dev, struct ieee80211_sta *sta,
  			  struct ieee80211_vif *vif, bool enable,
-@@ -1088,6 +1118,9 @@
+@@ -1088,6 +1130,9 @@
  	};
  	struct mt792x_sta *msta;
  
