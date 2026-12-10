@@ -21,6 +21,18 @@
 > - `images/boot-r251-tcpm-quiet.img` `144c6c33…`（64 MiB）：已 dd 写入 a 槽并上机验证，
 >   `dmesg | grep -c 'tcpm: overflow'` = 0；b 槽仍为 `boot-r249-uefi-auditround3.img` 可回退。
 
+> **2026-12-10 15:2x 日志噪声整改（只换 wifi 模块，未动内核基线）**：
+> - `modules/wifi/mt7921-common.ko` `ed697640379b0d91b1cf2556145f88d5cbdfa7e19d63dd6e111a85a9ff813d9a`
+>   （3,022,616 B）：`mt7921_mcu_debug_msg_event()` 的固件日志转发改为默认关闭，由模块参数
+>   `mt7921_fwlog`（`/sys/module/mt7921_common/parameters/mt7921_fwlog`，运行时可翻转）控制。
+>   已热替换进设备 `/lib/modules/7.3.4/extra/wifi/`（`modprobe -r mt7921soc` → 换文件 → `modprobe`，
+>   带自动回滚，wifi 与 ssh 全程未断）；实测 `ieee80211 phy0: PWR TINFO/RATIO/SINFO` 由约 14k 行/天降为 0，
+>   置 1 可在 40 s 内复现原输出。其余 wifi 模块仍是 r250 构建，只有这一个文件与旧集不同。
+> - 设备侧删除 `/etc/systemd/system/opd-powerkey.service.d/debug.conf`（11-30 遗留的
+>   `OPD_POWERKEY_DEBUG=1`），opd-powerkey 不再周期性写 `idle: no active wayland session`。
+> - `kernel/Image` 仍为 r251 的 `7983f722…`（未重新发布：同一源码树两次构建的 Image 因内嵌
+>   initramfs 时间戳而哈希不同，本次改动只落在模块里）。
+
 > 与 r224 的差异：s2idle 打通（VCP `pm_halt=1`/`pm_reinit=2`、`opd-usb-sleep`、
 > systemd 六单元 `WatchdogSec=0`）、SPMI 2.0 与 PMIC keys 中断、GPU runtime 下电（MFG 供电域）、
 > PD PPS/AVS 合同不再误跑 BC1.2（扩展坞 USB2）、sink PDO 增加 9 V/2 A 且 probe 阶段写 14.5 V
