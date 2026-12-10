@@ -13,6 +13,14 @@
 >   b 槽仍是 `boot-r249-uefi-auditround3.img`（`05e7f912…`），可直接回退。
 > - 内核基线仍为 r245-thermal-poll `Image` `a4db9d22…`，UEFI FD 仍为 r249-auditround3 `54dad533…`。
 
+> **2026-12-10 新增产物**（在 r250 镜像上只换内核与 DTB）：
+> - `kernel/Image` `7983f722b4c18e7710faea2ae9ddfd16b4617f17ac1f096eca2fb5668d455056`：
+>   在 r245 内核源码上只改 `_tcpm_log()`，logbuffer 写满后不再把 "overflow" 占位符镜像进内核日志。
+> - `dtb/opd2407-r251-tcpm-quiet.dtb` `6f587a21c70afd22564b860e94367f2631d42b2163714f969d7c72ef1b3662f1`：
+>   与 r250-dtb-soc 逐字节相同（重新生成可复现）。
+> - `images/boot-r251-tcpm-quiet.img` `144c6c33…`（64 MiB）：已 dd 写入 a 槽并上机验证，
+>   `dmesg | grep -c 'tcpm: overflow'` = 0；b 槽仍为 `boot-r249-uefi-auditround3.img` 可回退。
+
 > 与 r224 的差异：s2idle 打通（VCP `pm_halt=1`/`pm_reinit=2`、`opd-usb-sleep`、
 > systemd 六单元 `WatchdogSec=0`）、SPMI 2.0 与 PMIC keys 中断、GPU runtime 下电（MFG 供电域）、
 > PD PPS/AVS 合同不再误跑 BC1.2（扩展坞 USB2）、sink PDO 增加 9 V/2 A 且 probe 阶段写 14.5 V
