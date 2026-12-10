@@ -521,6 +521,15 @@
  
  	spin_lock_bh(&dev->mt76.lock);
  	__skb_queue_tail(&phy->scan_event_list, skb);
+@@ -227,7 +232,7 @@
+ 			if (!msg->content[i])
+ 				msg->content[i] = ' ';
+ 		}
+-		wiphy_info(mt76_hw(dev)->wiphy, "%.*s", len, msg->content);
++		wiphy_dbg(mt76_hw(dev)->wiphy, "%.*s", len, msg->content);
+ 	}
+ }
+ 
 @@ -356,6 +361,12 @@
  		return;
  	}
