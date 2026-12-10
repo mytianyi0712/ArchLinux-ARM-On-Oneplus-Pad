@@ -17366,11 +17366,15 @@
  	unsigned int rx_msgid;
  
  	/* USB PD objects */
-@@ -861,6 +962,9 @@
+@@ -861,6 +962,13 @@
  		strscpy(tmpbuffer, "overflow");
  	}
  
-+	if (verbose)
++	/* A full logbuffer turns every later entry into "overflow"; mirroring
++	 * those buries the kernel log (30k lines in 10 h on 2026-12-09/10).
++	 * Real entries still go out, the placeholder does not.
++	 */
++	if (verbose && strcmp(tmpbuffer, "overflow"))
 +		dev_info(port->dev, "tcpm: %s\n", tmpbuffer);
 +
  	if (port->logbuffer_head < 0 ||
