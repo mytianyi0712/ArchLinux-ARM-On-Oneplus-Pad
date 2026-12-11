@@ -147,6 +147,24 @@ make -C linux-7.3.4 ARCH=arm64 LLVM=1 -j12 Image modules
 - **构建后逐个校验**：每个 `obj-m` 声明的 `.ko` 都必须存在，若有 `modinfo` 还会核对 `vermagic` 与内核树 `kernelrelease` 一致。
 - `touch` **不在此列表**：`kernel/drivers/touch/` 是 r215 旧副本，现役触摸驱动随 `03-display.patch` 走面板驱动；该目录的 `Makefile` 只有一句 `$(error ...)`，防止 `make M=... modules` 重新产出可被误装的旧 `.ko`（审计 §2.4）。
 
+### 2.0 内树模块必须与 Image 同批安装
+
+`CONFIG_MTK_VCP=m` 的三个模块（`mtk_vcp.ko`、`mtk-vcp-vdec.ko`、`mtk-vcp-venc.ko`）属于内树模块，`output/modules/` 里树外那批不含它们。换 `Image` 时只要 `/lib/modules/<release>/` 里还是旧构建的这几个 `.ko`，`17020000.venc` / `16000000.vcodec` 就会停在 `deferred probe pending`，`/dev/video2`、`/dev/video3` 不出现。发布候选必须把 Image 与这些模块作为同一批刷写：
+
+```bash
+# 在构建树里装到 staging 目录，再同步到设备
+make -C linux-7.3.4 ARCH=arm64 LLVM=1 INSTALL_MOD_PATH=/tmp/modroot modules_install
+rsync -a --delete /tmp/modroot/lib/modules/7.3.4/ root@<device>:/lib/modules/7.3.4/
+ssh root@<device> depmod 7.3.4
+```
+
+两个容易踩的坑（`f6e1ba6` 修的就是这两个）：
+
+- `MTK_VCP` 与 `VIDEO_MEDIATEK_VCP_DEC` 的 `depends on` 必须写成 `(MTK_IOMMU || MTK_IOMMU_MT6895)`。只写 `MTK_IOMMU` 时，`olddefconfig` 会静默丢掉整套 VCP 配置，树里根本不产出这三个 `.ko`，看起来像“模块没装上”，实际是没编。
+- `MTK_IOMMU_MT6895` 是 tristate 且 `select MTK_SMI`。它取 `=m` 会把 `CONFIG_MTK_SMI=y` 压成 `=m`，而设备上没有 `mtk-smi.ko`，SMI 设备全部不绑定，`mtk_vcp` 的 probe 在 `device_is_bound()` 处永久 `-EPROBE_DEFER`。配置里保持 `CONFIG_MTK_IOMMU_MT6895=y`。
+
+手工 `cp` 三个 `.ko` 而不跑 `modules_install` 时，`/lib/modules/<release>/` 缺 `modules.builtin` 与 `modules.order`，`depmod` 会报三条 warning；模块仍能加载，但这种目录结构不能当作发布形态。
+
 ### 2.1 LVTS 热传感器模块（内树，单独编译）
 
 `scripts/build-modules.sh` 还会检查内核树中是否存在 `drivers/thermal/mediatek/lvts_thermal.c`，并用 `M=` 单独编译这个内树模块（要求配置里 `CONFIG_MTK_LVTS_THERMAL=m`，补丁 `12` 已打入）：
