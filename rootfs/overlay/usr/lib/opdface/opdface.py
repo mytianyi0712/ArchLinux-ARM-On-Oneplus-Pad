@@ -16,6 +16,7 @@ import argparse
 import getpass
 import json
 import os
+import signal
 import socket
 import sys
 import threading
@@ -105,6 +106,13 @@ def cosine(a, b):
 class Camera:
     """libcamerasrc 抓帧；OpenCV 只拿到 BGR 帧，不关心 ISP 细节。"""
 
+    # When the sensor/CAMSV path is down (V4L2 queue errors that need a driver
+    # fix), every PAM request would otherwise wait seconds before falling back
+    # to the password.  After two consecutive open failures, answer "no camera"
+    # immediately for a minute.
+    _fail_until = 0.0
+    _fail_count = 0
+
     def __init__(self):
         import gi
 
@@ -124,13 +132,37 @@ class Camera:
         self._gst = Gst
 
     def open(self):
+        if time.time() < Camera._fail_until:
+            raise RuntimeError("camera marked unavailable after recent errors")
         self._pipeline.set_state(self._gst.State.PLAYING)
+        # set_state() is asynchronous; a broken sensor shows up as a pipeline
+        # that never reaches PLAYING.  Waiting here (bounded) turns "black
+        # frames forever" into an error the caller can report.
+        _ret, state, _pending = self._pipeline.get_state(3 * self._gst.SECOND)
+        if state != self._gst.State.PLAYING:
+            Camera._fail_count += 1
+            if Camera._fail_count >= 2:
+                Camera._fail_until = time.time() + 60
+                Camera._fail_count = 0
+            raise RuntimeError("camera did not reach PLAYING (%s)" % state)
+        Camera._fail_count = 0
+        Camera._fail_until = 0.0
 
     def close(self):
+        # Bounded: after a V4L2 I/O error the streaming thread can sit in a
+        # driver ioctl, and an unbounded state change would block the PAM
+        # request that is waiting for its answer (seen on 2026-12-11: the
+        # engine stopped answering for minutes).
         try:
             self._pipeline.set_state(self._gst.State.NULL)
+            self._pipeline.get_state(1 * self._gst.SECOND)
         except Exception:
             pass
+
+    def close_async(self):
+        """Tear down in the background: the driver may hold the streaming
+        thread until its own timeouts expire, and the caller is a PAM stack."""
+        threading.Thread(target=self.close, daemon=True).start()
 
     def frame(self, timeout_ms=1500):
         sample = self._sink.emit("try-pull-sample", timeout_ms * 1000 * 1000)
@@ -241,9 +273,32 @@ def verify(user, timeout=8.0, need_blink=False, models=None, warmup=True):
     prof = load_profile(user)
     if models is None:
         models = Models()
-    cam = Camera()
-    cam.open()
+    # The deadline counts from the moment the caller asked, including the
+    # camera start: on this tablet the first frame can take seconds after a
+    # suspend, and a "3 s" request that takes 15 s is not a 3 s request.
     deadline = time.time() + timeout
+    cam = None
+    # mtk-camsv answers a start with no frames by returning -EIO and expects
+    # the next open to try again (docs/status.md: “零帧启动（已加自愈）”), so one
+    # failed open is not a verdict.  A fresh pipeline is built per attempt:
+    # after an error the old one stays in ERROR/PAUSED and never recovers.
+    attempts = 0
+    while attempts < 2 and time.time() < deadline:
+        if time.time() < Camera._fail_until:
+            log("camera is marked unavailable, not retrying")
+            break
+        attempts += 1
+        cam = Camera()
+        try:
+            cam.open()
+            break
+        except Exception as exc:
+            log("camera open failed (attempt %d): %r" % (attempts, exc))
+            cam.close_async()
+            cam = None
+            time.sleep(0.2)
+    if cam is None:
+        return {"ok": False, "reason": "camera"}
     blink = Blink(prof.get("polarity", 1.0))
     open_ref = prof.get("open_ref", 0.95)
     close_ref = prof.get("close_ref", 0.05)
@@ -252,7 +307,7 @@ def verify(user, timeout=8.0, need_blink=False, models=None, warmup=True):
     try:
         if warmup:
             # 前摄自动曝光需要若干帧才稳定
-            t = time.time() + 1.2
+            t = min(time.time() + 1.2, deadline)
             while time.time() < t:
                 cam.frame(400)
         while time.time() < deadline:
@@ -438,6 +493,14 @@ def enroll_quick(user, models=None, seconds=4.0, min_frames=8):
     return {"open_ref": open_ref, "frames": len(embs)}, len(embs)
 
 
+class AuthTimeout(Exception):
+    """A request exceeded its deadline (wedged camera, ISP error, ...)."""
+
+
+def _on_alarm(_signum, _frame):
+    raise AuthTimeout()
+
+
 def serve(socket_path=SOCKET):
     if os.geteuid() != 0:
         log("需要 root 运行")
@@ -455,6 +518,14 @@ def serve(socket_path=SOCKET):
     lock = threading.Lock()
     models = None
 
+    # One hard deadline per request.  The camera stack can block inside a
+    # driver ioctl (V4L2 "Failed to queue buffer: Input/output error" on
+    # 2026-12-11 left the engine silent for minutes), and PAM waits
+    # synchronously for this answer, so no timeout that lives below this point
+    # is enough.  SIGALRM is delivered to the main thread, which is the thread
+    # that handles every request here.
+    signal.signal(signal.SIGALRM, _on_alarm)
+
     while True:
         conn, _ = srv.accept()
         try:
@@ -465,41 +536,57 @@ def serve(socket_path=SOCKET):
             req = json.loads(line.decode("utf-8", "replace"))
             cmd = req.get("cmd")
             user = str(req.get("user", ""))
+            try:
+                timeout = float(req.get("timeout", 8.0))
+            except (TypeError, ValueError):
+                timeout = 8.0
+            timeout = min(max(timeout, 1.0), 60.0)
+
             if not valid_user(user) or cmd not in ("verify", "enroll"):
                 resp = {"ok": False, "reason": "bad-request"}
-            elif cmd == "enroll":
-                with lock:
-                    if models is None:
-                        models = Models()
-                    try:
-                        info, frames = enroll_quick(
-                            user, models=models,
-                            seconds=float(req.get("timeout", 4.0)),
-                        )
-                    except Exception as exc:
-                        log("enroll failed: %r" % (exc,))
-                        info, frames = None, 0
-                resp = ({"ok": True, "frames": frames,
-                         "open_ref": info["open_ref"]} if info else
-                        {"ok": False, "reason": "no-face", "frames": frames})
-            elif not os.path.exists(profile_path(user)):
-                resp = {"ok": False, "reason": "not-enrolled"}
+            elif not lock.acquire(blocking=False):
+                # 摄像头同时只能给一个请求用；旧的请求已经卡住时不要排队。
+                resp = {"ok": False, "reason": "busy"}
             else:
-                # 摄像头同时只能给一个请求用
-                with lock:
-                    if models is None:
-                        models = Models()
-                    try:
-                        resp = verify(
-                            user,
-                            timeout=float(req.get("timeout", 8.0)),
-                            need_blink=bool(req.get("liveness", False)),
-                            models=models,
-                            warmup=False,
-                        )
-                    except Exception as exc:  # 相机异常不应卡住调用方
-                        log("verify failed: %r" % (exc,))
-                        resp = {"ok": False, "reason": "error"}
+                signal.setitimer(signal.ITIMER_REAL, timeout + 6.0)
+                try:
+                    if cmd == "enroll":
+                        if models is None:
+                            models = Models()
+                        try:
+                            info, frames = enroll_quick(
+                                user, models=models, seconds=timeout,
+                            )
+                        except Exception as exc:
+                            log("enroll failed: %r" % (exc,))
+                            info, frames = None, 0
+                        resp = ({"ok": True, "frames": frames,
+                                 "open_ref": info["open_ref"]} if info else
+                                {"ok": False, "reason": "no-face",
+                                 "frames": frames})
+                    elif not os.path.exists(profile_path(user)):
+                        resp = {"ok": False, "reason": "not-enrolled"}
+                    else:
+                        if models is None:
+                            models = Models()
+                        try:
+                            resp = verify(
+                                user,
+                                timeout=timeout,
+                                need_blink=bool(req.get("liveness", False)),
+                                models=models,
+                                warmup=False,
+                            )
+                        except Exception as exc:  # 相机异常不应卡住调用方
+                            log("verify failed: %r" % (exc,))
+                            resp = {"ok": False, "reason": "error"}
+                except AuthTimeout:
+                    log("request for %s timed out after %.0f s"
+                        % (user, timeout + 6.0))
+                    resp = {"ok": False, "reason": "timeout"}
+                finally:
+                    signal.setitimer(signal.ITIMER_REAL, 0)
+                    lock.release()
             data.write((json.dumps(resp) + "\n").encode("utf-8"))
         except Exception as exc:
             log("request failed: %r" % (exc,))
