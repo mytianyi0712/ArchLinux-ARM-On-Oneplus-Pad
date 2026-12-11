@@ -1,0 +1,73 @@
+name: ci
+
+# What can be checked on a plain x86 runner, without the tablet and without a
+# 7.3.4 kernel tree: shell syntax, Python tests, unit files, patch series
+# metadata, the checksum inventory, and the PAM module's parser.
+#
+# What cannot: anything that needs the device (camera, charger, panel) or a
+# built kernel.  Those stay in docs/build.md.
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: bash syntax of every shell script
+        run: |
+          set -e
+          # Overlay scripts have no .sh suffix.
+          mapfile -t files < <(git ls-files '*.sh' | cat; \
+            git ls-files 'rootfs/overlay/usr/local/sbin/*' 'rootfs/overlay/usr/local/bin/*')
+          printf '%s\n' "${files[@]}"
+          for f in "${files[@]}"; do
+            head -1 "$f" | grep -qE '^(#!.*(ba)?sh|#!/bin/sh)' || continue
+            bash -n "$f"
+          done
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: compile every Python file
+        run: |
+          set -e
+          mapfile -t files < <(git ls-files '*.py' | grep -v __pycache__)
+          python3 -m py_compile "${files[@]}"
+      - name: opd-sched unit tests
+        working-directory: userspace/opd-sched
+        run: python3 -m unittest discover -s tests -t . -v
+
+  units:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: unit files
+        run: ./scripts/check-units.py
+
+  repo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: checksum inventory
+        run: ./scripts/check-sums.sh --strict
+      - name: patch series
+        run: ./scripts/check-patches.sh
+
+  pam_face:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libpam0g-dev
+      - name: parser selftest and shared object
+        working-directory: rootfs/src/pam_face
+        run: make selftest && make
