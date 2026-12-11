@@ -3,12 +3,18 @@
 # SPDX-License-Identifier: CC0-1.0
 # SPDX-FileCopyrightText: none
 #
-# 在发行版原有栈前面加一行前摄人脸：命中即 sufficient 短路，不再验密码；
-# 没命中/超时/引擎不可用时落回 system-login 的密码路径。要撤掉这行就恢复
-# /usr/lib/pam.d/plasmalogin（或删掉 /etc/pam.d/plasmalogin）。
-
-# 2026-12-04: 前摄刚开流时可能把整机硬复位，修好相机稳定性前先停用
-auth        sufficient  pam_face.so timeout=15
+# 在发行版原有栈前面加一行前摄人脸，但只是“快速登录/解锁”，不是唯一凭据：
+# pam_face 读 /var/lib/opdface/<user>.auth，
+#   - boot_id 与本次启动不符（开机后还没输入过密码）→ PAM_IGNORE，落回密码；
+#   - 上次密码认证超过 72 小时 → 同样落回密码。
+# 只有门禁放行时 sufficient 才短路。开机第一次登录因此必然是密码，之后
+# 锁屏才走人脸。
+#
+# 不做活体：RGB 前摄挡不住回放；活体检测要额外的眨眼/转头时间，与“快速
+# 授权”的目的相反。
+#
+# 要撤掉这行就恢复 /usr/lib/pam.d/plasmalogin（或删掉 /etc/pam.d/plasmalogin）。
+auth        sufficient  pam_face.so timeout=15 max_age=259200
 auth        include     system-login
 -auth       optional    pam_gnome_keyring.so
 -auth       optional    pam_kwallet5.so
@@ -19,6 +25,8 @@ password    include     system-login
 -password   optional    pam_gnome_keyring.so    use_authtok
 
 session     optional    pam_keyinit.so          force revoke
+# 记录“这次启动有密码认证”，供 pam_face 门禁使用。
+session     optional    pam_exec.so quiet /usr/local/sbin/opdface-note-session
 session     include     system-login
 -session    optional    pam_gnome_keyring.so    auto_start
 -session    optional    pam_kwallet5.so         auto_start

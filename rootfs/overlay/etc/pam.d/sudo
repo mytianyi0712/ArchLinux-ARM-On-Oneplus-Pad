@@ -1,9 +1,12 @@
 #%PAM-1.0
-# 与发行版默认 sudo 的唯一差别：先用前摄做人脸认证，命中即 sufficient
-# 短路（不再要求密码）；未命中或不满足活体时继续走 system-auth 的密码路径。
-# 2026-12-04: 相机开流曾出现整机硬复位；已加 standby 防护与 trace_stream 观测，
-# 恢复启用并继续观察（见 docs/status.md 与 工作记录 §77）。
-auth		sufficient	pam_face.so timeout=12
+# 与发行版默认 sudo 的唯一差别：无。
+#
+# 2026-12-11: 删掉 `auth sufficient pam_face.so`。人脸是"解锁桌面"的快捷方
+# 式，不是提权凭据：前摄只要有照片就能骗过（RGB、无活体），而 sudo 背后是
+# root。提权一律走密码。
+#
+# 需要排障时给人脸开后门也只允许临时加 `auth ... pam_face.so no_policy`，
+# 不要把它写回这个文件。
 auth		include		system-auth
 account		include		system-auth
 session		include		system-auth

@@ -1,0 +1,45 @@
+#!/bin/sh
+# Record that this boot has seen a password authentication for $PAM_USER.
+#
+# Why a session hook: the session stack only runs once authentication has
+# already succeeded, so reaching this script *is* the proof.  The auth stack
+# alone cannot tell a password success from a face success, and pam_face (the
+# module that would know) must not refresh the clock when it was the one that
+# let the user in — that is exactly what would make "re-enter the password
+# every 72 hours" impossible.
+#
+# pam_face sets OPDFACE_METHOD=face when *it* authenticated; everything else
+# (pam_unix, pam_faillock-approved password, sudo, tty login) leaves it unset
+# and counts as a password.
+#
+# Written file: /var/lib/opdface/<user>.auth, root:root 0600:
+#     line 1  boot_id of the boot in which the password was typed
+#     line 2  epoch seconds of that authentication
+# pam_face reads it and falls back to the password stack when the boot differs
+# (first unlock after power-on) or the stamp is older than 72 hours.
+set -u
+PATH=/usr/bin:/bin
+export PATH
+
+[ "${OPDFACE_METHOD:-}" = "face" ] && exit 0
+
+user="${PAM_USER:-}"
+[ -n "$user" ] || exit 0
+case "$user" in
+*[!A-Za-z0-9._-]*) exit 0 ;;
+esac
+
+dir=/var/lib/opdface
+install -d -m 0700 -o root -g root "$dir" 2>/dev/null || exit 1
+
+boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null) || exit 1
+[ -n "$boot" ] || exit 1
+
+tmp=$(mktemp "$dir/.auth.XXXXXX") || exit 1
+trap 'rm -f "$tmp"' EXIT
+printf '%s\n%s\n' "$boot" "$(date +%s)" > "$tmp" || exit 1
+chmod 0600 "$tmp" || exit 1
+chown 0:0 "$tmp" 2>/dev/null || true
+mv -f "$tmp" "$dir/$user.auth" || exit 1
+trap - EXIT
+exit 0
