@@ -30,7 +30,9 @@ import argparse
 import hashlib
 import os
 import struct
+import subprocess
 import sys
+import tempfile
 import time
 import zlib
 
@@ -200,7 +202,91 @@ def cmd_activate(args):
     return 0
 
 
-def cmd_mark_successful(_args):
+def _systemctl(*args):
+    """Run systemctl and return its stdout, or None when it is unavailable."""
+    try:
+        return subprocess.run(
+            ("systemctl",) + args, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, universal_newlines=True, timeout=20,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def health_problems(wait=120):
+    """Return the reasons this boot is not good enough to be marked good.
+
+    Accepting an OTA is a one-way door: once the slot is marked successful the
+    bootloader stops counting tries and there is nothing left to roll back to.
+    So the check is: did we actually reach a working desktop, is the root
+    writable, and did any of our own units fail?
+
+    This service is pulled in by graphical.target, i.e. it starts while the
+    target is still activating, so the desktop is polled for up to `wait`
+    seconds instead of demanding it is already up.
+    """
+    problems = []
+
+    deadline = time.time() + max(0, wait)
+    while True:
+        state = _systemctl("is-active", "graphical.target")
+        if state is not None and state.strip() == "active":
+            break
+        if time.time() >= deadline:
+            problems.append("graphical.target did not reach active in %d s"
+                            % max(0, wait))
+            break
+        time.sleep(3)
+
+    try:
+        with open("/proc/mounts") as f:
+            for line in f:
+                fields = line.split()
+                if len(fields) >= 4 and fields[1] == "/":
+                    if "rw" not in fields[3].split(","):
+                        problems.append("root filesystem is read-only")
+                    break
+    except OSError as exc:
+        problems.append("cannot read /proc/mounts: %s" % exc)
+
+    try:
+        fd, path = tempfile.mkstemp(prefix="opd-ota-health-", dir="/var/lib")
+        os.close(fd)
+        os.unlink(path)
+    except OSError as exc:
+        problems.append("/var/lib is not writable: %s" % exc)
+
+    failed = _systemctl("list-units", "--state=failed", "--no-legend",
+                        "--plain")
+    if failed:
+        for line in failed.splitlines():
+            unit = line.split()[0] if line.split() else ""
+            if unit.startswith(("opd-", "opdface", "plasmalogin", "sddm")):
+                problems.append("failed unit: " + unit)
+
+    return problems
+
+
+def cmd_health_check(args):
+    """Read-only version of the gate `mark-successful` uses."""
+    problems = health_problems(wait=args.wait)
+    if problems:
+        for problem in problems:
+            print("FAIL " + problem)
+        return 2
+    print("opd-ota: health OK")
+    return 0
+
+
+def cmd_mark_successful(args):
+    if not args.skip_health:
+        problems = health_problems(wait=0 if args.force else args.wait)
+        if problems:
+            log("refusing to mark slot successful: " + "; ".join(problems))
+            print("opd-ota: health check failed, slot left pending",
+                  file=sys.stderr)
+            return 2
+
     bcb = read_bcb()
     suffix, version, nb_slot, slots = parse(bcb)
     letter = suffix[1]
@@ -301,7 +387,18 @@ def main():
     a = sub.add_parser("activate")
     a.add_argument("letter", choices=("a", "b"))
     a.set_defaults(func=cmd_activate)
-    sub.add_parser("mark-successful").set_defaults(func=cmd_mark_successful)
+    m = sub.add_parser("mark-successful")
+    m.add_argument("--skip-health", action="store_true",
+                   help="mark without checking this boot (bench use only)")
+    m.add_argument("--force", action="store_true",
+                   help="run the health check without waiting for the desktop")
+    m.add_argument("--wait", type=int, default=120,
+                   help="seconds to wait for graphical.target (default 120)")
+    m.set_defaults(func=cmd_mark_successful)
+    h = sub.add_parser("health-check")
+    h.add_argument("--wait", type=int, default=0,
+                   help="seconds to wait for graphical.target (default 0)")
+    h.set_defaults(func=cmd_health_check)
     sub.add_parser("rollback").set_defaults(func=cmd_rollback)
     p = sub.add_parser("pending")
     p.add_argument("tries", nargs="?", type=int, default=1)
