@@ -1,18 +1,21 @@
-# OPD2407 WiFi calibration cache (on top of 05-net-wireless)
-#
-# The mt7921soc driver let the ROM recalibrate EMI on every boot: the MCU
-# still answers the PHY_ACTION CAL1 request with a 176128-byte payload, but
-# the blob can be structurally valid and miscalibrated, which shows up as
-# random authentication timeouts (no beacon -> no IPv4).
-#
-# This patch keeps the full 176 KB payload in
-# /lib/firmware/mediatek/mt6897/opd-wifi-cal.bin once a boot with a
-# force-calibrated blob has reached a healthy IPv4/RSSI > -75 dBm connection.
-# Later boots restore it with PHY_ACTION CAL1 USE_BACKUP 0x02; if the ROM
-# cannot restore the saved result it falls back to a full RECAL.  A
-# debugfs view of the cache state lives at /sys/kernel/debug/mt7921soc/cal_cache.
-#
-# Applies after 05-net-wireless (05- sorts before 05b-).
+From 4ebf84dd9a871d1c463d96e81a8eb53c0a445787 Mon Sep 17 00:00:00 2001
+From: OPD2407 Port <opd2407@localhost>
+Date: Fri, 11 Dec 2026 14:10:53 +0800
+Subject: [PATCH 06/25] wifi: mt7921soc: cache EMI calibration across resets
+
+Save and restore the full 176128-byte EMI calibration payload (magic CAL1,
+USE_BACKUP 0x02 then ROM RECAL fallback) and expose it via debugfs
+/sys/kernel/debug/mt7921soc/cal_cache.
+
+Signed-off-by: OPD2407 Port <opd2407@localhost>
+---
+ .../net/wireless/mediatek/mt76/mt7921/soc.c   | 391 +++++++++++---
+ .../net/wireless/mediatek/mt76/mt7921/soc.h   |  42 ++
+ .../wireless/mediatek/mt76/mt7921/soc_mcu.c   | 501 +++++++++++++++++-
+ 3 files changed, 850 insertions(+), 84 deletions(-)
+
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc.c b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
+index 22e7c7cc7..98792090e 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
 @@ -145,6 +145,13 @@
@@ -29,7 +32,7 @@
  
  /*
   * A scan of the whole band takes about two seconds here, and 13 while a
-@@ -169,11 +176,17 @@
+@@ -169,11 +176,17 @@ MODULE_PARM_DESC(scan_split, "Ask the firmware to interleave scans with the conn
  
  /*
   * What the vendor puts in ucScnSourceMask: 1 ENUM_SCN_NORMAL, 2 ENUM_SCN_ROMAING.
@@ -50,7 +53,7 @@
  
  static bool scan_dbdc_off = true;
  module_param(scan_dbdc_off, bool, 0644);
-@@ -779,10 +792,9 @@
+@@ -779,10 +792,9 @@ static void mt7921_soc_dma_prefetch(struct mt792x_dev *dev)
   * descriptors from address zero as soon as it uses one. Give every ring the
   * firmware has sized real, empty descriptors.
   */
@@ -62,7 +65,7 @@
  	static const u32 rings[] = {
  		MT_SOC_TX_RING_BASE + 1 * MT_RING_SIZE,
  		MT_SOC_TX_RING_BASE + 2 * MT_RING_SIZE,
-@@ -805,7 +817,17 @@
+@@ -805,7 +817,17 @@ static void mt7921_soc_ring_fixup(struct mt792x_dev *dev)
  			continue;
  
  		memset(mem, 0, size * MT_RING_SIZE);
@@ -81,7 +84,7 @@
  
  		mt76_wr(dev, reg + 0, (u32)addr);
  		mt76_wr(dev, reg + 4, size);
-@@ -815,6 +837,21 @@
+@@ -815,6 +837,21 @@ static void mt7921_soc_ring_fixup(struct mt792x_dev *dev)
  	}
  }
  
@@ -103,7 +106,7 @@
  static int mt7921_soc_dma_init(struct mt792x_dev *dev)
  {
  	static const struct mt792x_dma_layout layout = {
-@@ -857,6 +894,8 @@
+@@ -857,6 +894,8 @@ static int mt7921_soc_dma_init(struct mt792x_dev *dev)
  	netif_napi_add_tx(dev->mt76.tx_napi_dev, &dev->mt76.tx_napi,
  			  mt792x_poll_tx);
  	napi_enable(&dev->mt76.tx_napi);
@@ -112,7 +115,7 @@
  
  	ret = mt792x_dma_enable(dev);
  	if (ret)
-@@ -882,19 +921,35 @@
+@@ -882,19 +921,35 @@ static int mt7921_soc_dma_init(struct mt792x_dev *dev)
   * the two fields the vendor's scnSendScanReqV2() sets and the common code does
   * not are these:
   *
@@ -135,6 +138,8 @@
 + * (vendor include/wsys_cmd_handler_fw.h CMD_SCAN_REQ_V2, CFG_SCAN_OOB_MAX_NUM 4)
 + */
  #define MT7921_SOC_SCAN_SRC_MASK_OFS	1164
+-
+-static void mt7921_soc_scan_req_fixup(struct sk_buff *skb)
 +static_assert(offsetof(struct mt76_connac_hw_scan_req, pad) + 42 ==
 +	      MT7921_SOC_SCAN_SRC_MASK_OFS);
 +static_assert(sizeof(struct mt76_connac_hw_scan_req) + 6 ==
@@ -142,8 +147,7 @@
 +/* ENUM_SCN_SOURCE_MASK: which side of a connection the scan belongs to */
 +#define MT7921_SOC_SCN_NORMAL		1
 +#define MT7921_SOC_SCN_ROAMING		2
- 
--static void mt7921_soc_scan_req_fixup(struct sk_buff *skb)
++
 +static void mt7921_soc_scan_req_fixup(struct sk_buff *skb, bool connected)
  {
  	struct mt76_connac_hw_scan_req *req = (void *)skb->data;
@@ -152,7 +156,7 @@
  
  	BUILD_BUG_ON(sizeof(*req) > MT7921_SOC_SCAN_REQ_LEN);
  	BUILD_BUG_ON(offsetof(struct mt76_connac_hw_scan_req, bssid) + 2 != 1112);
-@@ -905,8 +960,13 @@
+@@ -905,8 +960,13 @@ static void mt7921_soc_scan_req_fixup(struct sk_buff *skb)
  	memmove(req->bssid + 2, req->bssid, 2 * ETH_ALEN);
  	memset(req->bssid, 0, 2);
  
@@ -168,7 +172,7 @@
  
  	if (scan_dbdc_off)
  		req->scan_func |= BIT(1);		/* ENUM_SCN_DBDC_SCAN_DIS */
-@@ -949,7 +1009,11 @@
+@@ -949,7 +1009,11 @@ static int mt7921_soc_mcu_send_message(struct mt76_dev *mdev,
  	if (cmd == MCU_CE_CMD(START_HW_SCAN)) {
  		struct mt76_connac_hw_scan_req *req = (void *)skb->data;
  
@@ -181,7 +185,7 @@
  
  		/*
  		 * What was asked for, kept while it waits: a scan whose done
-@@ -976,19 +1040,28 @@
+@@ -976,19 +1040,28 @@ static int mt7921_soc_mcu_send_message(struct mt76_dev *mdev,
  
  	/* All callers are in the common code. See mt7921_soc_domain_msg() */
  	if (cmd == MCU_CE_CMD(SET_CHAN_DOMAIN)) {
@@ -218,7 +222,7 @@
  	}
  
  	return mt7921_soc_mcu_send_one(mdev, skb, cmd, seq);
-@@ -1065,19 +1138,26 @@
+@@ -1065,19 +1138,26 @@ static bool mt7921_soc_may_restart(struct mt792x_dev *dev)
  	if (time_after(jiffies, soc->last_restart + MT_SOC_RESTART_CALM))
  		soc->restarts = 0;
  
@@ -251,7 +255,7 @@
  /*
   * The reset of the PCIe chip does not exist on this bus, the power cycle is
   * what the vendor driver has. The firmware stays where the bootloader put it.
-@@ -1087,6 +1167,14 @@
+@@ -1087,6 +1167,14 @@ static int mt7921_soc_wf_restart(struct mt792x_dev *dev, bool powered,
  {
  	int ret;
  
@@ -266,7 +270,7 @@
  	if (owned) {
  		ret = mt792x_dma_disable(dev, false);
  		if (ret)
-@@ -1096,13 +1184,12 @@
+@@ -1096,13 +1184,12 @@ static int mt7921_soc_wf_restart(struct mt792x_dev *dev, bool powered,
  	if (powered)
  		mt7921_soc_wf_stop(dev);
  
@@ -282,7 +286,7 @@
  	return mt792x_wpdma_reset(dev, false);
  }
  
-@@ -1124,6 +1211,14 @@
+@@ -1124,6 +1211,14 @@ static int mt7921_soc_mac_reset(struct mt792x_dev *dev)
  	bool owned = powered;
  	int i, err;
  
@@ -297,7 +301,7 @@
  	/* The power cycle below takes it from the firmware */
  	mt7921_soc_of(dev)->sta_rec = false;
  	mt7921_soc_of(dev)->ch_granted = false;
-@@ -1364,15 +1459,23 @@
+@@ -1364,15 +1459,23 @@ static void mt7921_soc_stop(struct ieee80211_hw *hw, bool suspend)
  	mt7921_mcu_radio_led_ctrl(dev, EXT_CMD_RADIO_OFF_LED);
  	mt792x_mutex_release(dev);
  
@@ -322,7 +326,7 @@
  	if (le32_get_bits(rxd[0], MT_RXD0_PKT_TYPE) == PKT_TYPE_RX_EVENT &&
  	    le32_get_bits(rxd[0], MT_RXD0_PKT_FLAG) != 0x1) {
  		if (mt7921_soc_rx_event(dev, skb))
-@@ -1587,12 +1690,120 @@
+@@ -1587,12 +1690,120 @@ static void mt7921_soc_stall_dump(struct mt792x_dev *dev)
  	}
  }
  
@@ -444,7 +448,7 @@
  	unsigned int queued;
  	bool handed;
  
-@@ -1613,6 +1824,12 @@
+@@ -1613,6 +1824,12 @@ static void mt7921_soc_tx_watch(struct mt792x_dev *dev)
  	 * host ring, which have a token too. An idle boot therefore never
  	 * arms the watchdog, and the first frame that is taken arms it.
  	 *
@@ -457,7 +461,7 @@
  	 * A scan is no reason to look away: this firmware has been seen to
  	 * take frames and free none while mac80211 rescans every few seconds,
  	 * and a scan of its own takes about 3.5 s, well short of the stall
-@@ -1621,45 +1838,63 @@
+@@ -1621,45 +1838,63 @@ static void mt7921_soc_tx_watch(struct mt792x_dev *dev)
  	handed = tokens || queued;
  	if (!handed) {
  		soc->tx_watch_start = now;
@@ -548,7 +552,7 @@
  	.mcu_init = mt7921_soc_mcu_init,
  	.drv_own = mt7921_soc_drv_own,
  	.fw_own = mt7921_soc_fw_own,
-@@ -1765,6 +2000,7 @@
+@@ -1765,6 +2000,7 @@ static int mt7921_soc_probe(struct platform_device *pdev)
  	timer_setup(&soc->rx_retry, mt7921_soc_rx_retry, 0);
  	skb_queue_head_init(&soc->ba_events);
  	INIT_WORK(&soc->ba_work, mt7921_soc_ba_work);
@@ -556,7 +560,7 @@
  
  	ret = mt7921_soc_parse_fem(soc, d);
  	if (ret)
-@@ -1777,6 +2013,10 @@
+@@ -1777,6 +2013,10 @@ static int mt7921_soc_probe(struct platform_device *pdev)
  	/* Not write-combined: this has no business reading ahead in there */
  	mtk_connsys_get_emi(connsys, &emi_addr, &soc->emi_size);
  	soc->emi = devm_ioremap(d, emi_addr, soc->emi_size);
@@ -567,7 +571,7 @@
  
  	dev->fw_features = MT792x_FW_CAP_CNM;
  	dev->hif_ops = &mt7921_soc_hif_ops;
-@@ -1812,9 +2052,13 @@
+@@ -1812,9 +2052,13 @@ static int mt7921_soc_probe(struct platform_device *pdev)
  	/*
  	 * The chip has this ID but no MT_HW_CHIPID to read it from on this bus.
  	 * The revision does not matter, there are no patches to choose from.
@@ -582,7 +586,7 @@
  
  	mt76_wr(dev, dev->irq_map->host_irq_enable, 0);
  
-@@ -1834,6 +2078,8 @@
+@@ -1834,6 +2078,8 @@ static int mt7921_soc_probe(struct platform_device *pdev)
  	if (ret)
  		goto err_cleanup_dma;
  
@@ -591,7 +595,7 @@
  	return 0;
  
  err_cleanup_dma:
-@@ -1845,19 +2091,38 @@
+@@ -1845,19 +2091,38 @@ static int mt7921_soc_probe(struct platform_device *pdev)
  		napi_disable(&mdev->napi[i]);
  	mt792x_dma_cleanup(dev);
  	tasklet_kill(&mdev->irq_tasklet);
@@ -631,7 +635,7 @@
  	mt76_free_device(&dev->mt76);
  
  	return ret;
-@@ -1927,6 +2192,8 @@
+@@ -1927,6 +2192,8 @@ static void mt7921_soc_remove(struct platform_device *pdev)
  
  	skb_queue_purge(&dev->mt76.mcu.res_q);
  	mtk_connsys_power_off(soc->connsys, MTK_CONNSYS_RADIO_WIFI);
@@ -640,6 +644,8 @@
  	mt76_free_device(&dev->mt76);
  }
  
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc.h b/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
+index 7cda84c7c..2b52e54f6 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
 @@ -7,6 +7,7 @@
@@ -650,7 +656,7 @@
  
  #define MT7921_SOC_FEM_MAX_PINS		32
  /* struct CMD_SET_BSS_INFO of the vendor, 116 bytes; soc_mcu.c fills it */
-@@ -45,8 +46,20 @@
+@@ -45,8 +46,20 @@ struct mt7921_soc {
  	/* The MCU events seen, once each, and when the last one came */
  	unsigned long seen_eid[4];
  	unsigned long last_event;
@@ -671,7 +677,7 @@
  	/* Rings short of window memory hear of nothing that would fill them */
  	struct timer_list rx_retry;
  	/* The firmware decides on block ack and these say what it decided */
-@@ -57,6 +70,16 @@
+@@ -57,6 +70,16 @@ struct mt7921_soc {
  	/* When no frames were waiting, and the last restart for a stall */
  	unsigned long tx_watch_start;
  	unsigned long tx_stall_restart;
@@ -688,7 +694,7 @@
  	/* The scan that waits for a done event, and the last one given up on */
  	unsigned long scan_start;
  	unsigned long scan_give_up;
-@@ -79,6 +102,22 @@
+@@ -79,6 +102,22 @@ struct mt7921_soc {
  	void __iomem *infra;
  	void __iomem *emi;
  	u32 emi_size;
@@ -711,7 +717,7 @@
  	u8 *nvram;
  	size_t nvram_size;
  	size_t nvram_total;
-@@ -100,6 +139,9 @@
+@@ -100,6 +139,9 @@ static inline struct mt7921_soc *mt7921_soc_of(struct mt792x_dev *dev)
  int mt7921_soc_dma_window_init(struct platform_device *pdev);
  void mt7921_soc_dma_full(struct device *d);
  int mt7921_soc_nvram_load(struct mt792x_dev *dev);
@@ -721,6 +727,8 @@
  int mt7921_soc_load_firmware(struct mt792x_dev *dev);
  int mt7921_soc_set_nvram(struct mt792x_dev *dev);
  void mt7921_soc_set_mac_addr(struct mt792x_dev *dev);
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c b/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c
+index fe4287dea..529d0cfe3 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c
 @@ -9,11 +9,15 @@
@@ -750,7 +758,7 @@
  
  /* Hands the driver's copy of the calibration data to the firmware, in pieces */
  #define MT7921_SOC_CE_CMD_SET_NVRAM \
-@@ -74,8 +80,31 @@
+@@ -74,8 +80,31 @@ struct mt7921_soc_domain {
  #define MT7921_SOC_PHY_ACTION_FORCE_CAL	0x01
  /* The answer to that request, and the only status that goes with it */
  #define MT7921_SOC_PHY_ACTION_FORCE_CAL_RSP	0x81
@@ -782,10 +790,11 @@
  enum {
  	MT7921_SOC_PHY_TAG_NVRAM,
  	MT7921_SOC_PHY_TAG_CAL,
-@@ -259,22 +288,345 @@
+@@ -258,23 +287,346 @@ static u8 *mt7921_soc_tlv(u8 *p, u16 tag, const void *data, size_t len)
+ 	return p + sizeof(*tlv) + len;
  }
  
- /*
++/*
 + * The metadata of a calibration answer can be right while the payload the ROM
 + * leaves in EMI is not, and that payload is what the firmware runs on. This
 + * reads it and keeps it: the result is what the cache file carries to the next
@@ -1106,7 +1115,7 @@
 +	mutex_unlock(&soc->cal_mutex);
 +}
 +
-+/*
+ /*
   * The vendor driver calibrates once at boot and restores the result at every
 - * power-on after that. Calibrating at every power-on is what it does when it
 - * has no result, so it is the simple form of the same thing.
@@ -1131,7 +1140,7 @@
  	u8 *cmd, *nvram, *p;
  	int ret, n;
  
-@@ -292,6 +644,23 @@
+@@ -292,6 +644,23 @@ static int mt7921_soc_phy_action(struct mt792x_dev *dev)
  		goto out;
  	}
  
@@ -1155,7 +1164,7 @@
  	hdr = (void *)cmd;
  	hdr->magic = cpu_to_le32(MT7921_SOC_PHY_ACTION_MAGIC);
  	hdr->version = MT7921_SOC_PHY_ACTION_VERSION;
-@@ -306,7 +675,8 @@
+@@ -306,7 +675,8 @@ static int mt7921_soc_phy_action(struct mt792x_dev *dev)
  	hdr->len = cpu_to_le16(p - cmd - sizeof(*hdr));
  
  	dev_info(dev->mt76.dev,
@@ -1165,7 +1174,7 @@
  		 n, le32_to_cpu(soc->fem.id));
  	ret = mt76_mcu_send_and_get_msg(&dev->mt76, MT7921_SOC_CMD_PHY_ACTION,
  					cmd, p - cmd, true, &skb);
-@@ -348,8 +718,12 @@
+@@ -348,8 +718,12 @@ static int mt7921_soc_phy_action(struct mt792x_dev *dev)
  		dev_err(dev->mt76.dev, "PHY action: tag %u, not the calibration\n",
  			le16_to_cpu(rsp->tlv.tag));
  		ret = -EIO;
@@ -1180,7 +1189,7 @@
  		dev_err(dev->mt76.dev,
  			"PHY action: event %#x status %u, not a calibration\n",
  			rsp->event, rsp->status);
-@@ -361,9 +735,21 @@
+@@ -361,9 +735,21 @@ static int mt7921_soc_phy_action(struct mt792x_dev *dev)
  			emi_ofs, emi_len, soc->emi_size);
  		ret = -EIO;
  	}
@@ -1205,7 +1214,7 @@
  done:
  	dev_kfree_skb(skb);
  out:
-@@ -434,6 +820,8 @@
+@@ -434,6 +820,8 @@ static void mt7921_soc_dump_state(struct mt792x_dev *dev, const char *tag)
  	struct mt7921_soc *soc = mt7921_soc_of(dev);
  	struct mt76_queue *q = dev->mt76.q_mcu[MT_MCUQ_WM];
  	u32 base = 0, cpu = 0, dma = 0;
@@ -1214,7 +1223,7 @@
  
  	if (q && q->regs) {
  		base = readl(&q->regs->desc_base);
-@@ -458,6 +846,21 @@
+@@ -458,6 +846,21 @@ static void mt7921_soc_dump_state(struct mt792x_dev *dev, const char *tag)
  		 soc->emi ? readl(soc->emi + 4) : 0,
  		 soc->emi ? readl(soc->emi + 8) : 0,
  		 soc->emi ? readl(soc->emi + 12) : 0);
@@ -1236,7 +1245,7 @@
  }
  
  /*
-@@ -476,6 +879,7 @@
+@@ -476,6 +879,7 @@ MODULE_PARM_DESC(allow_bad_cal, "Start the firmware even if the calibration was
  int mt7921_soc_load_firmware(struct mt792x_dev *dev)
  {
  	char manifest[64];
@@ -1244,7 +1253,7 @@
  	int ret, i;
  
  	mt7921_soc_read_manifest(dev, manifest, sizeof(manifest));
-@@ -500,14 +904,17 @@
+@@ -500,14 +904,17 @@ int mt7921_soc_load_firmware(struct mt792x_dev *dev)
  	 * running firmware does not take the PHY action command. The vendor's
  	 * caller drops the whole bring-up on a calibration it cannot use and
  	 * lets the reset start over, so a few tries here are the same thing
@@ -1264,7 +1273,7 @@
  	}
  	if (ret) {
  		if (!allow_bad_cal) {
-@@ -698,7 +1105,7 @@
+@@ -698,7 +1105,7 @@ int mt7921_soc_mcu_set_rx_filter(struct mt792x_dev *dev, u32 filter)
   * 970-989, include/wsys_cmd_handler_fw.h 2288-2301, Kbuild.6897:5-6)
   */
  #define MT7921_SOC_DBDC_AUTO_BAND	4
@@ -1273,7 +1282,7 @@
  #define MT7921_SOC_WTBL_RESERVED_ENTRY	0xff
  /* ENUM_PARAM_MEDIA_STATE */
  #define MT7921_SOC_MEDIA_CONNECTED	0
-@@ -714,12 +1121,18 @@
+@@ -714,12 +1121,18 @@ int mt7921_soc_mcu_set_rx_filter(struct mt792x_dev *dev, u32 filter)
   */
  #define MT7921_SOC_AUTH_OPEN		0	/* AUTH_MODE_OPEN */
  #define MT7921_SOC_AUTH_WPA2_PSK	7	/* AUTH_MODE_WPA2_PSK */
@@ -1293,7 +1302,7 @@
  #define MT7921_SOC_CH_REQ_JOIN		0
  #define MT7921_SOC_CH_REQ_ROC		1
  #define MT7921_SOC_CH_ACTION_REQUEST	0
-@@ -1142,6 +1555,11 @@
+@@ -1142,6 +1555,11 @@ static u8 mt7921_soc_cipher(u32 cipher)
   * of rConnSettings with the cipher of its key, and the two of a WPA2-PSK
   * connection are AUTH_MODE_WPA2_PSK with ENUM_ENCRYPTION3_ENABLED.
   * (vendor include/gl_cfg80211.h, wlan_lib.c rConnSettings.eAuthMode)
@@ -1305,7 +1314,7 @@
   */
  static bool mt7921_soc_key_sec(u32 cipher, u8 *auth, u8 *enc)
  {
-@@ -1156,12 +1574,18 @@
+@@ -1156,12 +1574,18 @@ static bool mt7921_soc_key_sec(u32 cipher, u8 *auth, u8 *enc)
  		*enc = MT7921_SOC_ENC_TKIP;
  		break;
  	case WLAN_CIPHER_SUITE_CCMP:
@@ -1325,7 +1334,7 @@
  		*enc = MT7921_SOC_ENC_GCMP;
  		break;
  	default:
-@@ -1196,7 +1620,7 @@
+@@ -1196,7 +1620,7 @@ int mt7921_soc_mcu_add_key(struct mt792x_dev *dev, struct ieee80211_vif *vif,
  		.key_id = key->keyidx,
  		.wlan_idx = wcid->idx,
  	};
@@ -1334,7 +1343,7 @@
  
  	if (cmd == SET_KEY && !req.cipher)
  		return -EOPNOTSUPP;
-@@ -1224,8 +1648,16 @@
+@@ -1224,8 +1648,16 @@ int mt7921_soc_mcu_add_key(struct mt792x_dev *dev, struct ieee80211_vif *vif,
  				 sizeof(req));
  	if (ret || cmd != SET_KEY || !req.key_type || !soc->bss_info_valid)
  		return ret;
@@ -1353,7 +1362,7 @@
  
  	/* The port opened with the BSS info of the association, before there
  	 * was a key, so the firmware still has it open. It drops what the
-@@ -1239,11 +1671,31 @@
+@@ -1239,11 +1671,31 @@ int mt7921_soc_mcu_add_key(struct mt792x_dev *dev, struct ieee80211_vif *vif,
  
  	ret = mt7921_soc_mcu_set(dev, MT7921_SOC_CMD_BSS_INFO, soc->bss_info,
  				 sizeof(soc->bss_info));
@@ -1389,7 +1398,7 @@
  }
  
  /**
-@@ -1318,6 +1770,11 @@
+@@ -1318,6 +1770,11 @@ static void mt7921_soc_bss_info_fill(struct mt792x_dev *dev,
  	/* The firmware's index of the record that belongs to the access point */
  	bss->sta_idx = bss->bss_idx;
  	bss->bmc_wlan_idx = MT792x_WTBL_RESERVED - bss->bss_idx;

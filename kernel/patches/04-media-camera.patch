@@ -1,3 +1,54 @@
+From 8a20aab92e85199665e907a3880e08028c278304 Mon Sep 17 00:00:00 2001
+From: OPD2407 Port <opd2407@localhost>
+Date: Fri, 11 Dec 2026 14:10:53 +0800
+Subject: [PATCH 04/25] media: add MT6897 camera support
+
+Add the HI846 sensor driver plus CAMSV, SENINF, camera IOMMU/SMI and ISP
+glue, and extend vcodec/vcp for the MT6897 encoder and decoder.
+
+Signed-off-by: OPD2407 Port <opd2407@localhost>
+---
+ drivers/media/i2c/hi846.c                     |  481 ++-
+ .../media/platform/mediatek/vcodec/Kconfig    |   26 +
+ .../media/platform/mediatek/vcodec/Makefile   |    1 +
+ .../platform/mediatek/vcodec/vcp/Makefile     |    5 +
+ .../mediatek/vcodec/vcp/mtk_vcp_vdec.c        | 1132 +++++
+ .../mediatek/vcodec/vcp/mtk_vcp_vdec.h        |   68 +
+ .../mediatek/vcodec/vcp/mtk_vcp_vdec_abi.h    |  271 ++
+ .../vcodec/vcp/mtk_vcp_vdec_bitstream.h       | 1006 +++++
+ .../mediatek/vcodec/vcp/mtk_vcp_vdec_drv.c    | 3662 +++++++++++++++++
+ .../mediatek/vcodec/vcp/mtk_vcp_vdec_hw.c     |  640 +++
+ .../mediatek/vcodec/vcp/mtk_vcp_vdec_hw.h     |   38 +
+ .../mediatek/vcodec/vcp/mtk_vcp_venc.c        | 1332 ++++++
+ .../mediatek/vcodec/vcp/mtk_vcp_venc.h        |  138 +
+ .../mediatek/vcodec/vcp/mtk_vcp_venc_abi.h    |  173 +
+ .../mediatek/vcodec/vcp/mtk_vcp_venc_dma.c    |  483 +++
+ .../mediatek/vcodec/vcp/mtk_vcp_venc_dma.h    |   76 +
+ .../mediatek/vcodec/vcp/mtk_vcp_venc_hw.c     |  953 +++++
+ .../mediatek/vcodec/vcp/mtk_vcp_venc_hw.h     |   20 +
+ .../mediatek/vcodec/vcp/mtk_vcp_venc_layout.h |  136 +
+ .../vcodec/vcp/mtk_vcp_vp9_bitstream.h        |  125 +
+ 20 files changed, 10734 insertions(+), 32 deletions(-)
+ create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/Makefile
+ create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec.c
+ create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec.h
+ create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_abi.h
+ create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_bitstream.h
+ create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_drv.c
+ create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_hw.c
+ create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_hw.h
+ create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc.c
+ create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc.h
+ create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_abi.h
+ create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_dma.c
+ create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_dma.h
+ create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hw.c
+ create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hw.h
+ create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_layout.h
+ create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vp9_bitstream.h
+
+diff --git a/drivers/media/i2c/hi846.c b/drivers/media/i2c/hi846.c
+index a3f77b843..7ade2beaf 100644
 --- a/drivers/media/i2c/hi846.c
 +++ b/drivers/media/i2c/hi846.c
 @@ -6,18 +6,39 @@
@@ -41,7 +92,7 @@
  /* Frame length lines / vertical timings */
  #define HI846_REG_FLL			0x0006
  #define HI846_FLL_MAX			0xffff
-@@ -386,7 +407,13 @@
+@@ -386,7 +407,13 @@ static const struct hi846_reg hi846_init_2lane[] = {
  	{HI846_REG_UNKNOWN_005C,		0x2101},
  	{HI846_REG_FLL,				0x09de},
  	{HI846_REG_LLP,				0x0ed8},
@@ -56,7 +107,7 @@
  	{HI846_REG_BINNING_MODE,		0x0022},
  	{HI846_REG_HBIN_MODE,			0x0000},
  	{HI846_REG_UNKNOWN_0A24,		0x0000},
-@@ -760,7 +787,7 @@
+@@ -760,7 +787,7 @@ static const struct hi846_reg hi846_init_4lane[] = {
  	{0x005c, 0x2101},
  	{0x0006, 0x09de},
  	{0x0008, 0x0ed8},
@@ -65,7 +116,7 @@
  	{0x000c, 0x0022},
  	{0x0a22, 0x0000},
  	{0x0a24, 0x0000},
-@@ -958,6 +985,26 @@
+@@ -958,6 +985,26 @@ static const struct hi846_reg mode_1280x720_mipi_4lane[] = {
  	{HI846_REG_TG_ENABLE,			0x0100},
  };
  
@@ -92,7 +143,7 @@
  static const struct hi846_reg mode_1632x1224_config[] = {
  	{HI846_REG_MODE_SELECT,			0x0000},
  	{HI846_REG_Y_ODD_INC_FOBP,		0x3311},
-@@ -1027,6 +1074,63 @@
+@@ -1027,6 +1074,63 @@ static const struct hi846_reg mode_1632x1224_mipi_4lane[] = {
  	{HI846_REG_TG_ENABLE,			0x0100},
  };
  
@@ -156,7 +207,7 @@
  static const char * const hi846_test_pattern_menu[] = {
  	"Disabled",
  	"Solid Colour",
-@@ -1042,9 +1146,11 @@
+@@ -1042,9 +1146,11 @@ static const char * const hi846_test_pattern_menu[] = {
  
  #define FREQ_INDEX_640	0
  #define FREQ_INDEX_1280	1
@@ -168,7 +219,7 @@
  };
  
  static const struct hi846_reg_list hi846_init_regs_list_2lane = {
-@@ -1134,6 +1240,31 @@
+@@ -1134,6 +1240,31 @@ static const struct hi846_mode supported_modes[] = {
  			.width = 1632 * 2,
  			.height = 1224 * 2,
  		},
@@ -200,7 +251,7 @@
  	}
  };
  
-@@ -1150,6 +1281,123 @@
+@@ -1150,6 +1281,123 @@ static const char * const hi846_supply_names[] = {
  
  #define HI846_NUM_SUPPLIES ARRAY_SIZE(hi846_supply_names)
  
@@ -324,7 +375,7 @@
  struct hi846 {
  	struct gpio_desc *rst_gpio;
  	struct gpio_desc *shutdown_gpio;
-@@ -1170,6 +1418,7 @@
+@@ -1170,6 +1418,7 @@ struct hi846 {
  	struct mutex mutex; /* protect cur_mode, streaming and chip access */
  	const struct hi846_mode *cur_mode;
  	bool streaming;
@@ -332,7 +383,7 @@
  };
  
  static inline struct hi846 *to_hi846(struct v4l2_subdev *sd)
-@@ -1354,9 +1603,17 @@
+@@ -1354,9 +1603,17 @@ static int hi846_set_ctrl(struct v4l2_ctrl *ctrl)
  	}
  
  	ret = pm_runtime_get_if_in_use(&client->dev);
@@ -351,7 +402,7 @@
  	switch (ctrl->id) {
  	case V4L2_CID_ANALOGUE_GAIN:
  		ret = hi846_write_reg(hi846, HI846_REG_ANALOG_GAIN, ctrl->val);
-@@ -1396,7 +1653,7 @@
+@@ -1396,7 +1653,7 @@ static int hi846_set_ctrl(struct v4l2_ctrl *ctrl)
  		break;
  
  	default:
@@ -360,7 +411,7 @@
  		break;
  	}
  
-@@ -1416,6 +1673,7 @@
+@@ -1416,6 +1673,7 @@ static int hi846_init_controls(struct hi846 *hi846)
  	int ret;
  	struct i2c_client *client = v4l2_get_subdevdata(&hi846->sd);
  	struct v4l2_fwnode_device_properties props;
@@ -368,7 +419,7 @@
  
  	ctrl_hdlr = &hi846->ctrl_handler;
  	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 10);
-@@ -1470,6 +1728,25 @@
+@@ -1470,6 +1728,25 @@ static int hi846_init_controls(struct hi846 *hi846)
  				     V4L2_CID_TEST_PATTERN,
  				     ARRAY_SIZE(hi846_test_pattern_menu) - 1,
  				     0, 0, hi846_test_pattern_menu);
@@ -394,7 +445,7 @@
  	if (ctrl_hdlr->error) {
  		dev_err(&client->dev, "v4l ctrl handler error: %d\n",
  			ctrl_hdlr->error);
-@@ -1525,6 +1802,60 @@
+@@ -1525,6 +1802,60 @@ static int hi846_set_video_mode(struct hi846 *hi846, int fps)
  	return ret;
  }
  
@@ -455,7 +506,7 @@
  static int hi846_start_streaming(struct hi846 *hi846)
  {
  	struct i2c_client *client = v4l2_get_subdevdata(&hi846->sd);
-@@ -1557,6 +1888,21 @@
+@@ -1557,6 +1888,21 @@ static int hi846_start_streaming(struct hi846 *hi846)
  		return ret;
  	}
  
@@ -477,7 +528,7 @@
  	hi846_set_video_mode(hi846, hi846->cur_mode->fps);
  
  	ret = __v4l2_ctrl_handler_setup(hi846->sd.ctrl_handler);
-@@ -1577,6 +1923,9 @@
+@@ -1577,6 +1923,9 @@ static int hi846_start_streaming(struct hi846 *hi846)
  	if (!(val & BIT(2)))
  		dev_info(&client->dev, "visible pixel width and height is 0\n");
  
@@ -487,7 +538,7 @@
  	ret = hi846_write_reg(hi846, HI846_REG_MODE_SELECT,
  			      HI846_MODE_STREAMING);
  	if (ret) {
-@@ -1584,6 +1933,12 @@
+@@ -1584,6 +1933,12 @@ static int hi846_start_streaming(struct hi846 *hi846)
  		return ret;
  	}
  
@@ -500,7 +551,7 @@
  	hi846->streaming = 1;
  
  	dev_dbg(&client->dev, "%s: started streaming successfully\n", __func__);
-@@ -1630,11 +1985,38 @@
+@@ -1630,11 +1985,38 @@ static int hi846_set_stream(struct v4l2_subdev *sd, int enable)
  
  static int hi846_power_on(struct hi846 *hi846)
  {
@@ -543,7 +594,7 @@
  
  	ret = clk_prepare_enable(hi846->clock);
  	if (ret < 0)
-@@ -1643,22 +2025,28 @@
+@@ -1643,22 +2025,28 @@ static int hi846_power_on(struct hi846 *hi846)
  	if (hi846->shutdown_gpio)
  		gpiod_set_value_cansleep(hi846->shutdown_gpio, 0);
  
@@ -576,7 +627,7 @@
  	if (hi846->rst_gpio)
  		gpiod_set_value_cansleep(hi846->rst_gpio, 1);
  
-@@ -1666,7 +2054,20 @@
+@@ -1666,7 +2054,20 @@ static int hi846_power_off(struct hi846 *hi846)
  		gpiod_set_value_cansleep(hi846->shutdown_gpio, 1);
  
  	clk_disable_unprepare(hi846->clock);
@@ -598,7 +649,7 @@
  }
  
  static int __maybe_unused hi846_suspend(struct device *dev)
-@@ -1695,6 +2096,7 @@
+@@ -1695,6 +2096,7 @@ static int hi846_set_format(struct v4l2_subdev *sd,
  	struct v4l2_mbus_framefmt *mf = &format->format;
  	struct i2c_client *client = v4l2_get_subdevdata(sd);
  	const struct hi846_datafmt *fmt = hi846_find_datafmt(mf->code);
@@ -606,7 +657,7 @@
  	u32 tgt_fps;
  	s32 vblank_def, h_blank;
  
-@@ -1709,33 +2111,41 @@
+@@ -1709,33 +2111,41 @@ static int hi846_set_format(struct v4l2_subdev *sd,
  		return 0;
  	}
  
@@ -662,7 +713,7 @@
  	dev_dbg(&client->dev, "%s: found mode: %dx%d\n", __func__,
  		hi846->cur_mode->width, hi846->cur_mode->height);
  
-@@ -1945,8 +2355,8 @@
+@@ -1945,8 +2355,8 @@ static int hi846_identify_module(struct hi846 *hi846)
  	return 0;
  }
  
@@ -673,7 +724,7 @@
  {
  	const s64 *freqs = hi846_link_freqs;
  	int freqs_count = ARRAY_SIZE(hi846_link_freqs);
-@@ -1956,8 +2366,15 @@
+@@ -1956,8 +2366,15 @@ static s64 hi846_check_link_freqs(struct hi846 *hi846,
  		for (j = 0; j < ep->nr_of_link_frequencies; j++)
  			if (freqs[i] == ep->link_frequencies[j])
  				break;
@@ -690,7 +741,7 @@
  	}
  
  	return 0;
-@@ -2003,7 +2420,7 @@
+@@ -2003,7 +2420,7 @@ static int hi846_parse_dt(struct hi846 *hi846, struct device *dev)
  	}
  
  	/* Check that link frequences for all the modes are in device tree */
@@ -699,6 +750,8 @@
  	if (fq) {
  		dev_err(dev, "Link frequency of %lld is not supported\n", fq);
  		ret = -EINVAL;
+diff --git a/drivers/media/platform/mediatek/vcodec/Kconfig b/drivers/media/platform/mediatek/vcodec/Kconfig
+index bc8292232..4ba1b7ed3 100644
 --- a/drivers/media/platform/mediatek/vcodec/Kconfig
 +++ b/drivers/media/platform/mediatek/vcodec/Kconfig
 @@ -1,4 +1,30 @@
@@ -732,6 +785,8 @@
  config VIDEO_MEDIATEK_VCODEC_SCP
  	bool
  
+diff --git a/drivers/media/platform/mediatek/vcodec/Makefile b/drivers/media/platform/mediatek/vcodec/Makefile
+index 014abbfbd..01b3c26a7 100644
 --- a/drivers/media/platform/mediatek/vcodec/Makefile
 +++ b/drivers/media/platform/mediatek/vcodec/Makefile
 @@ -3,3 +3,4 @@
@@ -739,7 +794,10 @@
  obj-y += encoder/
  obj-y += decoder/
 +obj-y += vcp/
---- a/drivers/media/platform/mediatek/vcodec/vcp/Makefile
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/Makefile b/drivers/media/platform/mediatek/vcodec/vcp/Makefile
+new file mode 100644
+index 000000000..7678a27cd
+--- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/Makefile
 @@ -0,0 +1,5 @@
 +# SPDX-License-Identifier: GPL-2.0-only
@@ -747,6 +805,9 @@
 +mtk-vcp-venc-y := mtk_vcp_venc.o mtk_vcp_venc_hw.o mtk_vcp_venc_dma.o
 +obj-$(CONFIG_VIDEO_MEDIATEK_VCP_DEC) += mtk-vcp-vdec.o
 +mtk-vcp-vdec-y := mtk_vcp_vdec.o mtk_vcp_vdec_hw.o mtk_vcp_vdec_drv.o
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec.c b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec.c
+new file mode 100644
+index 000000000..81a330c7e
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec.c
 @@ -0,0 +1,1132 @@
@@ -1882,7 +1943,10 @@
 +
 +MODULE_LICENSE("GPL");
 +MODULE_DESCRIPTION("MediaTek MT6895 VCP decoder protocol");
---- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec.h
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec.h b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec.h
+new file mode 100644
+index 000000000..2a2de3019
+--- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec.h
 @@ -0,0 +1,68 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
@@ -1953,7 +2017,10 @@
 +/* after_reset additionally requires the caller to have quiesced VDEC DMA. */
 +int mtk_vcp_vdec_destroy(struct mtk_vcp_vdec *dec, bool after_reset);
 +#endif
---- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_abi.h
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_abi.h b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_abi.h
+new file mode 100644
+index 000000000..aa57ed7e6
+--- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_abi.h
 @@ -0,0 +1,271 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
@@ -2227,7 +2294,10 @@
 +static_assert(sizeof(struct vcp_vdec_mem_op) == 64);
 +
 +#endif
---- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_bitstream.h
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_bitstream.h b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_bitstream.h
+new file mode 100644
+index 000000000..fd720bc32
+--- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_bitstream.h
 @@ -0,0 +1,1006 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
@@ -3236,6 +3306,9 @@
 +}
 +
 +#endif
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_drv.c b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_drv.c
+new file mode 100644
+index 000000000..13db9d55f
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_drv.c
 @@ -0,0 +1,3662 @@
@@ -6901,7 +6974,10 @@
 +MODULE_LICENSE("GPL");
 +MODULE_IMPORT_NS("DMA_BUF");
 +MODULE_DESCRIPTION("MediaTek MT6895 VCP stateful V4L2 decoder");
---- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_hw.c
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_hw.c b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_hw.c
+new file mode 100644
+index 000000000..03a1278d7
+--- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_hw.c
 @@ -0,0 +1,640 @@
 +// SPDX-License-Identifier: GPL-2.0-only
@@ -7544,7 +7620,10 @@
 +	}
 +	return hw;
 +}
---- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_hw.h
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_hw.h b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_hw.h
+new file mode 100644
+index 000000000..965cf3250
+--- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_hw.h
 @@ -0,0 +1,38 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
@@ -7585,7 +7664,10 @@
 + */
 +int mtk_vcp_vdec_hw_stop(struct mtk_vcp_vdec_hw *hw);
 +#endif
---- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc.c
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc.c b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc.c
+new file mode 100644
+index 000000000..eadb1a2ea
+--- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc.c
 @@ -0,0 +1,1332 @@
 +// SPDX-License-Identifier: GPL-2.0-only
@@ -8920,7 +9002,10 @@
 +
 +MODULE_DESCRIPTION("MT6895 VCP vendor encoder protocol");
 +MODULE_LICENSE("GPL");
---- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc.h
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc.h b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc.h
+new file mode 100644
+index 000000000..2589e607e
+--- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc.h
 @@ -0,0 +1,138 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
@@ -9061,7 +9146,10 @@
 +int mtk_vcp_venc_free(struct mtk_vcp_venc_inst *inst, bool after_reset);
 +
 +#endif
---- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_abi.h
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_abi.h b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_abi.h
+new file mode 100644
+index 000000000..164b42d95
+--- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_abi.h
 @@ -0,0 +1,173 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
@@ -9237,7 +9325,10 @@
 +static_assert(sizeof(struct vcp_venc_frame_sizes) == 36);
 +
 +#endif
---- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_dma.c
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_dma.c b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_dma.c
+new file mode 100644
+index 000000000..6ec35f91b
+--- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_dma.c
 @@ -0,0 +1,483 @@
 +// SPDX-License-Identifier: GPL-2.0-only
@@ -9723,7 +9814,10 @@
 +}
 +
 +MODULE_IMPORT_NS("DMA_BUF");
---- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_dma.h
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_dma.h b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_dma.h
+new file mode 100644
+index 000000000..963e67467
+--- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_dma.h
 @@ -0,0 +1,76 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
@@ -9802,7 +9896,10 @@
 +void vcp_venc_dma_release(struct vcp_venc_dma_buffer *buffer);
 +
 +#endif
---- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hw.c
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hw.c b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hw.c
+new file mode 100644
+index 000000000..63f938421
+--- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hw.c
 @@ -0,0 +1,953 @@
 +// SPDX-License-Identifier: GPL-2.0-only
@@ -10758,7 +10855,10 @@
 +	return hw;
 +}
 +EXPORT_SYMBOL_GPL(mtk_vcp_venc_hw_create);
---- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hw.h
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hw.h b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hw.h
+new file mode 100644
+index 000000000..c903812b7
+--- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hw.h
 @@ -0,0 +1,20 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
@@ -10781,7 +10881,10 @@
 +int mtk_vcp_venc_hw_quiesce(struct mtk_vcp_venc_hw *hw);
 +
 +#endif
---- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_layout.h
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_layout.h b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_layout.h
+new file mode 100644
+index 000000000..f4154ffe7
+--- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_layout.h
 @@ -0,0 +1,136 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
@@ -10920,7 +11023,10 @@
 +}
 +
 +#endif
---- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vp9_bitstream.h
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vp9_bitstream.h b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vp9_bitstream.h
+new file mode 100644
+index 000000000..0f8268e4a
+--- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vp9_bitstream.h
 @@ -0,0 +1,125 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */

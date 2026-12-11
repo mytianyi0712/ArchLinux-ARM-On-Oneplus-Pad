@@ -1,13 +1,21 @@
-# OPD2407 Linux 7.3.4 patch series: 19-dvfsrc-regulator-mt6897
-#
-# MT6897's DVFSRC VCORE rail has six voltages, 575/600/650/725/750/800 mV.
-# The vendor regulator child is matched through the parent's compatible; the
-# mainline regulator driver matches the child's own compatible instead, so
-# reuse the mt6893 flow with a MT6897 table and match entry.  Only the VCORE
-# rail exists on this SoC (no VSCP).
+From 9076936bf3fa4399f7deff164cd1a3e3f961aafe Mon Sep 17 00:00:00 2001
+From: OPD2407 Port <opd2407@localhost>
+Date: Fri, 11 Dec 2026 14:10:56 +0800
+Subject: [PATCH 20/25] regulator: mtk-dvfsrc: add MT6897 regulators
+
+Describe the VCORE/VCORE_SSHUB/VGPU regulators driven through DVFSRC on
+MT6897.
+
+Signed-off-by: OPD2407 Port <opd2407@localhost>
+---
+ drivers/regulator/mtk-dvfsrc-regulator.c | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/drivers/regulator/mtk-dvfsrc-regulator.c b/drivers/regulator/mtk-dvfsrc-regulator.c
+index c0c9a6751..b8769d129 100644
 --- a/drivers/regulator/mtk-dvfsrc-regulator.c
 +++ b/drivers/regulator/mtk-dvfsrc-regulator.c
-@@ -184,6 +184,24 @@
+@@ -184,6 +184,24 @@ static const struct dvfsrc_regulator_pdata mt8196_data = {
  	.size = ARRAY_SIZE(mt8196_regulators),
  };
  
@@ -32,7 +40,7 @@
  static int dvfsrc_vcore_regulator_probe(struct platform_device *pdev)
  {
  	struct regulator_config config = { .dev = &pdev->dev };
-@@ -214,6 +232,7 @@
+@@ -214,6 +232,7 @@ static const struct of_device_id mtk_dvfsrc_regulator_match[] = {
  	{ .compatible = "mediatek,mt8192-dvfsrc-regulator", .data = &mt6873_data },
  	{ .compatible = "mediatek,mt8195-dvfsrc-regulator", .data = &mt8195_data },
  	{ .compatible = "mediatek,mt8196-dvfsrc-regulator", .data = &mt8196_data },

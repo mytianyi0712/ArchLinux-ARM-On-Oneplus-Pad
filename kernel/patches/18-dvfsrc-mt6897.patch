@@ -1,21 +1,21 @@
-# OPD2407 Linux 7.3.4 patch series: 18-dvfsrc-mt6897
-#
-# MT6897 uses the MT6983-series DVFSRC register layout, not the MT8196 v4
-# layout that the mainline driver defaults to.  The node has no clocks and no
-# power domains; the second "spm" reg in the vendor DTS overlaps the scpsys
-# syscon at 0x1c001000, so only the register window at 0x1c00f000 is mapped.
-#
-# The vendor driver only sends DVFSRC_INIT in probe and keeps the high-OPP
-# lock; it releases it from late_initcall after regulator/ICC/devfreq
-# consumers exist.  Starting DVFSRC from the parent probe on a system with no
-# voters lets it fall to the lowest OPP and hard-resets this board (verified
-# 2026-12-06).  This initial version therefore stays INIT-only.  The OPP
-# tables, v2/v1 accessors and the MT6983 register subset come from the vendor
-# 6.1 kernel; the v4-only TARGET_GEAR/GEAR_INFO/SW_EMI_BW registers do not
-# exist on MT6897 and must not be used.
+From a94454453219b25c172e27bbce5cca752eac433f Mon Sep 17 00:00:00 2001
+From: OPD2407 Port <opd2407@localhost>
+Date: Fri, 11 Dec 2026 14:10:55 +0800
+Subject: [PATCH 19/25] soc: mediatek: dvfsrc: add MT6897 support
+
+Add the MT6983-style register set and OPP description MT6897 uses, with an
+optional no_start mode.
+
+Signed-off-by: OPD2407 Port <opd2407@localhost>
+---
+ drivers/soc/mediatek/mtk-dvfsrc.c | 216 +++++++++++++++++++++++++++++-
+ 1 file changed, 214 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/soc/mediatek/mtk-dvfsrc.c b/drivers/soc/mediatek/mtk-dvfsrc.c
+index e8cdee8ae..3b375ad7d 100644
 --- a/drivers/soc/mediatek/mtk-dvfsrc.c
 +++ b/drivers/soc/mediatek/mtk-dvfsrc.c
-@@ -92,6 +92,8 @@
+@@ -92,6 +92,8 @@ struct dvfsrc_soc_data {
  	const u8 *bw_units;
  	const bool has_emi_ddr;
  	const struct dvfsrc_opp_desc *opps_desc;
@@ -24,7 +24,7 @@
  	u32 (*calc_dram_bw)(struct mtk_dvfsrc *dvfsrc, enum mtk_dvfsrc_bw_type type, u64 bw);
  	u32 (*get_target_level)(struct mtk_dvfsrc *dvfsrc);
  	u32 (*get_current_level)(struct mtk_dvfsrc *dvfsrc);
-@@ -185,6 +187,18 @@
+@@ -185,6 +187,18 @@ static const int dvfsrc_mt8196_regs[] = {
  	[DVFSRC_GEAR_INFO_H] = 0x6b0,
  };
  
@@ -43,7 +43,7 @@
  static const struct dvfsrc_opp *dvfsrc_get_current_opp(struct mtk_dvfsrc *dvfsrc)
  {
  	u32 level = dvfsrc->dvd->get_current_level(dvfsrc);
-@@ -664,7 +678,7 @@
+@@ -664,7 +678,7 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
  	if (IS_ERR(dvfsrc->regs))
  		return PTR_ERR(dvfsrc->regs);
  
@@ -52,7 +52,7 @@
  	if (IS_ERR(dvfsrc->clk))
  		return dev_err_probe(&pdev->dev, PTR_ERR(dvfsrc->clk),
  				     "Couldn't get and enable DVFSRC clock\n");
-@@ -678,6 +692,12 @@
+@@ -678,6 +692,12 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
  	dev_dbg(&pdev->dev, "DRAM Type: %d\n", dvfsrc->dram_type);
  
  	/* Newer versions of the DVFSRC MCU have pre-programmed gear tables */
@@ -65,7 +65,7 @@
  	if (dvfsrc->dvd->get_hw_opps) {
  		ret = dvfsrc->dvd->get_hw_opps(dvfsrc);
  		if (ret)
-@@ -685,13 +705,25 @@
+@@ -685,13 +705,25 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
  	} else {
  		dvfsrc->curr_opps = &dvfsrc->dvd->opps_desc[dvfsrc->dram_type];
  	}
@@ -92,7 +92,7 @@
  	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_START,
  		      0, 0, 0, 0, 0, 0, &ares);
  	if (ares.a0 & BIT(0))
-@@ -855,11 +887,191 @@
+@@ -855,11 +887,191 @@ static const struct dvfsrc_soc_data mt8196_data = {
  	.bw_min_constraints = dvfsrc_bw_min_constr_none,
  };
  

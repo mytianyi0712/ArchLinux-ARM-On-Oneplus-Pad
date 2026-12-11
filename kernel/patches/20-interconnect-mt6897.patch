@@ -1,13 +1,18 @@
-# OPD2407 Linux 7.3.4 patch series: 20-interconnect-mt6897
-#
-# MT6897's EMI interconnect topology matches the mainline MT8196 driver
-# (same master/slave set and link graph), but the vendor 6.1 kernel exposes
-# it through the mt6873-emi binding, whose numeric IDs differ.  Until a
-# vendor-ID remap is needed, bind the existing MT8196 provider to the MT6897
-# compatible and let MT6897 consumers use the MT8196 IDs.
-#
-# Also fix the Makefile guard: mt8196.o was keyed on MT8195, so enabling only
-# INTERCONNECT_MTK_MT8196 silently built no provider.
+From ba7bec1ca733ca562b15206928a62574374ea49f Mon Sep 17 00:00:00 2001
+From: OPD2407 Port <opd2407@localhost>
+Date: Fri, 11 Dec 2026 14:10:56 +0800
+Subject: [PATCH 21/25] interconnect: mediatek: add MT6897 provider
+
+Add the mt8196-style interconnect provider for MT6897.
+
+Signed-off-by: OPD2407 Port <opd2407@localhost>
+---
+ drivers/interconnect/mediatek/Makefile | 2 +-
+ drivers/interconnect/mediatek/mt8196.c | 7 +++++++
+ 2 files changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/interconnect/mediatek/Makefile b/drivers/interconnect/mediatek/Makefile
+index 6bd656668..64170ab16 100644
 --- a/drivers/interconnect/mediatek/Makefile
 +++ b/drivers/interconnect/mediatek/Makefile
 @@ -3,4 +3,4 @@
@@ -16,9 +21,11 @@
  obj-$(CONFIG_INTERCONNECT_MTK_MT8195) += mt8195.o
 -obj-$(CONFIG_INTERCONNECT_MTK_MT8195) += mt8196.o
 +obj-$(CONFIG_INTERCONNECT_MTK_MT8196) += mt8196.o
+diff --git a/drivers/interconnect/mediatek/mt8196.c b/drivers/interconnect/mediatek/mt8196.c
+index df5a975f0..c76853957 100644
 --- a/drivers/interconnect/mediatek/mt8196.c
 +++ b/drivers/interconnect/mediatek/mt8196.c
-@@ -361,6 +361,13 @@
+@@ -361,6 +361,13 @@ static struct mtk_icc_desc mt8196_emi_icc = {
  
  static const struct of_device_id mtk_mt8196_emi_icc_of_match[] = {
  	{ .compatible = "mediatek,mt8196-emi", .data = &mt8196_emi_icc },

@@ -1,8 +1,42 @@
-# OPD2407 Linux 7.3.4 patch series: 05-net-wireless
-# Generated from the r206 kernel tree (2026-11-28).
+From 00592521bc67ea5e9f7414bfb4cda1e8efe323fe Mon Sep 17 00:00:00 2001
+From: OPD2407 Port <opd2407@localhost>
+Date: Fri, 11 Dec 2026 14:10:53 +0800
+Subject: [PATCH 05/25] wifi: mt7921: add MT6897 (mt7921soc) support
+
+Add the mt7921soc legacy CE command layer, scan timeout recovery, A-MSDU/BA
+handling, 160 MHz support and the throughput fixes needed on MT6897.
+
+Signed-off-by: OPD2407 Port <opd2407@localhost>
+---
+ drivers/net/wireless/mediatek/mt76/mac80211.c |   11 +
+ .../net/wireless/mediatek/mt76/mt7921/Kconfig |   14 +
+ .../wireless/mediatek/mt76/mt7921/Makefile    |    2 +
+ .../net/wireless/mediatek/mt76/mt7921/init.c  |  101 +-
+ .../net/wireless/mediatek/mt76/mt7921/mac.c   |  123 +-
+ .../net/wireless/mediatek/mt76/mt7921/main.c  |   45 +-
+ .../net/wireless/mediatek/mt76/mt7921/mcu.c   |   53 +-
+ .../wireless/mediatek/mt76/mt7921/pci_mac.c   |   48 -
+ .../net/wireless/mediatek/mt76/mt7921/soc.c   | 1950 +++++++++++++++++
+ .../net/wireless/mediatek/mt76/mt7921/soc.h   |  134 ++
+ .../wireless/mediatek/mt76/mt7921/soc_dma.c   |  443 ++++
+ .../wireless/mediatek/mt76/mt7921/soc_main.c  |  441 ++++
+ .../wireless/mediatek/mt76/mt7921/soc_mcu.c   | 1812 +++++++++++++++
+ drivers/net/wireless/mediatek/mt76/mt792x.h   |   27 +
+ .../net/wireless/mediatek/mt76/mt792x_core.c  |    7 +-
+ .../net/wireless/mediatek/mt76/mt792x_dma.c   |   16 +-
+ .../net/wireless/mediatek/mt76/mt792x_mac.c   |    2 +
+ 17 files changed, 5142 insertions(+), 87 deletions(-)
+ create mode 100644 drivers/net/wireless/mediatek/mt76/mt7921/soc.c
+ create mode 100644 drivers/net/wireless/mediatek/mt76/mt7921/soc.h
+ create mode 100644 drivers/net/wireless/mediatek/mt76/mt7921/soc_dma.c
+ create mode 100644 drivers/net/wireless/mediatek/mt76/mt7921/soc_main.c
+ create mode 100644 drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c
+
+diff --git a/drivers/net/wireless/mediatek/mt76/mac80211.c b/drivers/net/wireless/mediatek/mt76/mac80211.c
+index 3467eb6ce..0c6a36e80 100644
 --- a/drivers/net/wireless/mediatek/mt76/mac80211.c
 +++ b/drivers/net/wireless/mediatek/mt76/mac80211.c
-@@ -1552,8 +1552,11 @@
+@@ -1552,8 +1552,11 @@ void mt76_rx_complete(struct mt76_dev *dev, struct sk_buff_head *frames,
  	spin_lock(&dev->rx_lock);
  	while ((skb = __skb_dequeue(frames)) != NULL) {
  		struct sk_buff *nskb = skb_shinfo(skb)->frag_list;
@@ -14,7 +48,7 @@
  		skb_shinfo(skb)->frag_list = NULL;
  		mt76_rx_convert(dev, skb, &hw, &sta);
  		ieee80211_rx_list(hw, sta, skb, &list);
-@@ -1564,6 +1567,14 @@
+@@ -1564,6 +1567,14 @@ void mt76_rx_complete(struct mt76_dev *dev, struct sk_buff_head *frames,
  			nskb = nskb->next;
  			skb->next = NULL;
  
@@ -29,9 +63,11 @@
  			mt76_rx_convert(dev, skb, &hw, &sta);
  			ieee80211_rx_list(hw, sta, skb, &list);
  		}
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/Kconfig b/drivers/net/wireless/mediatek/mt76/mt7921/Kconfig
+index 37b5f46e7..bf814c5aa 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7921/Kconfig
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/Kconfig
-@@ -14,6 +14,20 @@
+@@ -14,6 +14,20 @@ config MT7921E
  
  	  To compile this driver as a module, choose M here.
  
@@ -52,6 +88,8 @@
  config MT7921S
  	tristate "MediaTek MT7921S (SDIO) support"
  	select MT76_SDIO
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/Makefile b/drivers/net/wireless/mediatek/mt76/mt7921/Makefile
+index 3ef7c9c45..00dfa88e5 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7921/Makefile
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/Makefile
 @@ -2,11 +2,13 @@
@@ -68,6 +106,8 @@
 +mt7921soc-y := soc.o soc_dma.o soc_mcu.o soc_main.o
  mt7921s-y := sdio.o sdio_mac.o sdio_mcu.o
  mt7921u-y := usb.o
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/init.c b/drivers/net/wireless/mediatek/mt76/mt7921/init.c
+index 49be2fa4e..8cf468ed8 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7921/init.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/init.c
 @@ -4,6 +4,7 @@
@@ -78,7 +118,7 @@
  #include <linux/thermal.h>
  #include <linux/firmware.h>
  #include "mt7921.h"
-@@ -88,7 +89,8 @@
+@@ -88,7 +89,8 @@ static int __mt7921_init_hardware(struct mt792x_dev *dev)
  	/* force firmware operation mode into normal state,
  	 * which should be set before firmware download stage.
  	 */
@@ -88,7 +128,7 @@
  	ret = mt792x_mcu_init(dev);
  	if (ret)
  		goto out;
-@@ -108,19 +110,30 @@
+@@ -108,19 +110,30 @@ static int __mt7921_init_hardware(struct mt792x_dev *dev)
  
  static int mt7921_init_hardware(struct mt792x_dev *dev)
  {
@@ -123,7 +163,7 @@
  		dev_err(dev->mt76.dev, "hardware init failed\n");
  		return ret;
  	}
-@@ -128,6 +141,37 @@
+@@ -128,6 +141,37 @@ static int mt7921_init_hardware(struct mt792x_dev *dev)
  	return 0;
  }
  
@@ -161,7 +201,7 @@
  static void mt7921_init_work(struct work_struct *work)
  {
  	struct mt792x_dev *dev = container_of(work, struct mt792x_dev,
-@@ -135,8 +179,31 @@
+@@ -135,8 +179,31 @@ static void mt7921_init_work(struct work_struct *work)
  	int ret;
  
  	ret = mt7921_init_hardware(dev);
@@ -194,7 +234,7 @@
  
  	mt76_set_stream_caps(&dev->mphy, true);
  	mt7921_set_stream_he_caps(&dev->phy);
-@@ -149,6 +216,15 @@
+@@ -149,6 +216,15 @@ static void mt7921_init_work(struct work_struct *work)
  		return;
  	}
  
@@ -210,7 +250,7 @@
  	ret = mt7921_init_debugfs(dev);
  	if (ret) {
  		dev_err(dev->mt76.dev, "register debugfs failed\n");
-@@ -161,9 +237,6 @@
+@@ -161,9 +237,6 @@ static void mt7921_init_work(struct work_struct *work)
  		return;
  	}
  
@@ -220,7 +260,7 @@
  	mt76_connac_mcu_set_deep_sleep(&dev->mt76, dev->pm.ds_enable);
  }
  
-@@ -208,7 +281,8 @@
+@@ -208,7 +281,8 @@ int mt7921_register_device(struct mt792x_dev *dev)
  	dev->pm.stats.last_doze_event = jiffies;
  
  	if (!mt76_is_usb(&dev->mt76) &&
@@ -230,7 +270,7 @@
  		dev->pm.enable_user = true;
  		dev->pm.enable = true;
  		dev->pm.ds_enable_user = true;
-@@ -228,6 +302,13 @@
+@@ -228,6 +302,13 @@ int mt7921_register_device(struct mt792x_dev *dev)
  	if (ret)
  		return ret;
  
@@ -244,9 +284,11 @@
  	hw->wiphy->reg_notifier = mt7921_regd_notifier;
  	dev->mphy.sband_2g.sband.ht_cap.cap |=
  			IEEE80211_HT_CAP_LDPC_CODING |
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/mac.c b/drivers/net/wireless/mediatek/mt76/mt7921/mac.c
+index ad1352ddf..e6451c13a 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7921/mac.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/mac.c
-@@ -329,6 +329,8 @@
+@@ -329,6 +329,8 @@ mt7921_mac_fill_rx(struct mt792x_dev *dev, struct sk_buff *skb)
  	/* RXD Group 3 - P-RXV */
  	if (rxd1 & MT_RXD1_NORMAL_GROUP_3) {
  		u32 v0, v1;
@@ -255,7 +297,7 @@
  		int ret;
  
  		rxv = rxd;
-@@ -363,20 +365,59 @@
+@@ -363,20 +365,59 @@ mt7921_mac_fill_rx(struct mt792x_dev *dev, struct sk_buff *skb)
  				return -EINVAL;
  		}
  
@@ -326,7 +368,7 @@
  	}
  
  	amsdu_info = FIELD_GET(MT_RXD4_NORMAL_PAYLOAD_FORMAT, rxd4);
-@@ -496,6 +537,8 @@
+@@ -496,6 +537,8 @@ static void mt7921_mac_tx_free(struct mt792x_dev *dev, void *data, int len)
  	bool wake = false;
  	u8 i, count;
  
@@ -335,7 +377,7 @@
  	/* clean DMA queues and unmap buffers first */
  	mt76_queue_tx_cleanup(dev, dev->mphy.q_tx[MT_TXQ_PSD], false);
  	mt76_queue_tx_cleanup(dev, dev->mphy.q_tx[MT_TXQ_BE], false);
-@@ -641,9 +684,12 @@
+@@ -641,9 +684,12 @@ mt7921_vif_connect_iter(void *priv, u8 *mac,
  	if (vif->type == NL80211_IFTYPE_STATION)
  		ieee80211_disconnect(vif, true);
  
@@ -351,7 +393,7 @@
  	mt7921_mcu_set_tx(dev, vif);
  
  	if (vif->type == NL80211_IFTYPE_AP) {
-@@ -882,3 +928,52 @@
+@@ -882,3 +928,52 @@ void mt7921_set_ipv6_ns_work(struct work_struct *work)
  		skb_queue_purge(&dev->ipv6_ns_list);
  }
  #endif
@@ -404,9 +446,11 @@
 +	return 0;
 +}
 +EXPORT_SYMBOL_GPL(mt7921e_tx_prepare_skb);
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/main.c b/drivers/net/wireless/mediatek/mt76/mt7921/main.c
+index 3577c4ceb..dd8795fb0 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7921/main.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/main.c
-@@ -320,9 +320,12 @@
+@@ -320,9 +320,12 @@ mt7921_add_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
  	mvif->bss_conf.mt76.band_idx = 0;
  	mvif->bss_conf.mt76.wmm_idx = mvif->bss_conf.mt76.idx % MT76_CONNAC_MAX_WMM_SETS;
  
@@ -422,7 +466,7 @@
  	if (ret)
  		goto out;
  
-@@ -559,6 +562,13 @@
+@@ -559,6 +562,13 @@ static int mt7921_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
  			goto out;
  	}
  
@@ -436,7 +480,7 @@
  	mt76_wcid_key_setup(&dev->mt76, wcid, key);
  	err = mt76_connac_mcu_add_key(&dev->mt76, vif, &msta->deflink.bip,
  				      key, MCU_UNI_CMD(STA_REC_UPDATE),
-@@ -870,9 +880,14 @@
+@@ -870,9 +880,14 @@ int mt7921_mac_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
  
  	mt792x_mutex_acquire(dev);
  
@@ -454,7 +498,7 @@
  
  	ewma_avg_signal_init(&msta->deflink.avg_ack_signal);
  
-@@ -907,7 +922,9 @@
+@@ -907,7 +922,9 @@ void mt7921_mac_sta_remove(struct mt76_dev *mdev, struct ieee80211_vif *vif,
  
  		mvif->wep_sta = NULL;
  		ewma_rssi_init(&mvif->bss_conf.rssi);
@@ -465,7 +509,7 @@
  			mt76_connac_mcu_uni_add_bss(&dev->mphy, vif,
  						    &mvif->sta.deflink.wcid, false,
  						    mvif->bss_conf.mt76.ctx);
-@@ -1037,6 +1054,13 @@
+@@ -1037,6 +1054,13 @@ void mt7921_scan_work(struct work_struct *work)
  			skb_pull(skb, sizeof(*rxd));
  			event = (struct mt76_connac_hw_scan_done *)skb->data;
  			mt7921_regd_change(phy, event->alpha2);
@@ -479,7 +523,7 @@
  		}
  
  		if (test_and_clear_bit(MT76_HW_SCANNING,
-@@ -1045,6 +1069,8 @@
+@@ -1045,6 +1069,8 @@ void mt7921_scan_work(struct work_struct *work)
  				.aborted = false,
  			};
  
@@ -488,7 +532,7 @@
  			ieee80211_scan_completed(phy->mt76->hw, &info);
  		}
  		dev_kfree_skb(skb);
-@@ -1063,6 +1089,10 @@
+@@ -1063,6 +1089,10 @@ mt7921_hw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  	err = mt76_connac_mcu_hw_scan(mphy, vif, req);
  	mt792x_mutex_release(dev);
  
@@ -499,7 +543,7 @@
  	return err;
  }
  
-@@ -1298,6 +1328,7 @@
+@@ -1298,6 +1328,7 @@ int mt7921_set_tx_sar_pwr(struct ieee80211_hw *hw,
  
  	return mt76_connac_mcu_set_rate_txpower(mphy);
  }
@@ -507,9 +551,11 @@
  
  static int mt7921_set_sar_specs(struct ieee80211_hw *hw,
  				const struct cfg80211_sar_specs *sar)
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c b/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c
+index 40546005c..01bf010e3 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c
-@@ -164,6 +164,11 @@
+@@ -164,6 +164,11 @@ mt7921_mcu_scan_event(struct mt792x_dev *dev, struct sk_buff *skb)
  {
  	struct mt76_phy *mphy = &dev->mt76.phy;
  	struct mt792x_phy *phy = mphy->priv;
@@ -521,7 +567,7 @@
  
  	spin_lock_bh(&dev->mt76.lock);
  	__skb_queue_tail(&phy->scan_event_list, skb);
-@@ -204,6 +209,17 @@
+@@ -204,6 +209,17 @@ mt7921_mcu_connection_loss_event(struct mt792x_dev *dev, struct sk_buff *skb)
  					mt7921_mcu_connection_loss_iter, event);
  }
  
@@ -539,7 +585,7 @@
  static void
  mt7921_mcu_debug_msg_event(struct mt792x_dev *dev, struct sk_buff *skb)
  {
-@@ -227,7 +243,8 @@
+@@ -227,7 +243,8 @@ mt7921_mcu_debug_msg_event(struct mt792x_dev *dev, struct sk_buff *skb)
  			if (!msg->content[i])
  				msg->content[i] = ' ';
  		}
@@ -549,7 +595,7 @@
  	}
  }
  
-@@ -356,6 +373,12 @@
+@@ -356,6 +373,12 @@ void mt7921_mcu_rx_event(struct mt792x_dev *dev, struct sk_buff *skb)
  		return;
  	}
  
@@ -562,7 +608,7 @@
  	rxd = (struct mt76_connac2_mcu_rxd *)skb->data;
  
  	if (rxd->option & MCU_UNI_CMD_UNSOLICITED_EVENT) {
-@@ -423,7 +446,8 @@
+@@ -423,7 +446,8 @@ static int mt7921_load_clc(struct mt792x_dev *dev, const char *fw_name)
  
  	dev->phy.clc_chan_conf = 0xff;
  	dev->regd_user = false;
@@ -572,7 +618,7 @@
  		return 0;
  
  	if (mt76_is_mmio(&dev->mt76)) {
-@@ -633,7 +657,10 @@
+@@ -633,7 +657,10 @@ static int mt7921_mcu_get_nic_capability(struct mt792x_phy *mphy)
  							     skb);
  			break;
  		case MT_NIC_CAP_CHIP_CAP:
@@ -584,7 +630,7 @@
  			break;
  		default:
  			break;
-@@ -663,7 +690,10 @@
+@@ -663,7 +690,10 @@ int mt7921_run_firmware(struct mt792x_dev *dev)
  {
  	int err;
  
@@ -596,7 +642,7 @@
  	if (err)
  		return err;
  
-@@ -787,6 +817,7 @@
+@@ -787,6 +817,7 @@ int mt7921_mcu_set_tx(struct mt792x_dev *dev, struct ieee80211_vif *vif)
  	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_MU_EDCA_PARMS),
  				 &req_mu, sizeof(req_mu), false);
  }
@@ -604,7 +650,7 @@
  
  int mt7921_mcu_set_roc(struct mt792x_phy *phy, struct mt792x_vif *vif,
  		       struct ieee80211_channel *chan, int duration,
-@@ -834,6 +865,10 @@
+@@ -834,6 +865,10 @@ int mt7921_mcu_set_roc(struct mt792x_phy *phy, struct mt792x_vif *vif,
  		},
  	};
  
@@ -615,7 +661,7 @@
  	if (chan->hw_value < center_ch)
  		req.roc.sco = 1; /* SCA */
  	else if (chan->hw_value > center_ch)
-@@ -881,6 +916,9 @@
+@@ -881,6 +916,9 @@ int mt7921_mcu_abort_roc(struct mt792x_phy *phy, struct mt792x_vif *vif,
  		},
  	};
  
@@ -625,7 +671,7 @@
  	return mt76_mcu_send_msg(&dev->mt76, MCU_UNI_CMD(ROC),
  				 &req, sizeof(req), false);
  }
-@@ -955,6 +993,9 @@
+@@ -955,6 +993,9 @@ int mt7921_mcu_set_eeprom(struct mt792x_dev *dev)
  		.format = EE_FORMAT_WHOLE,
  	};
  
@@ -635,7 +681,7 @@
  	return mt76_mcu_send_msg(&dev->mt76, MCU_EXT_CMD(EFUSE_BUFFER_MODE),
  				 &req, sizeof(req), true);
  }
-@@ -1070,6 +1111,7 @@
+@@ -1070,6 +1111,7 @@ mt7921_mcu_set_bss_pm(struct mt792x_dev *dev, struct ieee80211_vif *vif,
  	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_BSS_CONNECTED),
  				 &req, sizeof(req), false);
  }
@@ -643,7 +689,7 @@
  
  int mt7921_mcu_sta_update(struct mt792x_dev *dev, struct ieee80211_sta *sta,
  			  struct ieee80211_vif *vif, bool enable,
-@@ -1088,6 +1130,9 @@
+@@ -1088,6 +1130,9 @@ int mt7921_mcu_sta_update(struct mt792x_dev *dev, struct ieee80211_sta *sta,
  	};
  	struct mt792x_sta *msta;
  
@@ -653,6 +699,8 @@
  	msta = sta ? (struct mt792x_sta *)sta->drv_priv : NULL;
  	info.wcid = msta ? &msta->deflink.wcid : &mvif->sta.deflink.wcid;
  	info.newly = msta ? state != MT76_STA_INFO_STATE_ASSOC : true;
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/pci_mac.c b/drivers/net/wireless/mediatek/mt76/mt7921/pci_mac.c
+index 98b3469ac..0f8d42161 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7921/pci_mac.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/pci_mac.c
 @@ -5,54 +5,6 @@
@@ -710,6 +758,9 @@
  int mt7921e_mac_reset(struct mt792x_dev *dev)
  {
  	int i, err;
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc.c b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
+new file mode 100644
+index 000000000..22e7c7cc7
 --- /dev/null
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
 @@ -0,0 +1,1950 @@
@@ -2663,6 +2714,9 @@
 +
 +MODULE_DESCRIPTION("MediaTek MT7921 on the MT6897 SoC bus wireless driver");
 +MODULE_LICENSE("Dual BSD/GPL");
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc.h b/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
+new file mode 100644
+index 000000000..7cda84c7c
 --- /dev/null
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
 @@ -0,0 +1,134 @@
@@ -2800,6 +2854,9 @@
 +void mt7921_soc_ba_work(struct work_struct *work);
 +
 +#endif /* __MT7921_SOC_H */
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc_dma.c b/drivers/net/wireless/mediatek/mt76/mt7921/soc_dma.c
+new file mode 100644
+index 000000000..767986aab
 --- /dev/null
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc_dma.c
 @@ -0,0 +1,443 @@
@@ -3246,6 +3303,9 @@
 +
 +	return devm_add_action_or_reset(dev, mt7921_soc_dma_remove, dev);
 +}
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc_main.c b/drivers/net/wireless/mediatek/mt76/mt7921/soc_main.c
+new file mode 100644
+index 000000000..bf97ee20f
 --- /dev/null
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc_main.c
 @@ -0,0 +1,441 @@
@@ -3690,6 +3750,9 @@
 +	ops->set_rekey_data = NULL;
 +#endif
 +}
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c b/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c
+new file mode 100644
+index 000000000..fe4287dea
 --- /dev/null
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c
 @@ -0,0 +1,1812 @@
@@ -5505,9 +5568,11 @@
 +
 +	return mt76_mcu_msg_alloc(&dev->mt76, &req, sizeof(req));
 +}
+diff --git a/drivers/net/wireless/mediatek/mt76/mt792x.h b/drivers/net/wireless/mediatek/mt76/mt792x.h
+index 9efc251cb..f92e006b2 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt792x.h
 +++ b/drivers/net/wireless/mediatek/mt76/mt792x.h
-@@ -266,6 +266,8 @@
+@@ -266,6 +266,8 @@ struct mt792x_dma_layout {
  	struct mt792x_dma_ring tx_done;
  	struct mt792x_dma_ring rx_data;
  	struct mt792x_dma_ring rx_mcu;
@@ -5516,7 +5581,7 @@
  };
  
  #define mt792x_dma_ring(_qid, _n_desc, _ring_base) \
-@@ -283,6 +285,28 @@
+@@ -283,6 +285,28 @@ struct mt792x_hif_ops {
  	int (*mcu_init)(struct mt792x_dev *dev);
  	int (*drv_own)(struct mt792x_dev *dev);
  	int (*fw_own)(struct mt792x_dev *dev);
@@ -5545,7 +5610,7 @@
  };
  
  struct mt792x_pcie_reg {
-@@ -322,6 +346,9 @@
+@@ -322,6 +346,9 @@ struct mt792x_dev {
  	u8 fw_debug;
  	u8 fw_features;
  
@@ -5555,9 +5620,11 @@
  	struct mt76_connac_pm pm;
  	struct mt76_connac_coredump coredump;
  	const struct mt792x_hif_ops *hif_ops;
+diff --git a/drivers/net/wireless/mediatek/mt76/mt792x_core.c b/drivers/net/wireless/mediatek/mt76/mt792x_core.c
+index 3ce6c6cea..7e76f66e5 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt792x_core.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt792x_core.c
-@@ -263,8 +263,11 @@
+@@ -263,8 +263,11 @@ void mt792x_mac_link_bss_remove(struct mt792x_dev *dev,
  	link_conf = mt792x_vif_to_bss_conf(vif, mconf->link_id);
  
  	mt76_connac_free_pending_tx_skbs(&dev->pm, &mlink->wcid);
@@ -5571,9 +5638,11 @@
  
  	rcu_assign_pointer(dev->mt76.wcid[idx], NULL);
  
+diff --git a/drivers/net/wireless/mediatek/mt76/mt792x_dma.c b/drivers/net/wireless/mediatek/mt76/mt792x_dma.c
+index e74b95fdc..34721281d 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt792x_dma.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt792x_dma.c
-@@ -148,6 +148,14 @@
+@@ -148,6 +148,14 @@ int mt792x_dma_alloc_queues(struct mt792x_dev *dev,
  			       layout->rx_data.n_desc,
  			       MT_RX_BUF_SIZE,
  			       layout->rx_data.ring_base);
@@ -5588,7 +5657,7 @@
  	return ret;
  }
  EXPORT_SYMBOL_GPL(mt792x_dma_alloc_queues);
-@@ -235,7 +243,9 @@
+@@ -235,7 +243,9 @@ static void mt7928_wfdma_setup(struct mt792x_dev *dev)
  
  static void mt792x_dma_prefetch(struct mt792x_dev *dev)
  {
@@ -5599,7 +5668,7 @@
  		mt7928_dma_prefetch_setup(dev);
  	} else if (is_mt7927(&dev->mt76)) {
  		mt7927_dma_prefetch_setup(dev);
-@@ -518,6 +528,7 @@
+@@ -518,6 +528,7 @@ int mt792x_poll_tx(struct napi_struct *napi, int budget)
  
  	dev = container_of(napi, struct mt792x_dev, mt76.tx_napi);
  
@@ -5607,7 +5676,7 @@
  	if (!mt76_connac_pm_ref(&dev->mphy, &dev->pm)) {
  		napi_complete(napi);
  		queue_work(dev->mt76.wq, &dev->pm.wake_work);
-@@ -537,9 +548,10 @@
+@@ -537,9 +548,10 @@ EXPORT_SYMBOL_GPL(mt792x_poll_tx);
  int mt792x_poll_rx(struct napi_struct *napi, int budget)
  {
  	struct mt792x_dev *dev;
@@ -5619,9 +5688,11 @@
  
  	if (!mt76_connac_pm_ref(&dev->mphy, &dev->pm)) {
  		napi_complete(napi);
+diff --git a/drivers/net/wireless/mediatek/mt76/mt792x_mac.c b/drivers/net/wireless/mediatek/mt76/mt792x_mac.c
+index 888e5a505..357db4538 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt792x_mac.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt792x_mac.c
-@@ -27,6 +27,8 @@
+@@ -27,6 +27,8 @@ void mt792x_mac_work(struct work_struct *work)
  	mt792x_mutex_release(phy->dev);
  
  	mt76_tx_status_check(mphy->dev, false);

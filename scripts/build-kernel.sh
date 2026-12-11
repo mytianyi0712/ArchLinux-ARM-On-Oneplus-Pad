@@ -81,12 +81,14 @@ while IFS= read -r name; do
     sum="$(sha256sum "$p" | cut -d' ' -f1)"
     if stamp_has "$sum"; then
         echo "  skip (stamp): $name"
-    elif patch -p1 -R --dry-run -s -d "$KDIR" < "$p" >/dev/null 2>&1; then
+    elif git -C "$KDIR" apply -p1 -R --check "$p" >/dev/null 2>&1; then
         echo "  skip (already applied): $name"
         stamp_add "$sum"
     else
         echo "  apply: $name"
-        patch -p1 -s --no-backup-if-mismatch -d "$KDIR" < "$p"
+        # git apply, not patch(1): it never applies a hunk with fuzz, so a
+        # drifted baseline fails loudly instead of half-applying (audit C-06).
+        git -C "$KDIR" apply -p1 --whitespace=nowarn "$p"
         stamp_add "$sum"
     fi
 done < <(patch_list)

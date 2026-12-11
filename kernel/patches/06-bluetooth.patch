@@ -1,8 +1,24 @@
-# OPD2407 Linux 7.3.4 patch series: 06-bluetooth
-# Generated from the r206 kernel tree (2026-11-28).
+From 1f013e49e8f1f9826356d744336c789db1245320 Mon Sep 17 00:00:00 2001
+From: OPD2407 Port <opd2407@localhost>
+Date: Fri, 11 Dec 2026 14:10:54 +0800
+Subject: [PATCH 07/25] bluetooth: add btmtkbeif HCI transport
+
+Add the btmtkbeif HCI transport for MT6897 together with the RFCOMM and HID
+enablement it depends on.
+
+Signed-off-by: OPD2407 Port <opd2407@localhost>
+---
+ drivers/bluetooth/Kconfig     |   14 +
+ drivers/bluetooth/Makefile    |    1 +
+ drivers/bluetooth/btmtkbeif.c | 1642 +++++++++++++++++++++++++++++++++
+ 3 files changed, 1657 insertions(+)
+ create mode 100644 drivers/bluetooth/btmtkbeif.c
+
+diff --git a/drivers/bluetooth/Kconfig b/drivers/bluetooth/Kconfig
+index 4e8c24d75..062643d5d 100644
 --- a/drivers/bluetooth/Kconfig
 +++ b/drivers/bluetooth/Kconfig
-@@ -413,6 +413,20 @@
+@@ -413,6 +413,20 @@ config BT_MTKUART
  	  Say Y here to compile support for MediaTek Bluetooth UART devices
  	  into the kernel or say M to compile it as module (btmtkuart).
  
@@ -23,9 +39,11 @@
  config BT_QCOMSMD
  	tristate "Qualcomm SMD based HCI support"
  	depends on RPMSG || (COMPILE_TEST && RPMSG=n)
+diff --git a/drivers/bluetooth/Makefile b/drivers/bluetooth/Makefile
+index e6b1c1180..04e7ab2cf 100644
 --- a/drivers/bluetooth/Makefile
 +++ b/drivers/bluetooth/Makefile
-@@ -20,6 +20,7 @@
+@@ -20,6 +20,7 @@ obj-$(CONFIG_BT_MRVL)		+= btmrvl.o
  obj-$(CONFIG_BT_MRVL_SDIO)	+= btmrvl_sdio.o
  obj-$(CONFIG_BT_MTKSDIO)	+= btmtksdio.o
  obj-$(CONFIG_BT_MTKUART)	+= btmtkuart.o
@@ -33,6 +51,9 @@
  obj-$(CONFIG_BT_QCOMSMD)	+= btqcomsmd.o
  obj-$(CONFIG_BT_BCM)		+= btbcm.o
  obj-$(CONFIG_BT_RTL)		+= btrtl.o
+diff --git a/drivers/bluetooth/btmtkbeif.c b/drivers/bluetooth/btmtkbeif.c
+new file mode 100644
+index 000000000..99d8f97ce
 --- /dev/null
 +++ b/drivers/bluetooth/btmtkbeif.c
 @@ -0,0 +1,1642 @@

@@ -1,6 +1,43 @@
-# OPD2407 Linux 7.3.4 patch series: 09-include
-# Generated from the r206 kernel tree (2026-11-28).
---- a/include/dt-bindings/clock/mediatek,mt6897-cam.h
+From 1423a1599fe87562c51892eb110ec1d0ac8c6cab Mon Sep 17 00:00:00 2001
+From: OPD2407 Port <opd2407@localhost>
+Date: Fri, 11 Dec 2026 14:10:54 +0800
+Subject: [PATCH 10/25] dt-bindings: add MT6897 headers
+
+Add the clock, memory port and other DT binding headers used by the MT6897
+device trees.
+
+Signed-off-by: OPD2407 Port <opd2407@localhost>
+---
+ .../dt-bindings/clock/mediatek,mt6897-cam.h   |  46 ++
+ .../dt-bindings/clock/mediatek,mt6897-clock.h | 552 ++++++++++++++++++
+ include/dt-bindings/memory/mtk-memory-port.h  |  34 +-
+ .../dt-bindings/power/mediatek,mt6897-power.h |  42 ++
+ .../reset/mediatek,mt6897-resets.h            |  17 +
+ include/linux/mfd/mt6375.h                    |  14 +
+ include/linux/mfd/mt63x3_spmi/registers.h     |  45 ++
+ include/linux/regulator/mt6363-regulator.h    |   1 +
+ include/linux/regulator/mt6368-regulator.h    | 113 ++++
+ include/linux/remoteproc/mtk_vcp.h            |  68 +++
+ include/linux/soc/mediatek/mtk-connsys.h      |  28 +
+ include/linux/soc/mediatek/mtk-mutex.h        |   1 +
+ include/linux/usb/tcpci.h                     |  35 ++
+ include/linux/usb/tcpm.h                      |  13 +-
+ include/soc/mediatek/smi.h                    |   8 +
+ 15 files changed, 1014 insertions(+), 3 deletions(-)
+ create mode 100644 include/dt-bindings/clock/mediatek,mt6897-cam.h
+ create mode 100644 include/dt-bindings/clock/mediatek,mt6897-clock.h
+ create mode 100644 include/dt-bindings/power/mediatek,mt6897-power.h
+ create mode 100644 include/dt-bindings/reset/mediatek,mt6897-resets.h
+ create mode 100644 include/linux/mfd/mt6375.h
+ create mode 100644 include/linux/mfd/mt63x3_spmi/registers.h
+ create mode 100644 include/linux/regulator/mt6368-regulator.h
+ create mode 100644 include/linux/remoteproc/mtk_vcp.h
+ create mode 100644 include/linux/soc/mediatek/mtk-connsys.h
+
+diff --git a/include/dt-bindings/clock/mediatek,mt6897-cam.h b/include/dt-bindings/clock/mediatek,mt6897-cam.h
+new file mode 100644
+index 000000000..01abfd34c
+--- /dev/null
 +++ b/include/dt-bindings/clock/mediatek,mt6897-cam.h
 @@ -0,0 +1,46 @@
 +/* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
@@ -49,8 +86,11 @@
 +#define CLK_CAM_VCORE_NR_CLK				1
 +
 +#endif /* _DT_BINDINGS_CLK_MEDIATEK_MT6897_CAM_H */
-\ 文件末尾没有换行符
---- a/include/dt-bindings/clock/mediatek,mt6897-clock.h
+\ No newline at end of file
+diff --git a/include/dt-bindings/clock/mediatek,mt6897-clock.h b/include/dt-bindings/clock/mediatek,mt6897-clock.h
+new file mode 100644
+index 000000000..2dea41909
+--- /dev/null
 +++ b/include/dt-bindings/clock/mediatek,mt6897-clock.h
 @@ -0,0 +1,552 @@
 +/* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
@@ -605,6 +645,8 @@
 +#define CLK_VEN2_CKE6_GALS_SRAM		6
 +
 +#endif /* _DT_BINDINGS_CLK_MEDIATEK_MT6897_H */
+diff --git a/include/dt-bindings/memory/mtk-memory-port.h b/include/dt-bindings/memory/mtk-memory-port.h
+index 2f68a0511..f33f401c3 100644
 --- a/include/dt-bindings/memory/mtk-memory-port.h
 +++ b/include/dt-bindings/memory/mtk-memory-port.h
 @@ -3,14 +3,44 @@
@@ -654,7 +696,10 @@
  
  #define MTK_IFAIOMMU_PERI_ID(port)	MTK_M4U_ID(0, port)
  
---- a/include/dt-bindings/power/mediatek,mt6897-power.h
+diff --git a/include/dt-bindings/power/mediatek,mt6897-power.h b/include/dt-bindings/power/mediatek,mt6897-power.h
+new file mode 100644
+index 000000000..b9a9855e2
+--- /dev/null
 +++ b/include/dt-bindings/power/mediatek,mt6897-power.h
 @@ -0,0 +1,42 @@
 +/* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
@@ -699,7 +744,10 @@
 +#define MT6897_POWER_DOMAIN_DP_TX		31
 +
 +#endif /* _DT_BINDINGS_POWER_MEDIATEK_MT6897_POWER_H */
---- a/include/dt-bindings/reset/mediatek,mt6897-resets.h
+diff --git a/include/dt-bindings/reset/mediatek,mt6897-resets.h b/include/dt-bindings/reset/mediatek,mt6897-resets.h
+new file mode 100644
+index 000000000..a85535972
+--- /dev/null
 +++ b/include/dt-bindings/reset/mediatek,mt6897-resets.h
 @@ -0,0 +1,17 @@
 +/* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
@@ -719,7 +767,10 @@
 +#define MT6897_UFSPDN_RST_UFSHCI		2
 +
 +#endif  /* _DT_BINDINGS_RESET_CONTROLLER_MT6897 */
---- a/include/linux/mfd/mt6375.h
+diff --git a/include/linux/mfd/mt6375.h b/include/linux/mfd/mt6375.h
+new file mode 100644
+index 000000000..9152f9c36
+--- /dev/null
 +++ b/include/linux/mfd/mt6375.h
 @@ -0,0 +1,14 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
@@ -736,7 +787,10 @@
 +#define MT6375_PMU_BANK	0x100
 +
 +#endif
---- a/include/linux/mfd/mt63x3_spmi/registers.h
+diff --git a/include/linux/mfd/mt63x3_spmi/registers.h b/include/linux/mfd/mt63x3_spmi/registers.h
+new file mode 100644
+index 000000000..96cce5a05
+--- /dev/null
 +++ b/include/linux/mfd/mt63x3_spmi/registers.h
 @@ -0,0 +1,45 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
@@ -784,6 +838,8 @@
 +#define MT6373_REG_LDO_TOP_INT_STATUS0		0x1b22
 +
 +#endif /* __MFD_MT63X3_SPMI_REGISTERS_H__ */
+diff --git a/include/linux/regulator/mt6363-regulator.h b/include/linux/regulator/mt6363-regulator.h
+index 60761f01d..e0d2c0182 100644
 --- a/include/linux/regulator/mt6363-regulator.h
 +++ b/include/linux/regulator/mt6363-regulator.h
 @@ -138,6 +138,7 @@
@@ -794,7 +850,10 @@
  #define MT6363_RG_VEMC_VOCAL_MASK		GENMASK(3, 0)
  #define MT6363_RG_LDO_VCN15_ADDR		0x1b57
  #define MT6363_RG_LDO_VCN15_EN_BIT		0
---- a/include/linux/regulator/mt6368-regulator.h
+diff --git a/include/linux/regulator/mt6368-regulator.h b/include/linux/regulator/mt6368-regulator.h
+new file mode 100644
+index 000000000..46305f284
+--- /dev/null
 +++ b/include/linux/regulator/mt6368-regulator.h
 @@ -0,0 +1,113 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
@@ -910,7 +969,10 @@
 +#define MT6368_RG_LDO_VOSEL_MASK		GENMASK(3, 0)
 +
 +#endif /* __LINUX_REGULATOR_MT6368_H */
---- a/include/linux/remoteproc/mtk_vcp.h
+diff --git a/include/linux/remoteproc/mtk_vcp.h b/include/linux/remoteproc/mtk_vcp.h
+new file mode 100644
+index 000000000..8fbb3e886
+--- /dev/null
 +++ b/include/linux/remoteproc/mtk_vcp.h
 @@ -0,0 +1,68 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
@@ -981,7 +1043,10 @@
 +int mtk_vcp_vdec_resource_send(struct mtk_vcp *vcp,
 +			       const void *data, size_t len);
 +#endif
---- a/include/linux/soc/mediatek/mtk-connsys.h
+diff --git a/include/linux/soc/mediatek/mtk-connsys.h b/include/linux/soc/mediatek/mtk-connsys.h
+new file mode 100644
+index 000000000..a302e7a69
+--- /dev/null
 +++ b/include/linux/soc/mediatek/mtk-connsys.h
 @@ -0,0 +1,28 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
@@ -1012,9 +1077,11 @@
 +void mtk_connsys_get_emi(struct mtk_connsys *cs, phys_addr_t *addr, u32 *size);
 +
 +#endif /* __SOC_MEDIATEK_MTK_CONNSYS_H */
+diff --git a/include/linux/soc/mediatek/mtk-mutex.h b/include/linux/soc/mediatek/mtk-mutex.h
+index 635218e3a..1d6d4bea7 100644
 --- a/include/linux/soc/mediatek/mtk-mutex.h
 +++ b/include/linux/soc/mediatek/mtk-mutex.h
-@@ -69,6 +69,7 @@
+@@ -69,6 +69,7 @@ enum mtk_mutex_sof_index {
  
  struct mtk_mutex *mtk_mutex_get(struct device *dev);
  int mtk_mutex_prepare(struct mtk_mutex *mutex);
@@ -1022,9 +1089,11 @@
  void mtk_mutex_add_comp(struct mtk_mutex *mutex,
  			enum mtk_ddp_comp_id id);
  void mtk_mutex_enable(struct mtk_mutex *mutex);
+diff --git a/include/linux/usb/tcpci.h b/include/linux/usb/tcpci.h
+index 9b46a6bc7..7cff656f9 100644
 --- a/include/linux/usb/tcpci.h
 +++ b/include/linux/usb/tcpci.h
-@@ -216,6 +216,38 @@
+@@ -216,6 +216,38 @@ struct tcpci_data {
  	unsigned char vbus_vsafe0v:1;
  	unsigned char cable_comm_capable:1;
  	unsigned char set_orientation:1;
@@ -1063,7 +1132,7 @@
  
  	int (*init)(struct tcpci *tcpci, struct tcpci_data *data);
  	int (*set_vconn)(struct tcpci *tcpci, struct tcpci_data *data,
-@@ -237,6 +269,9 @@
+@@ -237,6 +269,9 @@ irqreturn_t tcpci_irq(struct tcpci *tcpci);
  struct tcpm_port;
  struct tcpm_port *tcpci_get_tcpm_port(struct tcpci *tcpci);
  
@@ -1073,9 +1142,11 @@
  static inline enum typec_cc_status tcpci_to_typec_cc(unsigned int cc, bool sink)
  {
  	switch (cc) {
+diff --git a/include/linux/usb/tcpm.h b/include/linux/usb/tcpm.h
+index 93079450b..c4d8223a8 100644
 --- a/include/linux/usb/tcpm.h
 +++ b/include/linux/usb/tcpm.h
-@@ -29,7 +29,13 @@
+@@ -29,7 +29,13 @@ enum typec_cc_polarity {
  };
  
  /* Time to wait for TCPC to complete transmit */
@@ -1090,7 +1161,7 @@
  #define PD_ROLE_SWAP_TIMEOUT	(MSEC_PER_SEC * 10)
  #define PD_AUG_PSY_CTRL_TIMEOUT	(MSEC_PER_SEC * 10)
  
-@@ -142,6 +148,8 @@
+@@ -142,6 +148,8 @@ struct tcpc_dev {
  			enum typec_cc_polarity polarity);
  	int (*get_cc)(struct tcpc_dev *dev, enum typec_cc_status *cc1,
  		      enum typec_cc_status *cc2);
@@ -1099,7 +1170,7 @@
  	int (*set_polarity)(struct tcpc_dev *dev,
  			    enum typec_cc_polarity polarity);
  	int (*set_orientation)(struct tcpc_dev *dev,
-@@ -190,6 +198,9 @@
+@@ -190,6 +198,9 @@ void tcpm_pd_hard_reset(struct tcpm_port *port);
  void tcpm_tcpc_reset(struct tcpm_port *port);
  void tcpm_port_clean(struct tcpm_port *port);
  bool tcpm_port_is_toggling(struct tcpm_port *port);
@@ -1109,9 +1180,11 @@
  void tcpm_port_error_recovery(struct tcpm_port *port);
  
  #endif /* __LINUX_USB_TCPM_H */
+diff --git a/include/soc/mediatek/smi.h b/include/soc/mediatek/smi.h
+index 000eb1cf6..ae8f437e3 100644
 --- a/include/soc/mediatek/smi.h
 +++ b/include/soc/mediatek/smi.h
-@@ -25,6 +25,14 @@
+@@ -25,6 +25,14 @@ struct mtk_smi_larb_iommu {
  	unsigned char  bank[32];
  };
  

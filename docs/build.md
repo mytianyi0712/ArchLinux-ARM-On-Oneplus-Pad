@@ -47,11 +47,11 @@ tar -xf linux-7.3.4.tar.xz
 6. 重新生成设备树：`Image` 复制到 `output/kernel/Image`，DTB 复制到 `output/dtb/opd2407-<RELEASE>.dtb`（`RELEASE` 来自 `scripts/release.txt`，当前 `r251-tcpm-quiet`，可用第二个参数或 `RELEASE=` 覆盖；重建旧基线时用 `RELEASE=` 显式传名，不要为此改 `release.txt`——改了会让下一次无参构建覆盖已发布的 DTB 名）；
 7. 用 `scripts/update-sums.sh`（或 `make sums`）把本次重建的 `kernel/Image` 与 DTB 写回 `output/SHA256SUMS`。`make check` 只校验不改写，所以过期/被改的产物会直接失败。清单分两份：`output/SHA256SUMS` 是当前基线，`output/SHA256SUMS.history` 收调试产物与旧基线；两者都会被校验，“产物在盘上但两份清单都没登记”会直接报错。
 
-> **补丁顺序**：不要再用 `for p in kernel/patches/*.patch`。glob 的排序受 locale 影响，在 `zh_CN.UTF-8` 下 `05b-...` 会排在 `05-net-wireless.patch` 之前，而 `05b` 依赖 `05` 用 `/dev/null ->` 新建的 `soc.c/soc.h`，干净树必然失败。唯一事实来源是 `scripts/patch-order.txt`；`make check-patches` 会检查清单与目录一致。`make check-patches TREE=/path/to/clean-7.3.4` 还会在临时 overlay 上按顺序真实回放全部补丁。
+> **补丁顺序**：不要再用 `for p in kernel/patches/*.patch`。glob 的排序受 locale 影响，在 `zh_CN.UTF-8` 下 `05b-...` 会排在 `05-net-wireless.patch` 之前，而 `05b` 依赖 `05` 用 `/dev/null ->` 新建的 `soc.c/soc.h`，干净树必然失败。唯一事实来源是 `scripts/patch-order.txt`；`make check-patches` 会检查清单与目录一致。`make check-patches TREE=/path/to/clean-7.3.4` 还会在临时 overlay 上建一个一次性 git 仓库，用 `git am` 按顺序把全系列重放成 25 个 commit，并核对 commit 数与工作区干净。
 
 ### 内核补丁系列概览
 
-所有补丁均以标准 `a/`、`b/` 前缀生成，针对干净的 Linux 7.3.4 源码树可直接用 `patch -p1` 应用。如果未来需要升级内核大版本，请先按子系统逐个 rebase，不要直接强行套用。
+所有补丁都是 `git format-patch` 邮件（`From` / `Subject: [PATCH nn/25]` / `Signed-off-by`，新文件 `new file mode` + `--- /dev/null`），共 25 个，基于干净的 Linux 7.3.4 源码树可直接用 `git am` 顺序重放。不要用 `patch(1)`：它会对上下文做模糊匹配，基线一偏移就会半途错位地“成功”；`git apply` / `git am` 不做模糊匹配。如果未来需要升级内核大版本，请先按子系统逐个 rebase，不要直接强行套用。
 
 | 补丁文件 | 主要改动内容 |
 |---|---|
@@ -68,6 +68,18 @@ tar -xf linux-7.3.4.tar.xz
 | `10-docs.patch` | 设备树 binding 文档补充 |
 | `11-drivers-other.patch` | Regulator、MFD、USB/PHY、firmware 与 SoC 等其余外设支持 |
 | `12-thermal-dvfs.patch` | MT6897 LVTS 热传感器：三域 data/ops（MCU `0x10316000` / AP `0x10315000` / GPU `0x13ff0000`）、EDATA 校准（golden=57）、v2 温度公式、AP 域跳过 IRQ 264 改为轮询 |
+| `13-rtc-pm-relax.patch` | RTC 唤醒闹钟中断后调 `pm_relax()`，否则系统停在“无法挂起”状态 |
+| `14-spmi-mt6897.patch` | MT6897 是 SPMI 2.0，PMIF/SPMI master 寄存器布局与 MT8195/MT8196 相同；与之不同的是它只有一条总线，节点上带 MMIO 范围 |
+| `15-spmi-keys-irq.patch` | MT6363 无 mainline `mtk-pmic-keys` 入口且 DT 未接 PMIC 中断线，默认轮询去抖后的状态寄存器，DT 给了中断时改用 IRQ |
+| `16-camera-hi846-stream-guard.patch` | HI846 忽略重复的 stream on/off 并跟踪电源轨阶段，避免陈旧帧中断把管线卡死 |
+| `17-venc-frontend.patch` | VCP VENC 前端（`mtk_vcp_venc` 与硬件 ops） |
+| `18-dvfsrc-mt6897.patch` | DVFSRC 的 MT6983 式寄存器表与 OPP 描述，带可选 `no_start` 模式 |
+| `19-dvfsrc-regulator-mt6897.patch` | VCORE / VCORE_SSHUB / VGPU 三个经 DVFSRC 的稳压器 |
+| `20-interconnect-mt6897.patch` | 按 mt8196 写法补 MT6897 的 interconnect provider |
+| `21-venc-icc-consumer.patch` | VENC 改为 ICC consumer 投票带宽，不再直接写 EMI 寄存器 |
+| `22-display-icc-consumer.patch` | 显示控制器改为 ICC consumer 投票带宽 |
+| `23-dvfsrc-delayed-start.patch` | DVFS 投票推迟到 `delayed_work`，等稳压器与 consumer 注册完再启动 |
+| `24-dvfsrc-vote-start-panic.patch` | 首次投票前经 SMC 暂停 VCOREFS，并注册 panic notifier，让“初始化前投票”干净报错而不是 panic |
 
 ### 手动编译参考
 
@@ -76,8 +88,9 @@ tar -xf linux-7.3.4.tar.xz
 ```bash
 cp kernel/config/opd2407-7.3.4.config linux-7.3.4/.config
 # 顺序必须读 scripts/patch-order.txt，不要用 glob（见上文“补丁顺序”）
+# git apply 不做模糊匹配：基线偏移会直接失败，而不是半途“成功”
 sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' scripts/patch-order.txt \
-  | while read -r p; do patch -p1 -d linux-7.3.4 < "kernel/patches/$p"; done
+  | while read -r p; do git -C linux-7.3.4 apply -p1 "kernel/patches/$p"; done
 make -C linux-7.3.4 ARCH=arm64 LLVM=1 olddefconfig
 # 删掉旧符号表，确保这次 modpost 同时写入 vmlinux 与内树模块导出
 rm -f linux-7.3.4/Module.symvers linux-7.3.4/vmlinux.symvers

@@ -1,8 +1,29 @@
-# OPD2407 Linux 7.3.4 patch series: 08-iommu-memory
-# Generated from the r206 kernel tree (2026-11-28).
+From d1cf91be0e144795cd2532b26e4e6c06a3175839 Mon Sep 17 00:00:00 2001
+From: OPD2407 Port <opd2407@localhost>
+Date: Fri, 11 Dec 2026 14:10:54 +0800
+Subject: [PATCH 09/25] iommu/soc: adapt mtk-iommu, mtk-smi and reserved-memory
+ for MT6897
+
+Add host-side power state management to mtk-iommu and the mtk-smi and
+reserved-memory changes MT6897 needs.
+
+Signed-off-by: OPD2407 Port <opd2407@localhost>
+---
+ drivers/iommu/Kconfig            |   21 +
+ drivers/iommu/Makefile           |    1 +
+ drivers/iommu/mtk_iommu.c        |   80 +-
+ drivers/iommu/mtk_iommu_mt6895.c | 3995 ++++++++++++++++++++++++++++++
+ drivers/iommu/mtk_iommu_mt6895.h |  236 ++
+ drivers/memory/mtk-smi.c         |  111 +-
+ 6 files changed, 4437 insertions(+), 7 deletions(-)
+ create mode 100644 drivers/iommu/mtk_iommu_mt6895.c
+ create mode 100644 drivers/iommu/mtk_iommu_mt6895.h
+
+diff --git a/drivers/iommu/Kconfig b/drivers/iommu/Kconfig
+index 6e07bd694..1b9588586 100644
 --- a/drivers/iommu/Kconfig
 +++ b/drivers/iommu/Kconfig
-@@ -337,6 +337,27 @@
+@@ -337,6 +337,27 @@ config MTK_IOMMU
  
  	  If unsure, say N here.
  
@@ -30,9 +51,11 @@
  config MTK_IOMMU_V1
  	tristate "MediaTek IOMMU Version 1 (M4U gen1) Support"
  	depends on (ARCH_MEDIATEK && ARM) || COMPILE_TEST
+diff --git a/drivers/iommu/Makefile b/drivers/iommu/Makefile
+index 2f05725ea..bbdafc1fb 100644
 --- a/drivers/iommu/Makefile
 +++ b/drivers/iommu/Makefile
-@@ -22,6 +22,7 @@
+@@ -22,6 +22,7 @@ obj-$(CONFIG_MSM_IOMMU) += msm_iommu.o
  obj-$(CONFIG_IPMMU_VMSA) += ipmmu-vmsa.o
  obj-$(CONFIG_IRQ_REMAP) += irq_remapping.o
  obj-$(CONFIG_MTK_IOMMU) += mtk_iommu.o
@@ -40,6 +63,8 @@
  obj-$(CONFIG_MTK_IOMMU_V1) += mtk_iommu_v1.o
  obj-$(CONFIG_OMAP_IOMMU) += omap-iommu.o
  obj-$(CONFIG_OMAP_IOMMU_DEBUG) += omap-iommu-debug.o
+diff --git a/drivers/iommu/mtk_iommu.c b/drivers/iommu/mtk_iommu.c
+index b52e16b06..17b8ba539 100644
 --- a/drivers/iommu/mtk_iommu.c
 +++ b/drivers/iommu/mtk_iommu.c
 @@ -61,6 +61,8 @@
@@ -59,7 +84,7 @@
  
  #define MTK_IOMMU_HAS_FLAG_MASK(pdata, _x, mask)	\
  				((((pdata)->flags) & (mask)) == (_x))
-@@ -178,6 +181,7 @@
+@@ -178,6 +181,7 @@ enum mtk_iommu_plat {
  	M4U_MT8192,
  	M4U_MT8195,
  	M4U_MT8365,
@@ -67,7 +92,7 @@
  };
  
  struct mtk_iommu_iova_region {
-@@ -570,6 +574,12 @@
+@@ -570,6 +574,12 @@ static int mtk_iommu_get_iova_region_id(struct device *dev,
  	const u32 *rgn_larb_msk;
  	int i;
  
@@ -80,7 +105,7 @@
  	if (plat_data->iova_region_nr == 1)
  		return 0;
  
-@@ -692,6 +702,8 @@
+@@ -692,6 +702,8 @@ static int mtk_iommu_domain_finalise(struct mtk_iommu_domain *dom,
  	data->share_dom = dom;
  
  update_iova_region:
@@ -89,7 +114,7 @@
  	/* Update the iova region for this domain */
  	region = data->plat_data->iova_region + region_id;
  	dom->domain.geometry.aperture_start = region->iova_base;
-@@ -766,6 +778,9 @@
+@@ -766,6 +778,9 @@ static int mtk_iommu_attach_device(struct iommu_domain *domain,
  		}
  		bank->m4u_dom = dom;
  		writel(dom->cfg.arm_v7s_cfg.ttbr, bank->base + REG_MMU_PT_BASE_ADDR);
@@ -99,7 +124,7 @@
  
  		pm_runtime_put(m4udev);
  	}
-@@ -909,6 +924,14 @@
+@@ -909,6 +924,14 @@ static struct iommu_device *mtk_iommu_probe_device(struct device *dev)
  		}
  	}
  
@@ -114,7 +139,7 @@
  	for_each_set_bit(larbid, &larbid_msk, 32) {
  		larbdev = data->larb_imu[larbid].dev;
  		if (!larbdev)
-@@ -1085,7 +1108,13 @@
+@@ -1085,7 +1108,13 @@ static int mtk_iommu_hw_init(const struct mtk_iommu_data *data, unsigned int ban
  	 * Global control settings are in bank0. May re-init these global registers
  	 * since no sure if there is bank0 consumers.
  	 */
@@ -129,7 +154,7 @@
  		regval = F_MMU_PREFETCH_RT_REPLACE_MOD |
  			 F_MMU_TF_PROT_TO_PROGRAM_ADDR_MT8173;
  	} else {
-@@ -1854,6 +1883,50 @@
+@@ -1854,6 +1883,50 @@ static const unsigned int mt8195_larb_region_msk[MT8192_MULTI_REGION_NR_MAX][MTK
  	[5] = {[18] = BIT(2) | BIT(3)},       /* Only larb18 port2/3 */
  };
  
@@ -180,7 +205,7 @@
  static const struct mtk_iommu_plat_data mt8195_data_vdo = {
  	.m4u_plat	= M4U_MT8195,
  	.flags          = HAS_BCLK | HAS_SUB_COMM_2BITS | OUT_ORDER_WR_EN |
-@@ -1919,6 +1992,11 @@
+@@ -1919,6 +1992,11 @@ static const struct of_device_id mtk_iommu_of_ids[] = {
  	{ .compatible = "mediatek,mt8195-iommu-vdo",   .data = &mt8195_data_vdo},
  	{ .compatible = "mediatek,mt8195-iommu-vpp",   .data = &mt8195_data_vpp},
  	{ .compatible = "mediatek,mt8365-m4u", .data = &mt8365_data},
@@ -192,6 +217,9 @@
  	{}
  };
  MODULE_DEVICE_TABLE(of, mtk_iommu_of_ids);
+diff --git a/drivers/iommu/mtk_iommu_mt6895.c b/drivers/iommu/mtk_iommu_mt6895.c
+new file mode 100644
+index 000000000..5fd023af5
 --- /dev/null
 +++ b/drivers/iommu/mtk_iommu_mt6895.c
 @@ -0,0 +1,3995 @@
@@ -4190,6 +4218,9 @@
 +
 +MODULE_DESCRIPTION("IOMMU API for MediaTek M4U implementations");
 +MODULE_LICENSE("GPL v2");
+diff --git a/drivers/iommu/mtk_iommu_mt6895.h b/drivers/iommu/mtk_iommu_mt6895.h
+new file mode 100644
+index 000000000..6cd80913f
 --- /dev/null
 +++ b/drivers/iommu/mtk_iommu_mt6895.h
 @@ -0,0 +1,236 @@
@@ -4429,6 +4460,8 @@
 +#endif
 +
 +#endif
+diff --git a/drivers/memory/mtk-smi.c b/drivers/memory/mtk-smi.c
+index aaeba8ab2..1da3a14bd 100644
 --- a/drivers/memory/mtk-smi.c
 +++ b/drivers/memory/mtk-smi.c
 @@ -33,6 +33,7 @@
@@ -4439,7 +4472,7 @@
  #define SMI_DCM				0x300
  #define SMI_DUMMY			0x444
  
-@@ -171,6 +172,14 @@
+@@ -171,6 +172,14 @@ mtk_smi_larb_bind(struct device *dev, struct device *master, void *data)
  			larb->larbid = i;
  			larb->mmu = &larb_mmu[i].mmu;
  			larb->bank = larb_mmu[i].bank;
@@ -4454,7 +4487,7 @@
  			return 0;
  		}
  	}
-@@ -196,6 +205,12 @@
+@@ -196,6 +205,12 @@ static int mtk_smi_larb_config_port_gen1(struct device *dev)
  	int i, m4u_port_id, larb_port_num;
  	u32 sec_con_val, reg_val;
  
@@ -4467,7 +4500,7 @@
  	m4u_port_id = larb_gen->port_in_larb[larb->larbid];
  	larb_port_num = larb_gen->port_in_larb[larb->larbid + 1]
  			- larb_gen->port_in_larb[larb->larbid];
-@@ -224,6 +239,9 @@
+@@ -224,6 +239,9 @@ static int mtk_smi_larb_config_port_mt8167(struct device *dev)
  {
  	struct mtk_smi_larb *larb = dev_get_drvdata(dev);
  
@@ -4477,7 +4510,7 @@
  	writel(*larb->mmu, larb->base + MT8167_SMI_LARB_MMU_EN);
  	return 0;
  }
-@@ -232,6 +250,9 @@
+@@ -232,6 +250,9 @@ static int mtk_smi_larb_config_port_mt8173(struct device *dev)
  {
  	struct mtk_smi_larb *larb = dev_get_drvdata(dev);
  
@@ -4487,7 +4520,7 @@
  	writel(*larb->mmu, larb->base + MT8173_SMI_LARB_MMU_EN);
  	return 0;
  }
-@@ -244,9 +265,25 @@
+@@ -244,9 +265,25 @@ static int mtk_smi_larb_config_port_gen2_general(struct device *dev)
  	struct arm_smccc_res res;
  	int i;
  
@@ -4513,7 +4546,7 @@
  	if (MTK_SMI_CAPS(flags_general, MTK_SMI_FLAG_THRT_UPDATE)) {
  		reg = readl_relaxed(larb->base + SMI_LARB_CMD_THRT_CON);
  		reg &= ~SMI_LARB_THRT_RD_NU_LMT_MSK;
-@@ -545,6 +582,18 @@
+@@ -545,6 +582,18 @@ static const struct mtk_smi_larb_gen mtk_smi_larb_mt8195 = {
  	.ostd		            = mtk_smi_larb_mt8195_ostd,
  };
  
@@ -4532,7 +4565,7 @@
  static const struct of_device_id mtk_smi_larb_of_ids[] = {
  	{.compatible = "mediatek,mt2701-smi-larb", .data = &mtk_smi_larb_mt2701},
  	{.compatible = "mediatek,mt2712-smi-larb", .data = &mtk_smi_larb_mt2712},
-@@ -558,6 +607,7 @@
+@@ -558,6 +607,7 @@ static const struct of_device_id mtk_smi_larb_of_ids[] = {
  	{.compatible = "mediatek,mt8188-smi-larb", .data = &mtk_smi_larb_mt8188},
  	{.compatible = "mediatek,mt8192-smi-larb", .data = &mtk_smi_larb_mt8192},
  	{.compatible = "mediatek,mt8195-smi-larb", .data = &mtk_smi_larb_mt8195},
@@ -4540,7 +4573,7 @@
  	{}
  };
  MODULE_DEVICE_TABLE(of, mtk_smi_larb_of_ids);
-@@ -840,6 +890,52 @@
+@@ -840,6 +890,52 @@ static const struct mtk_smi_common_plat mtk_smi_common_mt8365 = {
  	.bus_sel  = F_MMU1_LARB(2) | F_MMU1_LARB(4),
  };
  
@@ -4593,7 +4626,7 @@
  static const struct of_device_id mtk_smi_common_of_ids[] = {
  	{.compatible = "mediatek,mt2701-smi-common", .data = &mtk_smi_common_gen1},
  	{.compatible = "mediatek,mt2712-smi-common", .data = &mtk_smi_common_gen2},
-@@ -857,6 +953,10 @@
+@@ -857,6 +953,10 @@ static const struct of_device_id mtk_smi_common_of_ids[] = {
  	{.compatible = "mediatek,mt8195-smi-common-vpp", .data = &mtk_smi_common_mt8195_vpp},
  	{.compatible = "mediatek,mt8195-smi-sub-common", .data = &mtk_smi_sub_common_mt8195},
  	{.compatible = "mediatek,mt8365-smi-common", .data = &mtk_smi_common_mt8365},
@@ -4604,7 +4637,7 @@
  	{}
  };
  MODULE_DEVICE_TABLE(of, mtk_smi_common_of_ids);
-@@ -936,13 +1036,12 @@
+@@ -936,13 +1036,12 @@ static int __maybe_unused mtk_smi_common_resume(struct device *dev)
  	if (ret)
  		return ret;
  

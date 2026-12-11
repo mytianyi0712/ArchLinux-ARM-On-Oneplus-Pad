@@ -1,8 +1,46 @@
-# OPD2407 Linux 7.3.4 patch series: 02-clk
-# Generated from the r206 kernel tree (2026-11-28).
+From 3fd834688278870510312deffd13c433478bade8 Mon Sep 17 00:00:00 2001
+From: OPD2407 Port <opd2407@localhost>
+Date: Fri, 11 Dec 2026 14:10:53 +0800
+Subject: [PATCH 02/25] clk: mediatek: add MT6897 clock controllers
+
+Add topckgen, apmixedsys, mmsys, ufs, vcodec, cam and peri_ao clocks for
+MT6897, with gate/divider tables and the clock binding wrappers they use.
+
+Signed-off-by: OPD2407 Port <opd2407@localhost>
+---
+ drivers/clk/mediatek/Kconfig                 |   49 +
+ drivers/clk/mediatek/Makefile                |    6 +
+ drivers/clk/mediatek/clk-gate.c              |   74 +-
+ drivers/clk/mediatek/clk-gate.h              |    3 +
+ drivers/clk/mediatek/clk-mt6897-apmixedsys.c |  231 ++++
+ drivers/clk/mediatek/clk-mt6897-cam.c        |  135 ++
+ drivers/clk/mediatek/clk-mt6897-mmsys.c      |  428 ++++++
+ drivers/clk/mediatek/clk-mt6897-peri_ao.c    |  138 ++
+ drivers/clk/mediatek/clk-mt6897-topckgen.c   | 1291 ++++++++++++++++++
+ drivers/clk/mediatek/clk-mt6897-ufs.c        |  125 ++
+ drivers/clk/mediatek/clk-mt6897-vcodec.c     |  125 ++
+ drivers/clk/mediatek/clk-mt6897-vlpckgen.c   |  313 +++++
+ drivers/clk/mediatek/clk-mtk.c               |    7 +
+ drivers/clk/mediatek/clk-mtk.h               |    9 +-
+ drivers/clk/mediatek/clk-mux.c               |   64 +-
+ drivers/clk/mediatek/clk-mux.h               |   37 +
+ drivers/clk/mediatek/clk-pll.c               |  182 ++-
+ drivers/clk/mediatek/clk-pll.h               |   10 +
+ 18 files changed, 3211 insertions(+), 16 deletions(-)
+ create mode 100644 drivers/clk/mediatek/clk-mt6897-apmixedsys.c
+ create mode 100644 drivers/clk/mediatek/clk-mt6897-cam.c
+ create mode 100644 drivers/clk/mediatek/clk-mt6897-mmsys.c
+ create mode 100644 drivers/clk/mediatek/clk-mt6897-peri_ao.c
+ create mode 100644 drivers/clk/mediatek/clk-mt6897-topckgen.c
+ create mode 100644 drivers/clk/mediatek/clk-mt6897-ufs.c
+ create mode 100644 drivers/clk/mediatek/clk-mt6897-vcodec.c
+ create mode 100644 drivers/clk/mediatek/clk-mt6897-vlpckgen.c
+
+diff --git a/drivers/clk/mediatek/Kconfig b/drivers/clk/mediatek/Kconfig
+index ba1ca9c90..95afa9233 100644
 --- a/drivers/clk/mediatek/Kconfig
 +++ b/drivers/clk/mediatek/Kconfig
-@@ -373,6 +373,55 @@
+@@ -373,6 +373,55 @@ config COMMON_CLK_MT6797_VENCSYS
  	help
  	  This driver supports MediaTek MT6797 vencsys clocks.
  
@@ -58,9 +96,11 @@
  config COMMON_CLK_MT7622
  	tristate "Clock driver for MediaTek MT7622"
  	depends on ARCH_MEDIATEK || COMPILE_TEST
+diff --git a/drivers/clk/mediatek/Makefile b/drivers/clk/mediatek/Makefile
+index 892a54eeb..ad3e99dbe 100644
 --- a/drivers/clk/mediatek/Makefile
 +++ b/drivers/clk/mediatek/Makefile
-@@ -34,6 +83,12 @@
+@@ -34,6 +34,12 @@ obj-$(CONFIG_COMMON_CLK_MT6797_IMGSYS) += clk-mt6797-img.o
  obj-$(CONFIG_COMMON_CLK_MT6797_MMSYS) += clk-mt6797-mm.o
  obj-$(CONFIG_COMMON_CLK_MT6797_VDECSYS) += clk-mt6797-vdec.o
  obj-$(CONFIG_COMMON_CLK_MT6797_VENCSYS) += clk-mt6797-venc.o
@@ -73,9 +113,11 @@
  obj-$(CONFIG_COMMON_CLK_MT2701) += clk-mt2701.o
  obj-$(CONFIG_COMMON_CLK_MT2701_AUDSYS) += clk-mt2701-aud.o
  obj-$(CONFIG_COMMON_CLK_MT2701_BDPSYS) += clk-mt2701-bdp.o
+diff --git a/drivers/clk/mediatek/clk-gate.c b/drivers/clk/mediatek/clk-gate.c
+index bd2fcd489..1d712ee83 100644
 --- a/drivers/clk/mediatek/clk-gate.c
 +++ b/drivers/clk/mediatek/clk-gate.c
-@@ -115,7 +115,7 @@
+@@ -115,7 +115,7 @@ static int mtk_cg_hwv_set_en(struct clk_hw *hw, bool enable)
  	return regmap_read_poll_timeout_atomic(cg->regmap_hwv,
  					       cg->gate->hwv_regs->sta_ofs, val,
  					       val & BIT(cg->gate->shift), 0,
@@ -84,7 +126,7 @@
  }
  
  static int mtk_cg_hwv_enable(struct clk_hw *hw)
-@@ -128,6 +128,50 @@
+@@ -128,6 +128,50 @@ static void mtk_cg_hwv_disable(struct clk_hw *hw)
  	mtk_cg_hwv_set_en(hw, false);
  }
  
@@ -135,7 +177,7 @@
  static int mtk_cg_enable_no_setclr(struct clk_hw *hw)
  {
  	mtk_cg_clr_bit_no_setclr(hw);
-@@ -155,7 +199,8 @@
+@@ -155,7 +199,8 @@ static void mtk_cg_disable_inv_no_setclr(struct clk_hw *hw)
  static bool mtk_cg_uses_hwv(const struct clk_ops *ops)
  {
  	if (ops == &mtk_clk_gate_hwv_ops_setclr ||
@@ -145,7 +187,7 @@
  		return true;
  
  	return false;
-@@ -189,6 +234,31 @@
+@@ -189,6 +234,31 @@ const struct clk_ops mtk_clk_gate_hwv_ops_setclr_inv = {
  };
  EXPORT_SYMBOL_GPL(mtk_clk_gate_hwv_ops_setclr_inv);
  
@@ -177,9 +219,11 @@
  const struct clk_ops mtk_clk_gate_ops_no_setclr = {
  	.is_enabled	= mtk_cg_bit_is_cleared,
  	.enable		= mtk_cg_enable_no_setclr,
+diff --git a/drivers/clk/mediatek/clk-gate.h b/drivers/clk/mediatek/clk-gate.h
+index 4f05b9855..360e7d5cc 100644
 --- a/drivers/clk/mediatek/clk-gate.h
 +++ b/drivers/clk/mediatek/clk-gate.h
-@@ -21,6 +146,9 @@
+@@ -21,6 +21,9 @@ extern const struct clk_ops mtk_clk_gate_ops_no_setclr;
  extern const struct clk_ops mtk_clk_gate_ops_no_setclr_inv;
  extern const struct clk_ops mtk_clk_gate_hwv_ops_setclr;
  extern const struct clk_ops mtk_clk_gate_hwv_ops_setclr_inv;
@@ -189,9 +233,12 @@
  
  struct mtk_gate_regs {
  	u32 sta_ofs;
---- a/drivers/clk/mediatek/clk-mt6897-apmixedsys.c
+diff --git a/drivers/clk/mediatek/clk-mt6897-apmixedsys.c b/drivers/clk/mediatek/clk-mt6897-apmixedsys.c
+new file mode 100644
+index 000000000..2d15cc13b
+--- /dev/null
 +++ b/drivers/clk/mediatek/clk-mt6897-apmixedsys.c
-@@ -0,0 +128,231 @@
+@@ -0,0 +1,231 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2023 MediaTek Inc.
@@ -423,9 +470,12 @@
 +
 +MODULE_DESCRIPTION("MediaTek MT6897 apmixedsys clocks driver");
 +MODULE_LICENSE("GPL");
---- a/drivers/clk/mediatek/clk-mt6897-cam.c
+diff --git a/drivers/clk/mediatek/clk-mt6897-cam.c b/drivers/clk/mediatek/clk-mt6897-cam.c
+new file mode 100644
+index 000000000..1da3ea81c
+--- /dev/null
 +++ b/drivers/clk/mediatek/clk-mt6897-cam.c
-@@ -0,0 +359,135 @@
+@@ -0,0 +1,135 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2023 MediaTek Inc.
@@ -561,10 +611,13 @@
 +
 +MODULE_DESCRIPTION("MediaTek MT6897 camera clocks driver");
 +MODULE_LICENSE("GPL");
-\ 文件末尾没有换行符
---- a/drivers/clk/mediatek/clk-mt6897-mmsys.c
+\ No newline at end of file
+diff --git a/drivers/clk/mediatek/clk-mt6897-mmsys.c b/drivers/clk/mediatek/clk-mt6897-mmsys.c
+new file mode 100644
+index 000000000..804dc9cf8
+--- /dev/null
 +++ b/drivers/clk/mediatek/clk-mt6897-mmsys.c
-@@ -0,0 +517,428 @@
+@@ -0,0 +1,428 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2023 MediaTek Inc.
@@ -993,9 +1046,12 @@
 +
 +MODULE_DESCRIPTION("MediaTek MT6897 mmsys clocks driver");
 +MODULE_LICENSE("GPL");
---- a/drivers/clk/mediatek/clk-mt6897-peri_ao.c
+diff --git a/drivers/clk/mediatek/clk-mt6897-peri_ao.c b/drivers/clk/mediatek/clk-mt6897-peri_ao.c
+new file mode 100644
+index 000000000..a52bc7fb2
+--- /dev/null
 +++ b/drivers/clk/mediatek/clk-mt6897-peri_ao.c
-@@ -0,0 +970,138 @@
+@@ -0,0 +1,138 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2023 MediaTek Inc.
@@ -1134,9 +1190,12 @@
 +
 +MODULE_DESCRIPTION("MediaTek MT6897 pericfg_ao clock controller driver");
 +MODULE_LICENSE("GPL");
---- a/drivers/clk/mediatek/clk-mt6897-topckgen.c
+diff --git a/drivers/clk/mediatek/clk-mt6897-topckgen.c b/drivers/clk/mediatek/clk-mt6897-topckgen.c
+new file mode 100644
+index 000000000..8e251d883
+--- /dev/null
 +++ b/drivers/clk/mediatek/clk-mt6897-topckgen.c
-@@ -0,0 +1108,1291 @@
+@@ -0,0 +1,1291 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2023 MediaTek Inc.
@@ -2428,9 +2487,12 @@
 +
 +MODULE_DESCRIPTION("MediaTek MT6897 top clock generator driver");
 +MODULE_LICENSE("GPL");
---- a/drivers/clk/mediatek/clk-mt6897-ufs.c
+diff --git a/drivers/clk/mediatek/clk-mt6897-ufs.c b/drivers/clk/mediatek/clk-mt6897-ufs.c
+new file mode 100644
+index 000000000..d091724b0
+--- /dev/null
 +++ b/drivers/clk/mediatek/clk-mt6897-ufs.c
-@@ -0,0 +2399,125 @@
+@@ -0,0 +1,125 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2023 MediaTek Inc.
@@ -2556,9 +2618,12 @@
 +
 +MODULE_DESCRIPTION("MediaTek MT6897 ufscfg_ao and ufscfg_pdn clock controller driver");
 +MODULE_LICENSE("GPL");
---- a/drivers/clk/mediatek/clk-mt6897-vcodec.c
+diff --git a/drivers/clk/mediatek/clk-mt6897-vcodec.c b/drivers/clk/mediatek/clk-mt6897-vcodec.c
+new file mode 100644
+index 000000000..063c2c859
+--- /dev/null
 +++ b/drivers/clk/mediatek/clk-mt6897-vcodec.c
-@@ -0,0 +2524,125 @@
+@@ -0,0 +1,125 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2023 MediaTek Inc.
@@ -2684,6 +2749,9 @@
 +
 +MODULE_DESCRIPTION("MediaTek MT6897 video codec clocks driver");
 +MODULE_LICENSE("GPL");
+diff --git a/drivers/clk/mediatek/clk-mt6897-vlpckgen.c b/drivers/clk/mediatek/clk-mt6897-vlpckgen.c
+new file mode 100644
+index 000000000..9d4f09474
 --- /dev/null
 +++ b/drivers/clk/mediatek/clk-mt6897-vlpckgen.c
 @@ -0,0 +1,313 @@
@@ -3000,9 +3068,11 @@
 +
 +MODULE_DESCRIPTION("MediaTek MT6897 VLP clock generator driver");
 +MODULE_LICENSE("GPL");
+diff --git a/drivers/clk/mediatek/clk-mtk.c b/drivers/clk/mediatek/clk-mtk.c
+index 3dfdd3a42..763ac1eb3 100644
 --- a/drivers/clk/mediatek/clk-mtk.c
 +++ b/drivers/clk/mediatek/clk-mtk.c
-@@ -634,6 +3761,13 @@
+@@ -634,6 +634,13 @@ static void __mtk_clk_simple_remove(struct platform_device *pdev,
  	struct clk_hw_onecell_data *clk_data = platform_get_drvdata(pdev);
  	const struct mtk_clk_desc *mcd = device_get_match_data(&pdev->dev);
  
@@ -3016,6 +3086,8 @@
  	of_clk_del_provider(node);
  	if (mcd->clks)
  		mtk_clk_unregister_gates(mcd->clks, mcd->num_clks, clk_data);
+diff --git a/drivers/clk/mediatek/clk-mtk.h b/drivers/clk/mediatek/clk-mtk.h
+index 5417b9264..349c80a24 100644
 --- a/drivers/clk/mediatek/clk-mtk.h
 +++ b/drivers/clk/mediatek/clk-mtk.h
 @@ -20,7 +20,14 @@
@@ -3034,9 +3106,11 @@
  
  struct platform_device;
  
+diff --git a/drivers/clk/mediatek/clk-mux.c b/drivers/clk/mediatek/clk-mux.c
+index 5f4b07e7c..c519aac31 100644
 --- a/drivers/clk/mediatek/clk-mux.c
 +++ b/drivers/clk/mediatek/clk-mux.c
-@@ -122,18 +122,26 @@
+@@ -122,18 +122,26 @@ static int mtk_clk_mux_is_enabled(struct clk_hw *hw)
  	return (val & BIT(mux->data->gate_shift)) == 0;
  }
  
@@ -3068,7 +3142,7 @@
  	if (ret)
  		return ret;
  
-@@ -144,17 +152,44 @@
+@@ -144,17 +152,44 @@ static int mtk_clk_mux_hwv_fenc_enable(struct clk_hw *hw)
  	return ret;
  }
  
@@ -3116,7 +3190,7 @@
  }
  
  static u8 mtk_clk_mux_get_parent(struct clk_hw *hw)
-@@ -228,7 +263,8 @@
+@@ -228,7 +263,8 @@ static int mtk_clk_mux_determine_rate(struct clk_hw *hw,
  
  static bool mtk_clk_mux_uses_hwv(const struct clk_ops *ops)
  {
@@ -3126,7 +3200,7 @@
  		return true;
  
  	return false;
-@@ -271,6 +307,16 @@
+@@ -271,6 +307,16 @@ const struct clk_ops mtk_mux_gate_hwv_fenc_clr_set_upd_ops = {
  };
  EXPORT_SYMBOL_GPL(mtk_mux_gate_hwv_fenc_clr_set_upd_ops);
  
@@ -3143,9 +3217,11 @@
  static struct clk_hw *mtk_clk_register_mux(struct device *dev,
  					   const struct mtk_mux *mux,
  					   struct regmap *regmap,
+diff --git a/drivers/clk/mediatek/clk-mux.h b/drivers/clk/mediatek/clk-mux.h
+index 1a9baf306..c2be1e591 100644
 --- a/drivers/clk/mediatek/clk-mux.h
 +++ b/drivers/clk/mediatek/clk-mux.h
-@@ -85,6 +3257,7 @@
+@@ -85,6 +85,7 @@ extern const struct clk_ops mtk_mux_clr_set_upd_ops;
  extern const struct clk_ops mtk_mux_gate_clr_set_upd_ops;
  extern const struct clk_ops mtk_mux_gate_fenc_clr_set_upd_ops;
  extern const struct clk_ops mtk_mux_gate_hwv_fenc_clr_set_upd_ops;
@@ -3153,7 +3229,7 @@
  
  #define MUX_GATE_CLR_SET_UPD_FLAGS(_id, _name, _parents, _mux_ofs,	\
  			_mux_set_ofs, _mux_clr_ofs, _shift, _width,	\
-@@ -168,6 +3341,42 @@
+@@ -168,6 +169,42 @@ extern const struct clk_ops mtk_mux_gate_hwv_fenc_clr_set_upd_ops;
  				_shift, _width, _gate, _upd_ofs, _upd,			\
  				_fenc_sta_mon_ofs, _fenc, 0)
  
@@ -3196,6 +3272,8 @@
  #define MUX_GATE_FENC_CLR_SET_UPD_FLAGS(_id, _name, _parents, _paridx,		\
  			_num_parents, _mux_ofs, _mux_set_ofs, _mux_clr_ofs,	\
  			_shift, _width, _gate, _upd_ofs, _upd,			\
+diff --git a/drivers/clk/mediatek/clk-pll.c b/drivers/clk/mediatek/clk-pll.c
+index e97064868..8a3ab3615 100644
 --- a/drivers/clk/mediatek/clk-pll.c
 +++ b/drivers/clk/mediatek/clk-pll.c
 @@ -9,11 +9,14 @@
@@ -3228,7 +3306,7 @@
  /* default 7 bits integer, can be overridden with pcwibits. */
  #define INTEGER_BITS		7
  
-@@ -304,6 +315,133 @@
+@@ -304,6 +315,133 @@ static void mtk_pll_unprepare_setclr(struct clk_hw *hw)
  	writel(BIT(pll->data->pll_en_bit), pll->en_clr_addr);
  }
  
@@ -3362,7 +3440,7 @@
  const struct clk_ops mtk_pll_ops = {
  	.is_prepared	= mtk_pll_is_prepared,
  	.prepare	= mtk_pll_prepare,
-@@ -323,6 +461,20 @@
+@@ -323,6 +461,20 @@ const struct clk_ops mtk_pll_fenc_clr_set_ops = {
  };
  EXPORT_SYMBOL_GPL(mtk_pll_fenc_clr_set_ops);
  
@@ -3383,7 +3461,7 @@
  struct clk_hw *mtk_clk_register_pll_ops(struct mtk_clk_pll *pll,
  					const struct mtk_pll_data *data,
  					void __iomem *base,
-@@ -377,19 +529,25 @@
+@@ -377,19 +529,25 @@ struct clk_hw *mtk_clk_register_pll_ops(struct mtk_clk_pll *pll,
  	return &pll->hw;
  }
  
@@ -3412,7 +3490,7 @@
  
  	hw = mtk_clk_register_pll_ops(pll, data, base, pll_ops);
  	if (IS_ERR(hw))
-@@ -398,6 +556,13 @@
+@@ -398,6 +556,13 @@ struct clk_hw *mtk_clk_register_pll(struct device *dev,
  	return hw;
  }
  
@@ -3426,7 +3504,7 @@
  void mtk_clk_unregister_pll(struct clk_hw *hw)
  {
  	struct mtk_clk_pll *pll;
-@@ -416,6 +581,7 @@
+@@ -416,6 +581,7 @@ int mtk_clk_register_plls(struct device *dev,
  			  struct clk_hw_onecell_data *clk_data)
  {
  	void __iomem *base;
@@ -3434,7 +3512,7 @@
  	int i;
  	struct clk_hw *hw;
  
-@@ -425,6 +591,14 @@
+@@ -425,6 +591,14 @@ int mtk_clk_register_plls(struct device *dev,
  		return -EINVAL;
  	}
  
@@ -3449,7 +3527,7 @@
  	for (i = 0; i < num_plls; i++) {
  		const struct mtk_pll_data *pll = &plls[i];
  
-@@ -434,7 +608,7 @@
+@@ -434,7 +608,7 @@ int mtk_clk_register_plls(struct device *dev,
  			continue;
  		}
  
@@ -3458,9 +3536,11 @@
  
  		if (IS_ERR(hw)) {
  			pr_err("Failed to register clk %s: %pe\n", pll->name,
+diff --git a/drivers/clk/mediatek/clk-pll.h b/drivers/clk/mediatek/clk-pll.h
+index f49dc2732..46d5f86d0 100644
 --- a/drivers/clk/mediatek/clk-pll.h
 +++ b/drivers/clk/mediatek/clk-pll.h
-@@ -11,6 +3381,7 @@
+@@ -11,6 +11,7 @@
  #include <linux/types.h>
  
  struct device;
@@ -3468,7 +3548,7 @@
  
  struct mtk_pll_div_table {
  	u32 div;
-@@ -52,6 +3423,13 @@
+@@ -52,6 +53,13 @@ struct mtk_pll_data {
  	u8 pll_en_bit; /* Assume 0, indicates BIT(0) by default */
  	u8 pcw_chg_bit;
  	u8 fenc_sta_bit;
@@ -3482,7 +3562,7 @@
  };
  
  /*
-@@ -75,6 +3453,7 @@
+@@ -75,6 +83,7 @@ struct mtk_clk_pll {
  	void __iomem	*en_set_addr;
  	void __iomem	*en_clr_addr;
  	void __iomem	*fenc_addr;
@@ -3490,7 +3570,7 @@
  	const struct mtk_pll_data *data;
  };
  
-@@ -86,6 +3465,7 @@
+@@ -86,6 +95,7 @@ void mtk_clk_unregister_plls(const struct mtk_pll_data *plls, int num_plls,
  
  extern const struct clk_ops mtk_pll_ops;
  extern const struct clk_ops mtk_pll_fenc_clr_set_ops;

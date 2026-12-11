@@ -1,25 +1,19 @@
-# OPD2407 Linux 7.3.4 patch series: 15-spmi-keys-irq
-#
-# With the SPMI 2.0 arbiter in place (14-spmi-mt6897) the PMIC finally has an
-# interrupt domain, but mtk-spmi-keys was written before that existed and can
-# only poll the debounced TOPSTATUS register.  Polling works, yet it cannot
-# wake the system: for s2idle the power key has to be a real wake source.
-#
-# The vendor MT6363 interrupt map (include/linux/mfd/mt6363/core.h) puts the
-# key interrupts in the PSC group: 48 PWRKEY, 49 HOMEKEY, 51 PWRKEY_R,
-# 52 HOMEKEY_R.  Vendor's mfd hands exactly those four to the keys platform
-# device as IRQ resources (DEFINE_RES_IRQ), and the vendor DT has no
-# "interrupts" on the keys node - so they must come from somewhere on our
-# side too.  Here the keys node gets them as a normal interrupt specifier
-# against the PMIC's own two-cell domain (<hwirq> <type>), which needs no
-# custom resource plumbing.
-#
-# Every one of those interrupts only means "the debounced state changed", so
-# all of them run one reporter that reads TOPSTATUS and derives both edges.
-# Wake is enabled on the first one (power-key press) and propagates through
-# the PMIC IRQ chip and the SPMI RCS line to the SoC EINT.
-#
-# Polling is kept as a safety net, slowed from 100 ms to 2 s.
+From 3e80a2b133ba0e54811923c36fd476698d82f26f Mon Sep 17 00:00:00 2001
+From: OPD2407 Port <opd2407@localhost>
+Date: Fri, 11 Dec 2026 14:10:55 +0800
+Subject: [PATCH 16/25] input: misc: mtk-spmi-keys: support interrupt mode
+
+The MT6363 has no mainline mtk-pmic-keys entry and the PMIC interrupt line is
+not wired in DT, so poll the debounced status register or use the IRQ when DT
+provides it.
+
+Signed-off-by: OPD2407 Port <opd2407@localhost>
+---
+ drivers/input/misc/mtk-spmi-keys.c | 175 ++++++++++++++++++++++++-----
+ 1 file changed, 145 insertions(+), 30 deletions(-)
+
+diff --git a/drivers/input/misc/mtk-spmi-keys.c b/drivers/input/misc/mtk-spmi-keys.c
+index fc5a32794..0f5a2103a 100644
 --- a/drivers/input/misc/mtk-spmi-keys.c
 +++ b/drivers/input/misc/mtk-spmi-keys.c
 @@ -2,36 +2,52 @@
@@ -97,7 +91,7 @@
  #define MTK_KEYS_POLL_MAX_MS	2000
  
  /*
-@@ -76,6 +94,11 @@
+@@ -76,6 +94,11 @@ struct mtk_keys {
  	bool status_valid;
  	/* Read-failure backoff: grows on every failed read, reset on success */
  	unsigned int poll_ms;
@@ -109,7 +103,7 @@
  };
  
  /*
-@@ -92,25 +115,20 @@
+@@ -92,25 +115,20 @@ static int mtk_keys_check_code(struct device *dev, unsigned int code)
  	return 0;
  }
  
@@ -144,7 +138,7 @@
  
  	if (!keys->status_valid || status != keys->last_status) {
  		dev_dbg(keys->dev, "TOPSTATUS = 0x%02x\n", status);
-@@ -131,7 +149,38 @@
+@@ -131,7 +149,38 @@ static void mtk_keys_work(struct work_struct *work)
  		input_sync(keys->input_dev);
  	}
  
@@ -184,7 +178,7 @@
  	/* Keep every run on the freezable queue, the first one included. */
  	queue_delayed_work(system_freezable_wq, &keys->poll_work,
  			   msecs_to_jiffies(keys->poll_ms));
-@@ -145,7 +194,8 @@
+@@ -145,7 +194,8 @@ static int mtk_keys_parse(struct mtk_keys *keys)
  	int i = 0, ret;
  
  	/* Default cadence: the first tick is always the fast one. */
@@ -194,7 +188,7 @@
  
  	for_each_available_child_of_node(dev->of_node, child) {
  		if (i >= MTK_KEYS_MAX) {
-@@ -186,11 +236,50 @@
+@@ -186,11 +236,50 @@ static int mtk_keys_parse(struct mtk_keys *keys)
  	return 0;
  }
  
@@ -245,7 +239,7 @@
  
  	keys = devm_kzalloc(dev, sizeof(*keys), GFP_KERNEL);
  	if (!keys)
-@@ -231,8 +320,30 @@
+@@ -231,8 +320,30 @@ static int mtk_keys_probe(struct platform_device *pdev)
  	if (error)
  		return error;
  
@@ -277,7 +271,7 @@
  
  	platform_set_drvdata(pdev, keys);
  
-@@ -250,8 +361,10 @@
+@@ -250,8 +361,10 @@ static int mtk_keys_probe(struct platform_device *pdev)
  	queue_delayed_work(system_freezable_wq, &keys->poll_work,
  			   msecs_to_jiffies(keys->poll_ms));
  
@@ -290,7 +284,7 @@
  
  	return 0;
  }
-@@ -260,6 +373,8 @@
+@@ -260,6 +373,8 @@ static void mtk_keys_remove(struct platform_device *pdev)
  {
  	struct mtk_keys *keys = platform_get_drvdata(pdev);
  
@@ -299,7 +293,7 @@
  	cancel_delayed_work_sync(&keys->poll_work);
  }
  
-@@ -290,7 +405,7 @@
+@@ -290,7 +405,7 @@ static int mtk_keys_resume(struct device *dev)
  
  	if (!keys)
  		return 0;
@@ -308,11 +302,11 @@
  	queue_delayed_work(system_freezable_wq, &keys->poll_work, 0);
  	return 0;
  }
-@@ -316,5 +431,5 @@
+@@ -316,5 +431,5 @@ static struct platform_driver mtk_keys_driver = {
  module_platform_driver(mtk_keys_driver);
  
  MODULE_LICENSE("GPL");
 -MODULE_DESCRIPTION("MediaTek SPMI PMIC keys (MT6363, polled)");
 +MODULE_DESCRIPTION("MediaTek SPMI PMIC keys (MT6363, IRQ or polled)");
  MODULE_AUTHOR("OpenCode");
-\ 文件末尾没有换行符
+\ No newline at end of file

@@ -1,6 +1,46 @@
-# OPD2407 Linux 7.3.4 patch series: 10-docs
-# Generated from the r206 kernel tree (2026-11-28).
---- a/Documentation/devicetree/bindings/clock/mediatek,mt6897-clock.yaml
+From 5f423e9047a384402e4b69dea7ce42a1498d1ce7 Mon Sep 17 00:00:00 2001
+From: OPD2407 Port <opd2407@localhost>
+Date: Fri, 11 Dec 2026 14:10:54 +0800
+Subject: [PATCH 11/25] dt-bindings: document MT6897 compatibles
+
+Document the MT6897 clock, sys-clock and i2c compatibles.
+
+Signed-off-by: OPD2407 Port <opd2407@localhost>
+---
+ .../bindings/clock/mediatek,mt6897-clock.yaml | 133 +++++++++++++
+ .../clock/mediatek,mt6897-sys-clock.yaml      |  87 ++++++++
+ .../devicetree/bindings/i2c/i2c-mt65xx.yaml   |   1 +
+ .../iio/adc/mediatek,mt6359-auxadc.yaml       |  17 ++
+ .../bindings/mfd/mediatek,mt6363.yaml         | 160 +++++++++++++++
+ .../bindings/mfd/mediatek,mt6685.yaml         |  42 ++++
+ .../bindings/mfd/mediatek,mt8195-scpsys.yaml  |   1 +
+ .../bindings/net/wireless/mediatek,mt76.yaml  |  94 +++++++++
+ .../pinctrl/mediatek,mt6897-pinctrl.yaml      | 188 ++++++++++++++++++
+ .../power/mediatek,power-controller.yaml      |  24 +++
+ .../regulator/mediatek,mt6368-regulator.yaml  |  88 ++++++++
+ .../mediatek,mt6897-consys-carveouts.yaml     |  72 +++++++
+ .../soc/mediatek/mediatek,mt6897-consys.yaml  | 171 ++++++++++++++++
+ .../bindings/sound/awinic,aw88395.yaml        |   7 +-
+ .../bindings/sound/mediatek,mt6368-sound.yaml |  77 +++++++
+ .../bindings/sound/mediatek,mt6897-afe.yaml   | 112 +++++++++++
+ .../sound/mediatek,mt6897-mt6368.yaml         |  99 +++++++++
+ 17 files changed, 1372 insertions(+), 1 deletion(-)
+ create mode 100644 Documentation/devicetree/bindings/clock/mediatek,mt6897-clock.yaml
+ create mode 100644 Documentation/devicetree/bindings/clock/mediatek,mt6897-sys-clock.yaml
+ create mode 100644 Documentation/devicetree/bindings/mfd/mediatek,mt6363.yaml
+ create mode 100644 Documentation/devicetree/bindings/mfd/mediatek,mt6685.yaml
+ create mode 100644 Documentation/devicetree/bindings/pinctrl/mediatek,mt6897-pinctrl.yaml
+ create mode 100644 Documentation/devicetree/bindings/regulator/mediatek,mt6368-regulator.yaml
+ create mode 100644 Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6897-consys-carveouts.yaml
+ create mode 100644 Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6897-consys.yaml
+ create mode 100644 Documentation/devicetree/bindings/sound/mediatek,mt6368-sound.yaml
+ create mode 100644 Documentation/devicetree/bindings/sound/mediatek,mt6897-afe.yaml
+ create mode 100644 Documentation/devicetree/bindings/sound/mediatek,mt6897-mt6368.yaml
+
+diff --git a/Documentation/devicetree/bindings/clock/mediatek,mt6897-clock.yaml b/Documentation/devicetree/bindings/clock/mediatek,mt6897-clock.yaml
+new file mode 100644
+index 000000000..f8bc496b6
+--- /dev/null
 +++ b/Documentation/devicetree/bindings/clock/mediatek,mt6897-clock.yaml
 @@ -0,0 +1,133 @@
 +# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
@@ -136,7 +176,10 @@
 +        reg = <0x17000000 0x1000>;
 +        #clock-cells = <1>;
 +    };
---- a/Documentation/devicetree/bindings/clock/mediatek,mt6897-sys-clock.yaml
+diff --git a/Documentation/devicetree/bindings/clock/mediatek,mt6897-sys-clock.yaml b/Documentation/devicetree/bindings/clock/mediatek,mt6897-sys-clock.yaml
+new file mode 100644
+index 000000000..6a84f67fb
+--- /dev/null
 +++ b/Documentation/devicetree/bindings/clock/mediatek,mt6897-sys-clock.yaml
 @@ -0,0 +1,87 @@
 +# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
@@ -226,9 +269,11 @@
 +        reg = <0x1c013000 0x1000>;
 +        #clock-cells = <1>;
 +    };
+diff --git a/Documentation/devicetree/bindings/i2c/i2c-mt65xx.yaml b/Documentation/devicetree/bindings/i2c/i2c-mt65xx.yaml
+index ecd5783f0..47de29ecf 100644
 --- a/Documentation/devicetree/bindings/i2c/i2c-mt65xx.yaml
 +++ b/Documentation/devicetree/bindings/i2c/i2c-mt65xx.yaml
-@@ -53,6 +53,7 @@
+@@ -53,6 +53,7 @@ properties:
        - items:
            - enum:
                - mediatek,mt6878-i2c
@@ -236,9 +281,11 @@
                - mediatek,mt6991-i2c
                - mediatek,mt8189-i2c
                - mediatek,mt8196-i2c
+diff --git a/Documentation/devicetree/bindings/iio/adc/mediatek,mt6359-auxadc.yaml b/Documentation/devicetree/bindings/iio/adc/mediatek,mt6359-auxadc.yaml
+index c2f7387e4..a39713ad5 100644
 --- a/Documentation/devicetree/bindings/iio/adc/mediatek,mt6359-auxadc.yaml
 +++ b/Documentation/devicetree/bindings/iio/adc/mediatek,mt6359-auxadc.yaml
-@@ -31,6 +31,9 @@
+@@ -31,6 +31,9 @@ properties:
                - mediatek,mt6365-auxadc
            - const: mediatek,mt6359-auxadc
  
@@ -248,7 +295,7 @@
    "#io-channel-cells":
      const: 1
  
-@@ -39,3 +42,17 @@
+@@ -39,3 +42,17 @@ required:
    - "#io-channel-cells"
  
  additionalProperties: false
@@ -266,7 +313,10 @@
 +else:
 +  properties:
 +    reg: false
---- a/Documentation/devicetree/bindings/mfd/mediatek,mt6363.yaml
+diff --git a/Documentation/devicetree/bindings/mfd/mediatek,mt6363.yaml b/Documentation/devicetree/bindings/mfd/mediatek,mt6363.yaml
+new file mode 100644
+index 000000000..b5fba7215
+--- /dev/null
 +++ b/Documentation/devicetree/bindings/mfd/mediatek,mt6363.yaml
 @@ -0,0 +1,160 @@
 +# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
@@ -429,7 +479,10 @@
 +        };
 +      };
 +    };
---- a/Documentation/devicetree/bindings/mfd/mediatek,mt6685.yaml
+diff --git a/Documentation/devicetree/bindings/mfd/mediatek,mt6685.yaml b/Documentation/devicetree/bindings/mfd/mediatek,mt6685.yaml
+new file mode 100644
+index 000000000..74ecfcbe3
+--- /dev/null
 +++ b/Documentation/devicetree/bindings/mfd/mediatek,mt6685.yaml
 @@ -0,0 +1,42 @@
 +# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
@@ -474,9 +527,11 @@
 +            reg = <0x9 SPMI_USID>;
 +        };
 +    };
+diff --git a/Documentation/devicetree/bindings/mfd/mediatek,mt8195-scpsys.yaml b/Documentation/devicetree/bindings/mfd/mediatek,mt8195-scpsys.yaml
+index 9f073d0c2..106dbbabb 100644
 --- a/Documentation/devicetree/bindings/mfd/mediatek,mt8195-scpsys.yaml
 +++ b/Documentation/devicetree/bindings/mfd/mediatek,mt8195-scpsys.yaml
-@@ -21,6 +21,7 @@
+@@ -21,6 +21,7 @@ properties:
        - enum:
            - mediatek,mt6795-scpsys
            - mediatek,mt6893-scpsys
@@ -484,9 +539,11 @@
            - mediatek,mt8167-scpsys
            - mediatek,mt8173-scpsys
            - mediatek,mt8183-scpsys
+diff --git a/Documentation/devicetree/bindings/net/wireless/mediatek,mt76.yaml b/Documentation/devicetree/bindings/net/wireless/mediatek,mt76.yaml
+index ae6b97cdc..720afffdf 100644
 --- a/Documentation/devicetree/bindings/net/wireless/mediatek,mt76.yaml
 +++ b/Documentation/devicetree/bindings/net/wireless/mediatek,mt76.yaml
-@@ -18,11 +18,17 @@
+@@ -18,11 +18,17 @@ description: |
    node of the PCI controller to which the wireless chip is connected.
    Alternatively, it can specify the wireless part of the MT7628/MT7688
    or MT7622/MT7986 SoC.
@@ -504,7 +561,7 @@
        - mediatek,mt7628-wmac
        - mediatek,mt7622-wmac
        - mediatek,mt7981-wmac
-@@ -48,6 +54,47 @@
+@@ -48,6 +54,47 @@ properties:
    memory-region:
      maxItems: 1
  
@@ -552,10 +609,14 @@
    resets:
      maxItems: 1
      description:
-@@ -291,6 +338,33 @@
-       properties:
-         compatible:
-           contains:
+@@ -287,6 +334,33 @@ required:
+ 
+ allOf:
+   - $ref: ieee80211.yaml#
++  - if:
++      properties:
++        compatible:
++          contains:
 +            const: mediatek,mt6897-wifi
 +    then:
 +      properties:
@@ -579,17 +640,14 @@
 +        mediatek,connsys: false
 +        mediatek,fem-parts: false
 +        mediatek,fem-pins: false
-+  - if:
-+      properties:
-+        compatible:
-+          contains:
-             enum:
-               - mediatek,mt7981-wmac
-               - mediatek,mt7986-wmac
-@@ -307,6 +381,26 @@
+   - if:
+       properties:
+         compatible:
+@@ -306,6 +380,26 @@ allOf:
+ unevaluatedProperties: false
  
  examples:
-   - |
++  - |
 +    #include <dt-bindings/interrupt-controller/arm-gic.h>
 +    #include <dt-bindings/interrupt-controller/irq.h>
 +
@@ -609,11 +667,13 @@
 +      };
 +    };
 +
-+  - |
+   - |
      pcie0 {
        #address-cells = <3>;
-       #size-cells = <2>;
---- a/Documentation/devicetree/bindings/pinctrl/mediatek,mt6897-pinctrl.yaml
+diff --git a/Documentation/devicetree/bindings/pinctrl/mediatek,mt6897-pinctrl.yaml b/Documentation/devicetree/bindings/pinctrl/mediatek,mt6897-pinctrl.yaml
+new file mode 100644
+index 000000000..bb119ae90
+--- /dev/null
 +++ b/Documentation/devicetree/bindings/pinctrl/mediatek,mt6897-pinctrl.yaml
 @@ -0,0 +1,188 @@
 +# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
@@ -804,9 +864,11 @@
 +            };
 +        };
 +    };
+diff --git a/Documentation/devicetree/bindings/power/mediatek,power-controller.yaml b/Documentation/devicetree/bindings/power/mediatek,power-controller.yaml
+index d03e4a925..ecd49e9d5 100644
 --- a/Documentation/devicetree/bindings/power/mediatek,power-controller.yaml
 +++ b/Documentation/devicetree/bindings/power/mediatek,power-controller.yaml
-@@ -27,6 +27,7 @@
+@@ -27,6 +27,7 @@ properties:
        - mediatek,mt6795-power-controller
        - mediatek,mt6858-power-controller
        - mediatek,mt6893-power-controller
@@ -814,7 +876,7 @@
        - mediatek,mt8167-power-controller
        - mediatek,mt8173-power-controller
        - mediatek,mt8183-power-controller
-@@ -59,6 +60,14 @@
+@@ -59,6 +60,14 @@ properties:
      minItems: 1
      maxItems: 6
  
@@ -829,7 +891,7 @@
  patternProperties:
    "^power-domain@[0-9a-f]+$":
      $ref: "#/$defs/power-domain-node"
-@@ -106,6 +115,7 @@
+@@ -106,6 +115,7 @@ $defs:
                "include/dt-bindings/power/mt6795-power.h" - for MT8167 type power domain.
                "include/dt-bindings/power/mediatek,mt6858-power.h" - for MT6858 type power domain.
                "include/dt-bindings/power/mediatek,mt6893-power.h" - for MT6893 type power domain.
@@ -837,7 +899,7 @@
                "include/dt-bindings/power/mt8167-power.h" - for MT8167 type power domain.
                "include/dt-bindings/power/mt8173-power.h" - for MT8173 type power domain.
                "include/dt-bindings/power/mt8183-power.h" - for MT8183 type power domain.
-@@ -180,6 +190,7 @@
+@@ -180,6 +190,7 @@ allOf:
          compatible:
            contains:
              enum:
@@ -845,10 +907,12 @@
                - mediatek,mt8183-power-controller
                - mediatek,mt8196-power-controller
      then:
-@@ -190,6 +201,19 @@
+@@ -188,6 +199,19 @@ allOf:
+           minItems: 2
+           maxItems: 2
  
-   - if:
-       properties:
++  - if:
++      properties:
 +        compatible:
 +          contains:
 +            const: mediatek,mt6897-power-controller
@@ -860,12 +924,13 @@
 +      properties:
 +        mediatek,hardware-voter: false
 +
-+  - if:
-+      properties:
+   - if:
+       properties:
          compatible:
-           contains:
-             enum:
---- a/Documentation/devicetree/bindings/regulator/mediatek,mt6368-regulator.yaml
+diff --git a/Documentation/devicetree/bindings/regulator/mediatek,mt6368-regulator.yaml b/Documentation/devicetree/bindings/regulator/mediatek,mt6368-regulator.yaml
+new file mode 100644
+index 000000000..ffacaaf6e
+--- /dev/null
 +++ b/Documentation/devicetree/bindings/regulator/mediatek,mt6368-regulator.yaml
 @@ -0,0 +1,88 @@
 +# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
@@ -956,7 +1021,10 @@
 +  - reg
 +
 +additionalProperties: false
---- a/Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6897-consys-carveouts.yaml
+diff --git a/Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6897-consys-carveouts.yaml b/Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6897-consys-carveouts.yaml
+new file mode 100644
+index 000000000..4cedf837c
+--- /dev/null
 +++ b/Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6897-consys-carveouts.yaml
 @@ -0,0 +1,72 @@
 +# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
@@ -1031,7 +1099,10 @@
 +        emi-alignment = <0x100000>;
 +        emi-max-addr = <0xc0000000>;
 +    };
---- a/Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6897-consys.yaml
+diff --git a/Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6897-consys.yaml b/Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6897-consys.yaml
+new file mode 100644
+index 000000000..296cb9fac
+--- /dev/null
 +++ b/Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6897-consys.yaml
 @@ -0,0 +1,171 @@
 +# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
@@ -1205,9 +1276,11 @@
 +            emi-max-addr = <0x90000000>;
 +        };
 +    };
+diff --git a/Documentation/devicetree/bindings/sound/awinic,aw88395.yaml b/Documentation/devicetree/bindings/sound/awinic,aw88395.yaml
+index b9abb1094..35a638b5d 100644
 --- a/Documentation/devicetree/bindings/sound/awinic,aw88395.yaml
 +++ b/Documentation/devicetree/bindings/sound/awinic,aw88395.yaml
-@@ -32,6 +32,12 @@
+@@ -32,6 +32,12 @@ properties:
  
    reset-gpios:
      maxItems: 1
@@ -1220,7 +1293,7 @@
  
    dvdd-supply: true
  
-@@ -67,7 +73,6 @@
+@@ -67,7 +73,6 @@ allOf:
              enum:
                - awinic,aw88081
                - awinic,aw88083
@@ -1228,7 +1301,10 @@
      then:
        properties:
          reset-gpios: false
---- a/Documentation/devicetree/bindings/sound/mediatek,mt6368-sound.yaml
+diff --git a/Documentation/devicetree/bindings/sound/mediatek,mt6368-sound.yaml b/Documentation/devicetree/bindings/sound/mediatek,mt6368-sound.yaml
+new file mode 100644
+index 000000000..a2140aa4a
+--- /dev/null
 +++ b/Documentation/devicetree/bindings/sound/mediatek,mt6368-sound.yaml
 @@ -0,0 +1,77 @@
 +# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
@@ -1308,7 +1384,10 @@
 +    };
 +
 +...
---- a/Documentation/devicetree/bindings/sound/mediatek,mt6897-afe.yaml
+diff --git a/Documentation/devicetree/bindings/sound/mediatek,mt6897-afe.yaml b/Documentation/devicetree/bindings/sound/mediatek,mt6897-afe.yaml
+new file mode 100644
+index 000000000..1625ce064
+--- /dev/null
 +++ b/Documentation/devicetree/bindings/sound/mediatek,mt6897-afe.yaml
 @@ -0,0 +1,112 @@
 +# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
@@ -1423,7 +1502,10 @@
 +        mediatek,topckgen = <&topckgen>;
 +    };
 +...
---- a/Documentation/devicetree/bindings/sound/mediatek,mt6897-mt6368.yaml
+diff --git a/Documentation/devicetree/bindings/sound/mediatek,mt6897-mt6368.yaml b/Documentation/devicetree/bindings/sound/mediatek,mt6897-mt6368.yaml
+new file mode 100644
+index 000000000..f91879e9e
+--- /dev/null
 +++ b/Documentation/devicetree/bindings/sound/mediatek,mt6897-mt6368.yaml
 @@ -0,0 +1,99 @@
 +# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)

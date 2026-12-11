@@ -8,7 +8,7 @@
 kernel/
 ├── config/
 │   └── opd2407-7.3.4.config    OPD2407 完整内核配置
-├── patches/                    按子系统拆分的补丁系列（01–12，Wi-Fi 校准缓存另见 `05b`）
+├── patches/                    按子系统拆分的补丁系列（01–24，Wi-Fi 校准缓存另为 `05b`，共 25 个）
 │   ├── 01-arch-arm64.patch
 │   ├── 02-clk.patch
 │   ├── 03-display.patch
@@ -21,7 +21,19 @@ kernel/
 │   ├── 09-include.patch
 │   ├── 10-docs.patch
 │   ├── 11-drivers-other.patch
-│   └── 12-thermal-dvfs.patch   MT6897 LVTS 三域热传感器
+│   ├── 12-thermal-dvfs.patch   MT6897 LVTS 三域热传感器
+│   ├── 13-rtc-pm-relax.patch   RTC 唤醒闹钟后的 pm_relax
+│   ├── 14-spmi-mt6897.patch    MT6897 PMIF/SPMI
+│   ├── 15-spmi-keys-irq.patch  mtk-spmi-keys 的中断模式
+│   ├── 16-camera-hi846-stream-guard.patch
+│   ├── 17-venc-frontend.patch  VCP VENC 前端
+│   ├── 18-dvfsrc-mt6897.patch  DVFSRC 主体
+│   ├── 19-dvfsrc-regulator-mt6897.patch
+│   ├── 20-interconnect-mt6897.patch
+│   ├── 21-venc-icc-consumer.patch
+│   ├── 22-display-icc-consumer.patch
+│   ├── 23-dvfsrc-delayed-start.patch
+│   └── 24-dvfsrc-vote-start-panic.patch
 ├── drivers/                    树外模块源码
 │   ├── camera/                 mtk-camsv、mtk-seninf、gt9779（hi846 在树内编译）
 │   ├── gpu/                    opd_gpu_pwr（MFG 时钟与 GPUEB 电源管理）
@@ -45,11 +57,27 @@ kernel/
 ./scripts/build-kernel.sh /path/to/linux-7.3.4
 ```
 
-所有补丁均基于干净的 Linux 7.3.4 源码生成，采用标准 `a/`、`b/` 路径，完整 diff 约 1.9 MB（覆盖 253 个文件）。如需单独应用某个子系统的补丁，可直接运行：
+所有补丁均为标准 `git format-patch` 邮件（`From:` / `Subject: [PATCH n/25]` / `Signed-off-by:`，新文件用 `--- /dev/null`），基于干净的 Linux 7.3.4 源码生成，完整 diff 约 2.3 MB（218 个文件段），按顺序 `git am` 可逐字重放出同一棵树。应用顺序以 `scripts/patch-order.txt` 为准（`05b` 依赖 `05` 新建的 `soc.c`/`soc.h`，不能按 glob 排序）。
+
+手工重放整个系列：
 
 ```bash
-patch -p1 -d /path/to/linux-7.3.4 < kernel/patches/03-display.patch
+git -C /path/to/linux-7.3.4 init && \
+  git -C /path/to/linux-7.3.4 add -A && \
+  git -C /path/to/linux-7.3.4 commit -m "Linux 7.3.4 baseline"
+while read -r p; do
+    case "$p" in ''|'#'*) continue ;; esac
+    git -C /path/to/linux-7.3.4 am "kernel/patches/$p"
+done < scripts/patch-order.txt
 ```
+
+只应用某个子系统时，用 `git apply` 而不要用 `patch(1)`：后者会对上下文做模糊匹配，基线一漂移就会半途错位地“成功”。
+
+```bash
+git -C /path/to/linux-7.3.4 apply -p1 kernel/patches/03-display.patch
+```
+
+两个脚本分工：`scripts/build-kernel.sh` 按 `patch-order.txt` 逐个 `git apply`（带 `.opd-applied-patches` 幂等戳），`scripts/check-patches.sh` 校验顺序、构建产物、format-patch 形状，并在 `--tree` 下用 `git am` 重放整个系列。
 
 ### 配置说明
 
@@ -75,6 +103,17 @@ patch -p1 -d /path/to/linux-7.3.4 < kernel/patches/03-display.patch
 | `09` / `10` | 设备树 binding 头文件与文档 |
 | `11` | Regulator、MFD、USB/PHY、firmware、SoC、温控与 pinctrl 等其余驱动修改 |
 | `12` | MT6897 LVTS：三域 data/ops（MCU `0x10316000` / AP `0x10315000` / GPU `0x13ff0000`）、EDATA 校准（golden=57）与 v2 公式；AP 域跳过 IRQ 264、改用 DT 轮询 |
+| `13` | RTC 唤醒闹钟中断后调 `pm_relax()`，否则系统停在“无法挂起”状态 |
+| `14` | MT6897 是 SPMI 2.0，PMIF/SPMI master 寄存器布局与 MT8195/MT8196 相同；与该型号不同，它只有一条总线，节点上带 MMIO 范围 |
+| `15` | MT6363 没有 mainline `mtk-pmic-keys` 入口、PMIC 中断线也没写进 DT，所以轮询去抖后的状态寄存器，DT 给了中断时改用 IRQ |
+| `16` | HI846 忽略重复的 stream on/off，并跟踪电源轨阶段，避免陈旧的帧中断把管线卡死 |
+| `17` | VCP VENC 前端（`mtk_vcp_venc` 与硬件 ops） |
+| `18` | DVFSRC 的 MT6983 式寄存器表与 OPP 描述，带可选 `no_start` 模式 |
+| `19` | VCORE / VCORE_SSHUB / VGPU 三个经 DVFSRC 的稳压器 |
+| `20` | 按 mt8196 写法补 MT6897 的 interconnect provider |
+| `21` / `22` | VENC 与显示控制器改为 ICC consumer，不再直接写 EMI 带宽寄存器 |
+| `23` | DVFS 投票推迟到 `delayed_work`，等稳压器与 consumer 注册完再启动 |
+| `24` | 首次投票前经 SMC 暂停 VCOREFS，并注册 panic notifier，让“初始化前投票”干净报错而不是 panic |
 
 ---
 

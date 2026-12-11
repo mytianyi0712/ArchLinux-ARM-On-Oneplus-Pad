@@ -1,8 +1,92 @@
-# OPD2407 Linux 7.3.4 patch series: 11-drivers-other
-# Generated from the r206 kernel tree (2026-11-28).
+From 4a96bd99b057f9709219e883e187acb36a94be1b Mon Sep 17 00:00:00 2001
+From: OPD2407 Port <opd2407@localhost>
+Date: Fri, 11 Dec 2026 14:10:54 +0800
+Subject: [PATCH 12/25] drivers: misc MT6897 enablement
+
+Regulator, MFD, USB/PHY, firmware, SoC, thermal and pinctrl changes required
+to boot MT6897.
+
+Signed-off-by: OPD2407 Port <opd2407@localhost>
+---
+ drivers/i2c/busses/Kconfig                    |   20 +
+ drivers/i2c/busses/Makefile                   |    1 +
+ drivers/i2c/busses/i2c-mt65xx.c               |   23 +
+ drivers/i2c/busses/i2c-mtk-pio.c              |  777 ++++
+ drivers/input/misc/Kconfig                    |   12 +
+ drivers/input/misc/Makefile                   |    1 +
+ drivers/input/misc/mtk-spmi-keys.c            |  320 ++
+ drivers/mfd/Kconfig                           |   30 +
+ drivers/mfd/Makefile                          |    2 +
+ drivers/mfd/mt6375.c                          |  227 ++
+ drivers/mfd/mtk-spmi-pmic.c                   |  516 +++
+ drivers/phy/mediatek/Makefile                 |    1 +
+ .../phy/mediatek/phy-mtk-mipi-dsi-mt6897.c    |  239 ++
+ drivers/phy/mediatek/phy-mtk-mipi-dsi.c       |    7 +
+ drivers/phy/mediatek/phy-mtk-mipi-dsi.h       |    5 +
+ drivers/phy/mediatek/phy-mtk-ufs.c            |   27 +-
+ drivers/phy/mediatek/phy-mtk-xsphy.c          |  182 +-
+ drivers/pinctrl/mediatek/Kconfig              |   10 +
+ drivers/pinctrl/mediatek/Makefile             |    1 +
+ drivers/pinctrl/mediatek/pinctrl-mt6897.c     | 1745 +++++++++
+ .../pinctrl/mediatek/pinctrl-mtk-common-v2.c  |   16 +-
+ drivers/pinctrl/mediatek/pinctrl-mtk-mt6897.h | 2673 ++++++++++++++
+ drivers/pmdomain/mediatek/mt6897-pm-domains.h |  917 +++++
+ drivers/pmdomain/mediatek/mtk-pm-domains.c    |  103 +-
+ drivers/pmdomain/mediatek/mtk-pm-domains.h    |    5 +
+ drivers/regulator/Kconfig                     |   16 +
+ drivers/regulator/Makefile                    |    1 +
+ drivers/regulator/mt6363-regulator.c          |  249 +-
+ drivers/regulator/mt6368-regulator.c          |  844 +++++
+ drivers/remoteproc/Kconfig                    |   13 +
+ drivers/remoteproc/Makefile                   |    1 +
+ drivers/remoteproc/mtk_vcp.c                  | 3248 +++++++++++++++++
+ drivers/soc/mediatek/Kconfig                  |   33 +
+ drivers/soc/mediatek/Makefile                 |    4 +
+ drivers/soc/mediatek/mt6897-mmsys.h           |  179 +
+ drivers/soc/mediatek/mtk-connsys.c            |  700 ++++
+ drivers/soc/mediatek/mtk-mmsys.c              |   35 +-
+ drivers/soc/mediatek/mtk-mmsys.h              |    3 +
+ drivers/soc/mediatek/mtk-mutex.c              |  190 +-
+ drivers/soc/mediatek/opd-disp-clk.c           |   66 +
+ drivers/soc/mediatek/opd-ovl-quiet.c          |   53 +
+ drivers/soc/mediatek/opd-syscon-stub.c        |   41 +
+ drivers/spi/spi-mt65xx.c                      |   62 +-
+ drivers/spmi/spmi-mtk-pmif.c                  |   75 +-
+ drivers/usb/host/xhci.c                       |   31 +
+ drivers/usb/mtu3/mtu3.h                       |    2 +
+ drivers/usb/mtu3/mtu3_core.c                  |    1 +
+ drivers/usb/mtu3/mtu3_dr.c                    |   76 +
+ drivers/usb/mtu3/mtu3_host.c                  |    8 +
+ drivers/usb/mtu3/mtu3_plat.c                  |   35 +
+ drivers/usb/typec/tcpm/Kconfig                |   15 +
+ drivers/usb/typec/tcpm/Makefile               |    1 +
+ drivers/usb/typec/tcpm/tcpci.c                |  814 ++++-
+ drivers/usb/typec/tcpm/tcpci_mt6375.c         | 1178 ++++++
+ drivers/usb/typec/tcpm/tcpm.c                 |  320 +-
+ net/bluetooth/hci_sync.c                      |    3 +-
+ 56 files changed, 15939 insertions(+), 218 deletions(-)
+ create mode 100644 drivers/i2c/busses/i2c-mtk-pio.c
+ create mode 100644 drivers/input/misc/mtk-spmi-keys.c
+ create mode 100644 drivers/mfd/mt6375.c
+ create mode 100644 drivers/mfd/mtk-spmi-pmic.c
+ create mode 100644 drivers/phy/mediatek/phy-mtk-mipi-dsi-mt6897.c
+ create mode 100644 drivers/pinctrl/mediatek/pinctrl-mt6897.c
+ create mode 100644 drivers/pinctrl/mediatek/pinctrl-mtk-mt6897.h
+ create mode 100644 drivers/pmdomain/mediatek/mt6897-pm-domains.h
+ create mode 100644 drivers/regulator/mt6368-regulator.c
+ create mode 100644 drivers/remoteproc/mtk_vcp.c
+ create mode 100644 drivers/soc/mediatek/mt6897-mmsys.h
+ create mode 100644 drivers/soc/mediatek/mtk-connsys.c
+ create mode 100644 drivers/soc/mediatek/opd-disp-clk.c
+ create mode 100644 drivers/soc/mediatek/opd-ovl-quiet.c
+ create mode 100644 drivers/soc/mediatek/opd-syscon-stub.c
+ create mode 100644 drivers/usb/typec/tcpm/tcpci_mt6375.c
+
+diff --git a/drivers/i2c/busses/Kconfig b/drivers/i2c/busses/Kconfig
+index d7b895083..bb83cbe8d 100644
 --- a/drivers/i2c/busses/Kconfig
 +++ b/drivers/i2c/busses/Kconfig
-@@ -916,6 +916,26 @@
+@@ -916,6 +916,26 @@ config I2C_MT65XX
  	  If you want to use MediaTek(R) I2C interface, say Y or M here.
  	  If unsure, say N.
  
@@ -29,9 +113,11 @@
  config I2C_MT7621
  	tristate "MT7621/MT7628 I2C Controller"
  	depends on (RALINK && (SOC_MT7620 || SOC_MT7621)) || ARCH_AIROHA || COMPILE_TEST
+diff --git a/drivers/i2c/busses/Makefile b/drivers/i2c/busses/Makefile
+index 3755c54b3..a962f773c 100644
 --- a/drivers/i2c/busses/Makefile
 +++ b/drivers/i2c/busses/Makefile
-@@ -85,6 +85,7 @@
+@@ -85,6 +85,7 @@ obj-$(CONFIG_I2C_MESON)		+= i2c-meson.o
  obj-$(CONFIG_I2C_MICROCHIP_CORE)	+= i2c-microchip-corei2c.o
  obj-$(CONFIG_I2C_MPC)		+= i2c-mpc.o
  obj-$(CONFIG_I2C_MT65XX)	+= i2c-mt65xx.o
@@ -39,9 +125,11 @@
  obj-$(CONFIG_I2C_MT7621)	+= i2c-mt7621.o
  obj-$(CONFIG_I2C_MV64XXX)	+= i2c-mv64xxx.o
  obj-$(CONFIG_I2C_MXS)		+= i2c-mxs.o
+diff --git a/drivers/i2c/busses/i2c-mt65xx.c b/drivers/i2c/busses/i2c-mt65xx.c
+index 307925fb7..83aa18a0b 100644
 --- a/drivers/i2c/busses/i2c-mt65xx.c
 +++ b/drivers/i2c/busses/i2c-mt65xx.c
-@@ -523,6 +523,28 @@
+@@ -523,6 +523,28 @@ static const struct mtk_i2c_compatible mt8192_compat = {
  	.max_dma_support = 36,
  };
  
@@ -70,7 +158,7 @@
  static const struct of_device_id mtk_i2c_of_match[] = {
  	{ .compatible = "mediatek,mt2712-i2c", .data = &mt2712_compat },
  	{ .compatible = "mediatek,mt6577-i2c", .data = &mt6577_compat },
-@@ -536,6 +558,7 @@
+@@ -536,6 +558,7 @@ static const struct of_device_id mtk_i2c_of_match[] = {
  	{ .compatible = "mediatek,mt8186-i2c", .data = &mt8186_compat },
  	{ .compatible = "mediatek,mt8188-i2c", .data = &mt8188_compat },
  	{ .compatible = "mediatek,mt8192-i2c", .data = &mt8192_compat },
@@ -78,6 +166,9 @@
  	{}
  };
  MODULE_DEVICE_TABLE(of, mtk_i2c_of_match);
+diff --git a/drivers/i2c/busses/i2c-mtk-pio.c b/drivers/i2c/busses/i2c-mtk-pio.c
+new file mode 100644
+index 000000000..8f0dfef49
 --- /dev/null
 +++ b/drivers/i2c/busses/i2c-mtk-pio.c
 @@ -0,0 +1,777 @@
@@ -858,9 +949,11 @@
 +
 +MODULE_DESCRIPTION("MediaTek MT6897 raw-PIO bit-banged I2C adapter");
 +MODULE_LICENSE("GPL");
+diff --git a/drivers/input/misc/Kconfig b/drivers/input/misc/Kconfig
+index 169768e3d..02b98f4ee 100644
 --- a/drivers/input/misc/Kconfig
 +++ b/drivers/input/misc/Kconfig
-@@ -1023,4 +1023,16 @@
+@@ -1023,4 +1023,16 @@ config INPUT_STPMIC1_ONKEY
  	  To compile this driver as a module, choose M here: the
  	  module will be called stpmic1_onkey.
  
@@ -877,13 +970,18 @@
 +	  will be called mtk-spmi-keys.
 +
  endif
+diff --git a/drivers/input/misc/Makefile b/drivers/input/misc/Makefile
+index 1339619f0..7278a0170 100644
 --- a/drivers/input/misc/Makefile
 +++ b/drivers/input/misc/Makefile
-@@ -97,3 +97,4 @@
+@@ -97,3 +97,4 @@ obj-$(CONFIG_INPUT_WM831X_ON)		+= wm831x-on.o
  obj-$(CONFIG_INPUT_XEN_KBDDEV_FRONTEND)	+= xen-kbdfront.o
  obj-$(CONFIG_INPUT_YEALINK)		+= yealink.o
  obj-$(CONFIG_INPUT_IDEAPAD_SLIDEBAR)	+= ideapad_slidebar.o
 +obj-$(CONFIG_INPUT_MTK_SPMI_KEYS)	+= mtk-spmi-keys.o
+diff --git a/drivers/input/misc/mtk-spmi-keys.c b/drivers/input/misc/mtk-spmi-keys.c
+new file mode 100644
+index 000000000..fc5a32794
 --- /dev/null
 +++ b/drivers/input/misc/mtk-spmi-keys.c
 @@ -0,0 +1,320 @@
@@ -1207,10 +1305,12 @@
 +MODULE_LICENSE("GPL");
 +MODULE_DESCRIPTION("MediaTek SPMI PMIC keys (MT6363, polled)");
 +MODULE_AUTHOR("OpenCode");
-\ 文件末尾没有换行符
+\ No newline at end of file
+diff --git a/drivers/mfd/Kconfig b/drivers/mfd/Kconfig
+index 857ca3bb0..8a02b733b 100644
 --- a/drivers/mfd/Kconfig
 +++ b/drivers/mfd/Kconfig
-@@ -1140,6 +1140,20 @@
+@@ -1140,6 +1140,20 @@ config MFD_MT6370
  	  This driver can also be built as a module. If so, the module
  	  will be called "mt6370".
  
@@ -1231,7 +1331,7 @@
  config MFD_MT6397
  	tristate "MediaTek MT6397 PMIC Support"
  	select MFD_CORE
-@@ -1150,6 +1164,22 @@
+@@ -1150,6 +1164,22 @@ config MFD_MT6397
  	  accessing the device; additional drivers must be enabled in order
  	  to use the functionality of the device.
  
@@ -1254,9 +1354,11 @@
  config MFD_MENF21BMC
  	tristate "MEN 14F021P00 Board Management Controller Support"
  	depends on I2C
+diff --git a/drivers/mfd/Makefile b/drivers/mfd/Makefile
+index 72d3944b0..284647914 100644
 --- a/drivers/mfd/Makefile
 +++ b/drivers/mfd/Makefile
-@@ -187,8 +187,10 @@
+@@ -187,8 +187,10 @@ obj-$(CONFIG_MFD_MP2629)	+= mp2629.o
  
  obj-$(CONFIG_MFD_MT6360)	+= mt6360-core.o
  obj-$(CONFIG_MFD_MT6370)	+= mt6370.o
@@ -1267,7 +1369,10 @@
  
  obj-$(CONFIG_RZ_MTU3)		+= rz-mtu3.o
  obj-$(CONFIG_ABX500_CORE)	+= abx500-core.o
---- a/drivers/mfd/mt6375.c
+diff --git a/drivers/mfd/mt6375.c b/drivers/mfd/mt6375.c
+new file mode 100644
+index 000000000..b2ffd18fe
+--- /dev/null
 +++ b/drivers/mfd/mt6375.c
 @@ -0,0 +1,227 @@
 +// SPDX-License-Identifier: GPL-2.0-only
@@ -1497,7 +1602,10 @@
 +
 +MODULE_DESCRIPTION("MediaTek MT6375 PMU/TCPC MFD core");
 +MODULE_LICENSE("GPL");
---- a/drivers/mfd/mtk-spmi-pmic.c
+diff --git a/drivers/mfd/mtk-spmi-pmic.c b/drivers/mfd/mtk-spmi-pmic.c
+new file mode 100644
+index 000000000..285b4d812
+--- /dev/null
 +++ b/drivers/mfd/mtk-spmi-pmic.c
 @@ -0,0 +1,516 @@
 +// SPDX-License-Identifier: GPL-2.0-only
@@ -2016,9 +2124,11 @@
 +MODULE_AUTHOR("AngeloGioacchino Del Regno <angelogioacchino.delregno@collabora.com>");
 +MODULE_DESCRIPTION("MediaTek SPMI PMIC driver");
 +MODULE_LICENSE("GPL");
+diff --git a/drivers/phy/mediatek/Makefile b/drivers/phy/mediatek/Makefile
+index ed0da7087..a9881afbb 100644
 --- a/drivers/phy/mediatek/Makefile
 +++ b/drivers/phy/mediatek/Makefile
-@@ -19,6 +19,7 @@
+@@ -19,6 +19,7 @@ obj-$(CONFIG_PHY_MTK_HDMI)		+= phy-mtk-hdmi-drv.o
  obj-$(CONFIG_PHY_MTK_MIPI_CSI_0_5)	+= phy-mtk-mipi-csi-0-5.o
  
  phy-mtk-mipi-dsi-drv-y			:= phy-mtk-mipi-dsi.o
@@ -2026,7 +2136,10 @@
  phy-mtk-mipi-dsi-drv-y			+= phy-mtk-mipi-dsi-mt8173.o
  phy-mtk-mipi-dsi-drv-y			+= phy-mtk-mipi-dsi-mt8183.o
  phy-mtk-mipi-dsi-drv-y			+= phy-mtk-mipi-dsi-mt8196.o
---- a/drivers/phy/mediatek/phy-mtk-mipi-dsi-mt6897.c
+diff --git a/drivers/phy/mediatek/phy-mtk-mipi-dsi-mt6897.c b/drivers/phy/mediatek/phy-mtk-mipi-dsi-mt6897.c
+new file mode 100644
+index 000000000..d7272302f
+--- /dev/null
 +++ b/drivers/phy/mediatek/phy-mtk-mipi-dsi-mt6897.c
 @@ -0,0 +1,239 @@
 +// SPDX-License-Identifier: GPL-2.0
@@ -2268,9 +2381,11 @@
 +	.mipi_tx_disable_signal = mtk_mipi_tx_power_off_signal,
 +	.mipi_tx_probe = mt6897_mipi_tx_probe,
 +};
+diff --git a/drivers/phy/mediatek/phy-mtk-mipi-dsi.c b/drivers/phy/mediatek/phy-mtk-mipi-dsi.c
+index 46f0cb3ac..d002f55cf 100644
 --- a/drivers/phy/mediatek/phy-mtk-mipi-dsi.c
 +++ b/drivers/phy/mediatek/phy-mtk-mipi-dsi.c
-@@ -176,11 +176,18 @@
+@@ -176,11 +176,18 @@ static int mtk_mipi_tx_probe(struct platform_device *pdev)
  
  	mtk_mipi_tx_get_calibration_datal(mipi_tx);
  
@@ -2289,6 +2404,8 @@
  	{ .compatible = "mediatek,mt8173-mipi-tx", .data = &mt8173_mipitx_data },
  	{ .compatible = "mediatek,mt8183-mipi-tx", .data = &mt8183_mipitx_data },
  	{ .compatible = "mediatek,mt8196-mipi-tx", .data = &mt8196_mipitx_data },
+diff --git a/drivers/phy/mediatek/phy-mtk-mipi-dsi.h b/drivers/phy/mediatek/phy-mtk-mipi-dsi.h
+index e6f967078..a7b32adf9 100644
 --- a/drivers/phy/mediatek/phy-mtk-mipi-dsi.h
 +++ b/drivers/phy/mediatek/phy-mtk-mipi-dsi.h
 @@ -16,11 +16,14 @@
@@ -2306,7 +2423,7 @@
  };
  
  struct mtk_mipi_tx {
-@@ -31,6 +34,7 @@
+@@ -31,6 +34,7 @@ struct mtk_mipi_tx {
  	u32 rt_code[5];
  	const struct mtk_mipitx_data *driver_data;
  	struct clk_hw pll_hw;
@@ -2314,7 +2431,7 @@
  };
  
  struct mtk_mipi_tx *mtk_mipi_tx_from_clk_hw(struct clk_hw *hw);
-@@ -40,6 +44,7 @@
+@@ -40,6 +44,7 @@ unsigned long mtk_mipi_tx_pll_recalc_rate(struct clk_hw *hw,
  					  unsigned long parent_rate);
  
  extern const struct mtk_mipitx_data mt2701_mipitx_data;
@@ -2322,6 +2439,8 @@
  extern const struct mtk_mipitx_data mt8173_mipitx_data;
  extern const struct mtk_mipitx_data mt8183_mipitx_data;
  extern const struct mtk_mipitx_data mt8196_mipitx_data;
+diff --git a/drivers/phy/mediatek/phy-mtk-ufs.c b/drivers/phy/mediatek/phy-mtk-ufs.c
+index fc19e0fa8..364a6febd 100644
 --- a/drivers/phy/mediatek/phy-mtk-ufs.c
 +++ b/drivers/phy/mediatek/phy-mtk-ufs.c
 @@ -8,6 +8,7 @@
@@ -2340,7 +2459,7 @@
  	struct clk_bulk_data clks[UFSPHY_CLKS_CNT];
  };
  
-@@ -120,6 +122,9 @@
+@@ -120,6 +122,9 @@ static int ufs_mtk_phy_power_on(struct phy *generic_phy)
  	struct ufs_mtk_phy *phy = get_ufs_mtk_phy(generic_phy);
  	int ret;
  
@@ -2350,7 +2469,7 @@
  	ret = clk_bulk_prepare_enable(UFSPHY_CLKS_CNT, phy->clks);
  	if (ret)
  		return ret;
-@@ -133,6 +138,9 @@
+@@ -133,6 +138,9 @@ static int ufs_mtk_phy_power_off(struct phy *generic_phy)
  {
  	struct ufs_mtk_phy *phy = get_ufs_mtk_phy(generic_phy);
  
@@ -2360,7 +2479,7 @@
  	ufs_mtk_phy_set_deep_hibern(phy);
  
  	clk_bulk_disable_unprepare(UFSPHY_CLKS_CNT, phy->clks);
-@@ -146,6 +154,23 @@
+@@ -146,6 +154,23 @@ static const struct phy_ops ufs_mtk_phy_ops = {
  	.owner          = THIS_MODULE,
  };
  
@@ -2384,7 +2503,7 @@
  static int ufs_mtk_phy_probe(struct platform_device *pdev)
  {
  	struct device *dev = &pdev->dev;
-@@ -164,7 +189,7 @@
+@@ -164,7 +189,7 @@ static int ufs_mtk_phy_probe(struct platform_device *pdev)
  
  	phy->dev = dev;
  
@@ -2393,6 +2512,8 @@
  	if (ret)
  		return ret;
  
+diff --git a/drivers/phy/mediatek/phy-mtk-xsphy.c b/drivers/phy/mediatek/phy-mtk-xsphy.c
+index cc1d66954..c88bc7eaf 100644
 --- a/drivers/phy/mediatek/phy-mtk-xsphy.c
 +++ b/drivers/phy/mediatek/phy-mtk-xsphy.c
 @@ -54,6 +54,11 @@
@@ -2445,7 +2566,7 @@
  #define P2D_FORCE_IDDIG		BIT(9)
  #define P2D_RG_VBUSVALID	BIT(5)
  #define P2D_RG_SESSEND		BIT(4)
-@@ -107,6 +141,13 @@
+@@ -107,6 +141,13 @@ struct xsphy_instance {
  	int eye_src;
  	int eye_vrt;
  	int eye_term;
@@ -2459,7 +2580,7 @@
  };
  
  struct mtk_xsphy {
-@@ -118,6 +159,12 @@
+@@ -118,6 +159,12 @@ struct mtk_xsphy {
  	struct xsphy_instance *phys[] __counted_by(nphys);
  };
  
@@ -2472,7 +2593,7 @@
  static void u2_phy_slew_rate_calibrate(struct mtk_xsphy *xsphy,
  					struct xsphy_instance *inst)
  {
-@@ -193,6 +240,25 @@
+@@ -193,6 +240,25 @@ static void u2_phy_instance_power_on(struct mtk_xsphy *xsphy,
  	void __iomem *pbase = inst->port_base;
  	u32 index = inst->index;
  
@@ -2498,7 +2619,7 @@
  	mtk_phy_set_bits(pbase + XSP_USBPHYACR6, P2A6_RG_OTG_VBUSCMP_EN);
  
  	mtk_phy_update_bits(pbase + XSP_U2PHYDTM1,
-@@ -202,6 +268,35 @@
+@@ -202,6 +268,35 @@ static void u2_phy_instance_power_on(struct mtk_xsphy *xsphy,
  	dev_dbg(xsphy->dev, "%s(%d)\n", __func__, index);
  }
  
@@ -2534,7 +2655,7 @@
  static void u2_phy_instance_power_off(struct mtk_xsphy *xsphy,
  				      struct xsphy_instance *inst)
  {
-@@ -229,6 +324,7 @@
+@@ -229,6 +324,7 @@ static void u2_phy_instance_set_mode(struct mtk_xsphy *xsphy,
  		tmp |= P2D_FORCE_IDDIG | P2D_RG_IDDIG;
  		break;
  	case PHY_MODE_USB_HOST:
@@ -2542,7 +2663,7 @@
  		tmp |= P2D_FORCE_IDDIG;
  		tmp &= ~P2D_RG_IDDIG;
  		break;
-@@ -256,9 +352,33 @@
+@@ -256,9 +352,33 @@ static void phy_parse_property(struct mtk_xsphy *xsphy,
  					 &inst->eye_vrt);
  		device_property_read_u32(dev, "mediatek,eye-term",
  					 &inst->eye_term);
@@ -2578,7 +2699,7 @@
  		break;
  	case PHY_TYPE_USB3:
  		device_property_read_u32(dev, "mediatek,efuse-intr",
-@@ -301,6 +421,49 @@
+@@ -301,6 +421,49 @@ static void u2_phy_props_set(struct mtk_xsphy *xsphy,
  	if (inst->eye_term)
  		mtk_phy_update_field(pbase + XSP_USBPHYACR1, P2A1_RG_TERM_SEL,
  				     inst->eye_term);
@@ -2628,7 +2749,7 @@
  }
  
  static void u3_phy_props_set(struct mtk_xsphy *xsphy,
-@@ -416,8 +579,10 @@
+@@ -416,8 +579,10 @@ static int mtk_phy_power_on(struct phy *phy)
  	struct mtk_xsphy *xsphy = dev_get_drvdata(phy->dev.parent);
  
  	if (inst->type == PHY_TYPE_USB2) {
@@ -2639,7 +2760,7 @@
  	}
  
  	return 0;
-@@ -447,6 +612,19 @@
+@@ -447,6 +612,19 @@ static int mtk_phy_set_mode(struct phy *phy, enum phy_mode mode, int submode)
  	struct xsphy_instance *inst = phy_get_drvdata(phy);
  	struct mtk_xsphy *xsphy = dev_get_drvdata(phy->dev.parent);
  
@@ -2659,9 +2780,11 @@
  	if (inst->type == PHY_TYPE_USB2)
  		u2_phy_instance_set_mode(xsphy, inst, mode);
  
+diff --git a/drivers/pinctrl/mediatek/Kconfig b/drivers/pinctrl/mediatek/Kconfig
+index 30ef3dc5d..d448cbb50 100644
 --- a/drivers/pinctrl/mediatek/Kconfig
 +++ b/drivers/pinctrl/mediatek/Kconfig
-@@ -196,6 +196,16 @@
+@@ -196,6 +196,16 @@ config PINCTRL_MT6893
  	  Say yes here to support pin controller and gpio driver
  	  on the MediaTek Dimensity 1200 MT6893 Smartphone SoC.
  
@@ -2678,9 +2801,11 @@
  config PINCTRL_MT7622
  	tristate "MediaTek MT7622 pin control"
  	depends on OF
+diff --git a/drivers/pinctrl/mediatek/Makefile b/drivers/pinctrl/mediatek/Makefile
+index 6ee3833dc..5a6dd3f00 100644
 --- a/drivers/pinctrl/mediatek/Makefile
 +++ b/drivers/pinctrl/mediatek/Makefile
-@@ -25,6 +25,7 @@
+@@ -25,6 +25,7 @@ obj-$(CONFIG_PINCTRL_MT6797)		+= pinctrl-mt6797.o
  obj-$(CONFIG_PINCTRL_MT6858)		+= pinctrl-mt6858.o
  obj-$(CONFIG_PINCTRL_MT6878)		+= pinctrl-mt6878.o
  obj-$(CONFIG_PINCTRL_MT6893)		+= pinctrl-mt6893.o
@@ -2688,6 +2813,9 @@
  obj-$(CONFIG_PINCTRL_MT7622)		+= pinctrl-mt7622.o
  obj-$(CONFIG_PINCTRL_MT7623)		+= pinctrl-mt7623.o
  obj-$(CONFIG_PINCTRL_MT7629)		+= pinctrl-mt7629.o
+diff --git a/drivers/pinctrl/mediatek/pinctrl-mt6897.c b/drivers/pinctrl/mediatek/pinctrl-mt6897.c
+new file mode 100644
+index 000000000..ab3cf63e3
 --- /dev/null
 +++ b/drivers/pinctrl/mediatek/pinctrl-mt6897.c
 @@ -0,0 +1,1745 @@
@@ -4436,9 +4564,11 @@
 +
 +MODULE_DESCRIPTION("MediaTek MT6897 Pinctrl Driver");
 +MODULE_LICENSE("GPL");
+diff --git a/drivers/pinctrl/mediatek/pinctrl-mtk-common-v2.c b/drivers/pinctrl/mediatek/pinctrl-mtk-common-v2.c
+index faa6dbf0f..dc9c3ace8 100644
 --- a/drivers/pinctrl/mediatek/pinctrl-mtk-common-v2.c
 +++ b/drivers/pinctrl/mediatek/pinctrl-mtk-common-v2.c
-@@ -389,6 +389,9 @@
+@@ -389,6 +389,9 @@ int mtk_build_eint(struct mtk_pinctrl *hw, struct platform_device *pdev)
  	if (hw->eint->nbase <= 0)
  		return -EINVAL;
  
@@ -4448,7 +4578,7 @@
  	hw->eint->base = devm_kmalloc_array(&pdev->dev, hw->eint->nbase,
  					    sizeof(*hw->eint->base), GFP_KERNEL | __GFP_ZERO);
  	if (!hw->eint->base) {
-@@ -398,19 +401,22 @@
+@@ -398,19 +401,22 @@ int mtk_build_eint(struct mtk_pinctrl *hw, struct platform_device *pdev)
  
  	for (i = hw->soc->nbase_names, j = 0; i < count_reg_names; i++, j++) {
  		hw->eint->base[j] = of_iomap(np, i);
@@ -4473,7 +4603,7 @@
  		ret = -ENODEV;
  		goto err_free_eint;
  	}
-@@ -421,9 +427,13 @@
+@@ -421,9 +427,13 @@ int mtk_build_eint(struct mtk_pinctrl *hw, struct platform_device *pdev)
  	hw->eint->gpio_xlate = &mtk_eint_xt;
  
  	ret = mtk_eint_do_init(hw->eint, hw->soc->eint_pin);
@@ -4488,7 +4618,10 @@
  	return 0;
  
  err_free_eint:
---- a/drivers/pinctrl/mediatek/pinctrl-mtk-mt6897.h
+diff --git a/drivers/pinctrl/mediatek/pinctrl-mtk-mt6897.h b/drivers/pinctrl/mediatek/pinctrl-mtk-mt6897.h
+new file mode 100644
+index 000000000..cca7d08eb
+--- /dev/null
 +++ b/drivers/pinctrl/mediatek/pinctrl-mtk-mt6897.h
 @@ -0,0 +1,2673 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
@@ -7164,7 +7297,10 @@
 +};
 +
 +#endif /* __PINCTRL_MTK_MT6897_H */
---- a/drivers/pmdomain/mediatek/mt6897-pm-domains.h
+diff --git a/drivers/pmdomain/mediatek/mt6897-pm-domains.h b/drivers/pmdomain/mediatek/mt6897-pm-domains.h
+new file mode 100644
+index 000000000..221b23f49
+--- /dev/null
 +++ b/drivers/pmdomain/mediatek/mt6897-pm-domains.h
 @@ -0,0 +1,917 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
@@ -8084,6 +8220,8 @@
 +};
 +
 +#endif /* __SOC_MEDIATEK_MT6897_PM_DOMAINS_H */
+diff --git a/drivers/pmdomain/mediatek/mtk-pm-domains.c b/drivers/pmdomain/mediatek/mtk-pm-domains.c
+index f0fa79e01..b47469ac6 100644
 --- a/drivers/pmdomain/mediatek/mtk-pm-domains.c
 +++ b/drivers/pmdomain/mediatek/mtk-pm-domains.c
 @@ -22,6 +22,7 @@
@@ -8094,7 +8232,7 @@
  #include "mt8167-pm-domains.h"
  #include "mt8173-pm-domains.h"
  #include "mt8183-pm-domains.h"
-@@ -77,6 +78,7 @@
+@@ -77,6 +78,7 @@ struct scpsys_domain {
  struct scpsys {
  	struct device *dev;
  	struct regmap *base;
@@ -8102,7 +8240,7 @@
  	const struct scpsys_soc_data *soc_data;
  	u8 bus_prot_index[BUS_PROT_BLOCK_COUNT];
  	struct regmap **bus_prot;
-@@ -111,7 +113,7 @@
+@@ -111,7 +113,7 @@ static bool scpsys_hwv_domain_is_disable_done(struct scpsys_domain *pd)
  	u32 val[2];
  	u32 mask = BIT(hwv->setclr_bit);
  
@@ -8111,7 +8249,7 @@
  
  	/* Disable is done when the bit is set in DONE, cleared in CLR_STA */
  	return (val[0] & mask) && !(val[1] & mask);
-@@ -124,7 +126,7 @@
+@@ -124,7 +126,7 @@ static bool scpsys_hwv_domain_is_enable_done(struct scpsys_domain *pd)
  	u32 val[3];
  	u32 mask = BIT(hwv->setclr_bit);
  
@@ -8120,7 +8258,7 @@
  
  	/* Enable is done when the bit is set in DONE and EN, cleared in SET_STA */
  	return (val[0] & mask) && (val[1] & mask) && !(val[2] & mask);
-@@ -342,7 +344,7 @@
+@@ -342,7 +344,7 @@ static int scpsys_hwv_power_on(struct generic_pm_domain *genpd)
  		goto err_disable_clks;
  
  	/* Make sure the HW Voter is idle and able to accept commands */
@@ -8129,7 +8267,7 @@
  					      val & BIT(hwv->setclr_bit),
  					      MTK_HWV_POLL_DELAY_US,
  					      MTK_HWV_POLL_TIMEOUT);
-@@ -355,13 +357,13 @@
+@@ -355,13 +357,13 @@ static int scpsys_hwv_power_on(struct generic_pm_domain *genpd)
  	 * Instruct the HWV to power on the MTCMOS (power domain): after that,
  	 * the same bit will be unset immediately by the hardware.
  	 */
@@ -8145,7 +8283,7 @@
  					      val & BIT(hwv->setclr_bit),
  					      MTK_HWV_PREPARE_DELAY_US,
  					      MTK_HWV_PREPARE_TIMEOUT);
-@@ -416,7 +418,7 @@
+@@ -416,7 +418,7 @@ static int scpsys_hwv_power_off_internal(struct scpsys_domain *pd)
  		goto err_infra;
  
  	/* Make sure the HW Voter is idle and able to accept commands */
@@ -8154,7 +8292,7 @@
  					      val & BIT(hwv->setclr_bit),
  					      MTK_HWV_POLL_DELAY_US,
  					      MTK_HWV_POLL_TIMEOUT);
-@@ -428,13 +430,13 @@
+@@ -428,13 +430,13 @@ static int scpsys_hwv_power_off_internal(struct scpsys_domain *pd)
  	 * Instruct the HWV to power off the MTCMOS (power domain): differently
  	 * from poweron, the bit will be kept set.
  	 */
@@ -8170,7 +8308,7 @@
  					      !(val & BIT(hwv->setclr_bit)),
  					      MTK_HWV_PREPARE_DELAY_US,
  					      MTK_HWV_PREPARE_TIMEOUT);
-@@ -483,13 +485,42 @@
+@@ -483,13 +485,42 @@ static int scpsys_ctl_pwrseq_on(struct scpsys_domain *pd)
  
  	/* subsys power on */
  	regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_BIT);
@@ -8215,7 +8353,7 @@
  
  	regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_CLK_DIS_BIT);
  	regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_ISO_BIT);
-@@ -863,6 +894,14 @@
+@@ -863,6 +894,14 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
  	}
  
  	switch (scpsys->soc_data->type) {
@@ -8230,7 +8368,7 @@
  	case SCPSYS_MTCMOS_TYPE_DIRECT_CTL:
  		if (id >= scpsys->soc_data->num_domains) {
  			dev_err(scpsys->dev, "%pOF: invalid domain id %d\n", node, id);
-@@ -971,15 +1010,19 @@
+@@ -971,15 +1010,19 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
  	else
  		pd->genpd.name = node->name;
  
@@ -8253,7 +8391,7 @@
  	}
  
  	/*
-@@ -991,7 +1034,7 @@
+@@ -991,7 +1034,7 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
  	if (MTK_SCPD_CAPS(pd, MTK_SCPD_KEEP_DEFAULT_OFF)) {
  		bool domain_is_on;
  
@@ -8262,7 +8400,7 @@
  			domain_is_on = scpsys_hwv_domain_is_enable_done(pd);
  		else
  			domain_is_on = scpsys_domain_is_on(pd);
-@@ -1087,7 +1130,6 @@
+@@ -1087,7 +1130,6 @@ static int scpsys_add_subdomain(struct scpsys *scpsys, struct device_node *paren
  
  static void scpsys_remove_one_domain(struct scpsys_domain *pd)
  {
@@ -8270,7 +8408,7 @@
  	int ret;
  
  	/*
-@@ -1100,7 +1142,17 @@
+@@ -1100,7 +1142,17 @@ static void scpsys_remove_one_domain(struct scpsys_domain *pd)
  			"failed to remove domain '%s' : %d - state may be inconsistent\n",
  			pd->genpd.name, ret);
  
@@ -8289,7 +8427,7 @@
  		if (scpsys_hwv_domain_is_enable_done(pd))
  			scpsys_hwv_power_off_internal(pd);
  	} else {
-@@ -1108,6 +1160,7 @@
+@@ -1108,6 +1160,7 @@ static void scpsys_remove_one_domain(struct scpsys_domain *pd)
  			scpsys_power_off_internal(pd);
  	}
  
@@ -8297,18 +8435,18 @@
  	clk_bulk_put(pd->num_clks, pd->clks);
  	clk_bulk_put(pd->num_subsys_clks, pd->subsys_clks);
  }
-@@ -1298,6 +1351,10 @@
+@@ -1297,6 +1350,10 @@ static const struct of_device_id scpsys_of_match[] = {
+ 		.compatible = "mediatek,mt6893-power-controller",
  		.data = &mt6893_scpsys_data,
  	},
- 	{
++	{
 +		.compatible = "mediatek,mt6897-power-controller",
 +		.data = &mt6897_scpsys_data,
 +	},
-+	{
+ 	{
  		.compatible = "mediatek,mt8167-power-controller",
  		.data = &mt8167_scpsys_data,
- 	},
-@@ -1369,7 +1426,10 @@
+@@ -1369,7 +1426,10 @@ static int scpsys_probe(struct platform_device *pdev)
  		return -EINVAL;
  	}
  
@@ -8320,7 +8458,7 @@
  
  	scpsys = devm_kzalloc(dev, struct_size(scpsys, domains, num_domains), GFP_KERNEL);
  	if (!scpsys)
-@@ -1406,6 +1466,15 @@
+@@ -1406,6 +1466,15 @@ static int scpsys_probe(struct platform_device *pdev)
  		return PTR_ERR(scpsys->base);
  	}
  
@@ -8336,6 +8474,8 @@
  	if (of_find_property(np, "access-controllers", NULL))
  		ret = scpsys_get_bus_protection(dev, scpsys);
  	else
+diff --git a/drivers/pmdomain/mediatek/mtk-pm-domains.h b/drivers/pmdomain/mediatek/mtk-pm-domains.h
+index 45da83e9d..b3c6a8582 100644
 --- a/drivers/pmdomain/mediatek/mtk-pm-domains.h
 +++ b/drivers/pmdomain/mediatek/mtk-pm-domains.h
 @@ -19,6 +19,7 @@
@@ -8346,7 +8486,7 @@
  #define MTK_SCPD_CAPS(_scpd, _x)	((_scpd)->data ?		\
  					 (_scpd)->data->caps & (_x) :	\
  					 (_scpd)->hwv_data->caps & (_x))
-@@ -144,11 +145,14 @@
+@@ -144,11 +145,14 @@ enum scpsys_rtff_type {
   * enum scpsys_mtcmos_type - Type of power domain controller
   * @SCPSYS_MTCMOS_TYPE_DIRECT_CTL: Power domains are controlled with direct access
   * @SCPSYS_MTCMOS_TYPE_HW_VOTER:   Hardware-assisted voted power domain control
@@ -8361,7 +8501,7 @@
  	SCPSYS_MTCMOS_TYPE_MAX
  };
  
-@@ -216,6 +220,7 @@
+@@ -216,6 +220,7 @@ struct scpsys_soc_data {
  	enum scpsys_bus_prot_block *bus_prot_blocks;
  	int num_bus_prot_blocks;
  	enum scpsys_mtcmos_type type;
@@ -8369,9 +8509,11 @@
  };
  
  #endif /* __SOC_MEDIATEK_MTK_PM_DOMAINS_H */
+diff --git a/drivers/regulator/Kconfig b/drivers/regulator/Kconfig
+index 89789ac7a..9efccd260 100644
 --- a/drivers/regulator/Kconfig
 +++ b/drivers/regulator/Kconfig
-@@ -984,6 +984,22 @@
+@@ -984,6 +984,22 @@ config REGULATOR_MT6363
  	  This driver supports the control of different power rails of device
  	  through regulator interface.
  
@@ -8394,9 +8536,11 @@
  config REGULATOR_MT6370
  	tristate "MT6370 SubPMIC Regulator"
  	depends on MFD_MT6370
+diff --git a/drivers/regulator/Makefile b/drivers/regulator/Makefile
+index 5a764cec8..495e31fe0 100644
 --- a/drivers/regulator/Makefile
 +++ b/drivers/regulator/Makefile
-@@ -116,6 +116,7 @@
+@@ -116,6 +116,7 @@ obj-$(CONFIG_REGULATOR_MT6358)	+= mt6358-regulator.o
  obj-$(CONFIG_REGULATOR_MT6359)	+= mt6359-regulator.o
  obj-$(CONFIG_REGULATOR_MT6360) += mt6360-regulator.o
  obj-$(CONFIG_REGULATOR_MT6363) += mt6363-regulator.o
@@ -8404,6 +8548,8 @@
  obj-$(CONFIG_REGULATOR_MT6370) += mt6370-regulator.o
  obj-$(CONFIG_REGULATOR_MT6380)	+= mt6380-regulator.o
  obj-$(CONFIG_REGULATOR_MT6397)	+= mt6397-regulator.o
+diff --git a/drivers/regulator/mt6363-regulator.c b/drivers/regulator/mt6363-regulator.c
+index aa6a8eb7a..60d9b0bca 100644
 --- a/drivers/regulator/mt6363-regulator.c
 +++ b/drivers/regulator/mt6363-regulator.c
 @@ -4,7 +4,6 @@
@@ -8414,7 +8560,7 @@
  #include <linux/delay.h>
  #include <linux/devm-helpers.h>
  #include <linux/err.h>
-@@ -147,7 +146,7 @@
+@@ -147,7 +146,7 @@ struct mt6363_regulator_info {
  }
  
  #define MT6363_LDO_LINEAR_OPS(match, vreg, in_sup, vops, min, max,	\
@@ -8423,7 +8569,7 @@
  [MT6363_ID_##vreg] = {							\
  	.desc = {							\
  		.name = match,						\
-@@ -160,13 +159,13 @@
+@@ -160,13 +159,13 @@ struct mt6363_regulator_info {
  		.n_voltages = (max - min) / step + 1,			\
  		.min_uV = min,						\
  		.uV_step = step,					\
@@ -8439,7 +8585,7 @@
  	.lp_mode_mask = BIT(MT6363_RG_LDO_##vreg##_LP_BIT),		\
  	.hw_lp_mode_reg = MT6363_LDO_##vreg##_HW_LP_MODE,		\
  	.hw_lp_mode_mask = 0x4,						\
-@@ -176,12 +175,29 @@
+@@ -176,12 +175,29 @@ struct mt6363_regulator_info {
  #define MT6363_LDO_L_SC(match, vreg, inp, min, max, step, buck_reg,	\
  			ocp_intn)					\
  	MT6363_LDO_LINEAR_OPS(match, vreg, inp, mt6363_vreg_setclr_ops,	\
@@ -8474,7 +8620,7 @@
  
  #define MT6363_LDO_LINEAR_CAL_OPS(match, vreg, in_sup, vops, vrnum,	\
  				  ocp_intn)				\
-@@ -381,7 +397,7 @@
+@@ -381,7 +397,7 @@ static unsigned int mt6363_regulator_get_mode(struct regulator_dev *rdev)
  
  static int mt6363_buck_unlock(struct regmap *map, bool unlock)
  {
@@ -8483,7 +8629,7 @@
  
  	return regmap_bulk_write(map, MT6363_BUCK_TOP_KEY_PROT_LO, &buf, sizeof(buf));
  }
-@@ -482,31 +498,9 @@
+@@ -482,31 +498,9 @@ static int mt6363_regulator_set_load(struct regulator_dev *rdev, int load_uA)
  
  static int mt6363_vemc_set_voltage_sel(struct regulator_dev *rdev, unsigned int sel)
  {
@@ -8518,7 +8664,7 @@
  
  	/* Unlock TMA for writing */
  	ret = regmap_bulk_write(rdev->regmap, MT6363_TOP_TMA_KEY_L,
-@@ -514,76 +508,15 @@
+@@ -514,76 +508,15 @@ static int mt6363_vemc_set_voltage_sel(struct regulator_dev *rdev, unsigned int
  	if (ret)
  		return ret;
  
@@ -8598,7 +8744,7 @@
  static int mt6363_va15_set_voltage_sel(struct regulator_dev *rdev, unsigned int sel)
  {
  	struct regmap *regmap = rdev->regmap;
-@@ -623,6 +556,10 @@
+@@ -623,6 +556,10 @@ static irqreturn_t mt6363_oc_isr(int irq, void *data)
  
  	disable_irq_nosync(info->virq);
  
@@ -8609,7 +8755,7 @@
  	if (regulator_is_enabled_regmap(rdev))
  		regulator_notifier_call_chain(rdev, REGULATOR_EVENT_OVER_CURRENT, NULL);
  
-@@ -696,7 +633,7 @@
+@@ -696,7 +633,7 @@ static const struct regulator_ops mt6363_ldo_vemc_ops = {
  	.list_voltage = regulator_list_voltage_pickable_linear_range,
  	.map_voltage = regulator_map_voltage_pickable_linear_range,
  	.set_voltage_sel = mt6363_vemc_set_voltage_sel,
@@ -8618,7 +8764,7 @@
  	.set_voltage_time_sel = regulator_set_voltage_time_sel,
  	.enable = regulator_enable_regmap,
  	.disable = regulator_disable_regmap,
-@@ -748,16 +685,16 @@
+@@ -748,16 +685,16 @@ static struct mt6363_regulator_info mt6363_regulators[] = {
  	MT6363_LDO_VT("va12-2", VA12_2, "vs2-ldo2", 3, 38),
  	MT6363_LDO_LINEAR_CAL_OPS("va15", VA15, "vs1-ldo1", mt6363_ldo_va15_ops, 3, 39),
  	MT6363_LDO_VT("vaux18", VAUX18, "vsys-ldo1", 2, 31),
@@ -8640,7 +8786,7 @@
  	MT6363_LDO_L_SC("vsram-digrf", VSRAM_DIGRF, "vs3-ldo1", 400000, 1193750, 6250, BUCK1, 23),
  	MT6363_LDO_L_SC("vsram-mdfe", VSRAM_MDFE, "vs3-ldo1", 400000, 1193750, 6250, BUCK1, 24),
  	MT6363_LDO_L_SC("vsram-modem", VSRAM_MODEM, "vs3-ldo2", 400000, 1193750, 6250, BUCK1, 25),
-@@ -765,7 +702,7 @@
+@@ -765,7 +702,7 @@ static struct mt6363_regulator_info mt6363_regulators[] = {
  	MT6363_LDO_VT("vrf12", VRF12, "vs2-ldo1", 3, 19),
  	MT6363_LDO_VT("vrf13", VRF13, "vs2-ldo1", 1, 20),
  	MT6363_LDO_VT("vrf18", VRF18, "vs1-ldo1", 3, 21),
@@ -8649,7 +8795,7 @@
  	MT6363_LDO_VT("vtref18", VTREF18, "vsys-ldo1", 2, 26),
  	MT6363_LDO_VT("vufs12", VUFS12, "vs2-ldo1", 4, 33),
  	MT6363_LDO_VT("vufs18", VUFS18, "vs1-ldo2", 3, 34),
-@@ -793,6 +730,53 @@
+@@ -793,6 +730,53 @@ static int mt6363_backup_op_setting(struct regmap *map, struct mt6363_regulator_
  	return 0;
  }
  
@@ -8703,7 +8849,7 @@
  static void mt6363_irq_remove(void *data)
  {
  	int *virq = data;
-@@ -811,7 +795,7 @@
+@@ -811,7 +795,7 @@ static struct regmap *mt6363_spmi_register_regmap(struct device *dev)
  {
  	struct regmap_config mt6363_regmap_config = {
  		.reg_bits = 16,
@@ -8712,7 +8858,7 @@
  		.max_register = 0x1f90,
  		.fast_io = true,
  	};
-@@ -861,7 +845,8 @@
+@@ -861,7 +845,8 @@ static int mt6363_regulator_probe(struct platform_device *pdev)
  	struct irq_domain *domain;
  	struct irq_fwspec fwspec;
  	struct spmi_device *sdev;
@@ -8722,7 +8868,7 @@
  
  	config.regmap = mt6363_spmi_register_regmap(dev);
  	if (IS_ERR(config.regmap))
-@@ -877,33 +862,45 @@
+@@ -877,33 +862,45 @@ static int mt6363_regulator_probe(struct platform_device *pdev)
  	 */
  	regmap_read(config.regmap, MT6363_TOP_TRAP, &val);
  
@@ -8786,6 +8932,9 @@
  
  		rdev = devm_regulator_register(dev, &info->desc, &config);
  		if (IS_ERR(rdev))
+diff --git a/drivers/regulator/mt6368-regulator.c b/drivers/regulator/mt6368-regulator.c
+new file mode 100644
+index 000000000..7f46084de
 --- /dev/null
 +++ b/drivers/regulator/mt6368-regulator.c
 @@ -0,0 +1,844 @@
@@ -9633,9 +9782,11 @@
 +
 +MODULE_DESCRIPTION("Regulator Driver for MediaTek MT6368 PMIC");
 +MODULE_LICENSE("GPL");
+diff --git a/drivers/remoteproc/Kconfig b/drivers/remoteproc/Kconfig
+index 5b56b2dcc..9c4202346 100644
 --- a/drivers/remoteproc/Kconfig
 +++ b/drivers/remoteproc/Kconfig
-@@ -65,6 +65,19 @@
+@@ -65,6 +65,19 @@ config INGENIC_VPU_RPROC
  	  This can be either built-in or a loadable module.
  	  If unsure say N.
  
@@ -9655,9 +9806,11 @@
  config MTK_SCP
  	tristate "Mediatek SCP support"
  	depends on ARCH_MEDIATEK || COMPILE_TEST
+diff --git a/drivers/remoteproc/Makefile b/drivers/remoteproc/Makefile
+index 689686de0..b8ccc51d3 100644
 --- a/drivers/remoteproc/Makefile
 +++ b/drivers/remoteproc/Makefile
-@@ -16,6 +16,7 @@
+@@ -16,6 +16,7 @@ obj-$(CONFIG_IMX_REMOTEPROC)		+= imx_rproc.o
  obj-$(CONFIG_IMX_DSP_REMOTEPROC)	+= imx_dsp_rproc.o
  obj-$(CONFIG_INGENIC_VPU_RPROC)		+= ingenic_rproc.o
  obj-$(CONFIG_MTK_SCP)			+= mtk_scp.o mtk_scp_ipi.o
@@ -9665,6 +9818,9 @@
  obj-$(CONFIG_OMAP_REMOTEPROC)		+= omap_remoteproc.o
  obj-$(CONFIG_WKUP_M3_RPROC)		+= wkup_m3_rproc.o
  obj-$(CONFIG_DA8XX_REMOTEPROC)		+= da8xx_remoteproc.o
+diff --git a/drivers/remoteproc/mtk_vcp.c b/drivers/remoteproc/mtk_vcp.c
+new file mode 100644
+index 000000000..d4106f522
 --- /dev/null
 +++ b/drivers/remoteproc/mtk_vcp.c
 @@ -0,0 +1,3248 @@
@@ -12916,9 +13072,11 @@
 + * code itself, this file only carries the metadata the AP verifies.
 + */
 +MODULE_FIRMWARE("mediatek/mt6897/vcp.img");
+diff --git a/drivers/soc/mediatek/Kconfig b/drivers/soc/mediatek/Kconfig
+index d7293977f..5f8588bea 100644
 --- a/drivers/soc/mediatek/Kconfig
 +++ b/drivers/soc/mediatek/Kconfig
-@@ -17,6 +17,31 @@
+@@ -17,6 +17,31 @@ config MTK_CMDQ
  	  time limitation, such as updating display configuration during the
  	  vblank.
  
@@ -12950,7 +13108,7 @@
  config MTK_DEVAPC
  	tristate "Mediatek Device APC Support"
  	help
-@@ -90,3 +115,11 @@
+@@ -90,3 +115,11 @@ config MTK_SOCINFO
  	  manufacturer name, marketing name and soc name.
  
  endmenu
@@ -12962,6 +13120,8 @@
 +	  Give the MT6897 ifr/vlpcfg/nemi/semi syscon nodes a bound driver so
 +	  that the access-controllers device links of the CONN power domain
 +	  can resolve on kernels where generic syscon has no platform driver.
+diff --git a/drivers/soc/mediatek/Makefile b/drivers/soc/mediatek/Makefile
+index 0665573e3..480745ab2 100644
 --- a/drivers/soc/mediatek/Makefile
 +++ b/drivers/soc/mediatek/Makefile
 @@ -1,5 +1,7 @@
@@ -12972,13 +13132,16 @@
  obj-$(CONFIG_MTK_DEVAPC) += mtk-devapc.o
  obj-$(CONFIG_MTK_DVFSRC) += mtk-dvfsrc.o
  obj-$(CONFIG_MTK_INFRACFG) += mtk-infracfg.o
-@@ -9,3 +11,5 @@
+@@ -9,3 +11,5 @@ obj-$(CONFIG_MTK_MMSYS) += mtk-mmsys.o
  obj-$(CONFIG_MTK_MMSYS) += mtk-mutex.o
  obj-$(CONFIG_MTK_SVS) += mtk-svs.o
  obj-$(CONFIG_MTK_SOCINFO) += mtk-socinfo.o
 +obj-y += opd-ovl-quiet.o
 +obj-$(CONFIG_OPD_DISP_CLK) += opd-disp-clk.o
---- a/drivers/soc/mediatek/mt6897-mmsys.h
+diff --git a/drivers/soc/mediatek/mt6897-mmsys.h b/drivers/soc/mediatek/mt6897-mmsys.h
+new file mode 100644
+index 000000000..0cde53c14
+--- /dev/null
 +++ b/drivers/soc/mediatek/mt6897-mmsys.h
 @@ -0,0 +1,179 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
@@ -13160,6 +13323,9 @@
 +};
 +
 +#endif /* __SOC_MEDIATEK_MT6897_MMSYS_H */
+diff --git a/drivers/soc/mediatek/mtk-connsys.c b/drivers/soc/mediatek/mtk-connsys.c
+new file mode 100644
+index 000000000..c9dfa3f1f
 --- /dev/null
 +++ b/drivers/soc/mediatek/mtk-connsys.c
 @@ -0,0 +1,700 @@
@@ -13863,6 +14029,8 @@
 +
 +MODULE_DESCRIPTION("MediaTek connsys base power driver");
 +MODULE_LICENSE("GPL");
+diff --git a/drivers/soc/mediatek/mtk-mmsys.c b/drivers/soc/mediatek/mtk-mmsys.c
+index 2f3e0778b..7f3eae9ca 100644
 --- a/drivers/soc/mediatek/mtk-mmsys.c
 +++ b/drivers/soc/mediatek/mtk-mmsys.c
 @@ -14,6 +14,7 @@
@@ -13873,7 +14041,7 @@
  #include "mt8167-mmsys.h"
  #include "mt8173-mmsys.h"
  #include "mt8183-mmsys.h"
-@@ -53,6 +54,34 @@
+@@ -53,6 +54,34 @@ static const struct mtk_mmsys_driver_data mt6797_mmsys_driver_data = {
  	.clk_driver = "clk-mt6797-mm",
  };
  
@@ -13908,7 +14076,7 @@
  static const struct mtk_mmsys_driver_data mt8167_mmsys_driver_data = {
  	.clk_driver = "clk-mt8167-mm",
  	.routes = mt8167_mmsys_routing_table,
-@@ -434,7 +463,7 @@
+@@ -434,7 +463,7 @@ static int mtk_mmsys_probe(struct platform_device *pdev)
  		return PTR_ERR(clks);
  	mmsys->clks_pdev = clks;
  
@@ -13917,7 +14085,7 @@
  		goto out_probe_done;
  
  	drm = platform_device_register_data(&pdev->dev, "mediatek-drm",
-@@ -463,6 +492,10 @@
+@@ -463,6 +492,10 @@ static const struct of_device_id of_match_mtk_mmsys[] = {
  	{ .compatible = "mediatek,mt6779-mmsys", .data = &mt6779_mmsys_driver_data },
  	{ .compatible = "mediatek,mt6795-mmsys", .data = &mt6795_mmsys_driver_data },
  	{ .compatible = "mediatek,mt6797-mmsys", .data = &mt6797_mmsys_driver_data },
@@ -13928,9 +14096,11 @@
  	{ .compatible = "mediatek,mt8167-mmsys", .data = &mt8167_mmsys_driver_data },
  	{ .compatible = "mediatek,mt8173-mmsys", .data = &mt8173_mmsys_driver_data },
  	{ .compatible = "mediatek,mt8183-mmsys", .data = &mt8183_mmsys_driver_data },
+diff --git a/drivers/soc/mediatek/mtk-mmsys.h b/drivers/soc/mediatek/mtk-mmsys.h
+index c51a5e334..30919e016 100644
 --- a/drivers/soc/mediatek/mtk-mmsys.h
 +++ b/drivers/soc/mediatek/mtk-mmsys.h
-@@ -120,6 +120,8 @@
+@@ -120,6 +120,8 @@ struct mtk_mmsys_routes {
   * @num_resets: Number of reset bits that are defined
   * @is_vppsys: Whether the mmsys is VPPSYS (Video Processing Pipe)
   *             or VDOSYS (Video). Only VDOSYS needs to be added to drm driver.
@@ -13939,7 +14109,7 @@
   * @vsync_len: VSYNC length of the MIXER.
   *             VSYNC is usually triggered by the connector, so its length is a
   *             fixed value when the frame rate is decided, but ETHDR and
-@@ -145,6 +147,7 @@
+@@ -145,6 +147,7 @@ struct mtk_mmsys_driver_data {
  	const u8 *rst_tb;
  	const u32 num_resets;
  	const bool is_vppsys;
@@ -13947,6 +14117,8 @@
  	const u8 vsync_len;
  };
  
+diff --git a/drivers/soc/mediatek/mtk-mutex.c b/drivers/soc/mediatek/mtk-mutex.c
+index eb5d381ff..b87ac2ecc 100644
 --- a/drivers/soc/mediatek/mtk-mutex.c
 +++ b/drivers/soc/mediatek/mtk-mutex.c
 @@ -4,10 +4,12 @@
@@ -13998,7 +14170,7 @@
  #define MT8183_MUTEX_EOF_DSI0			(MT8183_MUTEX_SOF_DSI0 << 6)
  #define MT8183_MUTEX_EOF_DPI0			(MT8183_MUTEX_SOF_DPI0 << 6)
  #define MT8188_MUTEX_EOF_DSI0			(MT8188_MUTEX_SOF_DSI0 << 7)
-@@ -350,17 +367,30 @@
+@@ -350,17 +367,30 @@ enum mtk_mutex_sof_id {
  
  struct mtk_mutex_data {
  	const u8 *mutex_mod;
@@ -14029,7 +14201,7 @@
  	void __iomem			*regs;
  	struct mtk_mutex		mutex[MTK_MUTEX_MAX_HANDLES];
  	const struct mtk_mutex_data	*data;
-@@ -397,6 +427,26 @@
+@@ -397,6 +427,26 @@ static const u8 mt2712_mutex_mod[DDP_COMPONENT_ID_MAX] = {
  	[DDP_COMPONENT_WDMA1] = MT2712_MUTEX_MOD_DISP_WDMA1,
  };
  
@@ -14056,7 +14228,7 @@
  static const u8 mt8167_mutex_mod[DDP_COMPONENT_ID_MAX] = {
  	[DDP_COMPONENT_AAL0] = MT8167_MUTEX_MOD_DISP_AAL,
  	[DDP_COMPONENT_CCORR] = MT8167_MUTEX_MOD_DISP_CCORR,
-@@ -678,6 +728,17 @@
+@@ -678,6 +728,17 @@ static const u16 mt6795_mutex_sof[DDP_MUTEX_SOF_MAX] = {
  	[MUTEX_SOF_DPI0] = MUTEX_SOF_DPI0,
  };
  
@@ -14074,7 +14246,7 @@
  static const u16 mt8167_mutex_sof[DDP_MUTEX_SOF_MAX] = {
  	[MUTEX_SOF_SINGLE_MODE] = MUTEX_SOF_SINGLE_MODE,
  	[MUTEX_SOF_DSI0] = MUTEX_SOF_DSI0,
-@@ -754,6 +815,32 @@
+@@ -754,6 +815,32 @@ static const struct mtk_mutex_data mt6795_mutex_driver_data = {
  	.mutex_sof_reg = MT2701_MUTEX0_SOF0,
  };
  
@@ -14107,7 +14279,7 @@
  static const struct mtk_mutex_data mt8167_mutex_driver_data = {
  	.mutex_mod = mt8167_mutex_mod,
  	.mutex_sof = mt8167_mutex_sof,
-@@ -875,7 +962,21 @@
+@@ -875,7 +962,21 @@ int mtk_mutex_prepare(struct mtk_mutex *mutex)
  {
  	struct mtk_mutex_ctx *mtx = container_of(mutex, struct mtk_mutex_ctx,
  						 mutex[mutex->id]);
@@ -14130,7 +14302,7 @@
  }
  EXPORT_SYMBOL_GPL(mtk_mutex_prepare);
  
-@@ -883,10 +984,59 @@
+@@ -883,10 +984,59 @@ void mtk_mutex_unprepare(struct mtk_mutex *mutex)
  {
  	struct mtk_mutex_ctx *mtx = container_of(mutex, struct mtk_mutex_ctx,
  						 mutex[mutex->id]);
@@ -14191,7 +14363,7 @@
  void mtk_mutex_add_comp(struct mtk_mutex *mutex,
  			enum mtk_ddp_comp_id id)
  {
-@@ -903,7 +1053,7 @@
+@@ -903,7 +1053,7 @@ void mtk_mutex_add_comp(struct mtk_mutex *mutex,
  		sof_id = MUTEX_SOF_DSI0;
  		break;
  	case DDP_COMPONENT_DSI1:
@@ -14200,7 +14372,7 @@
  		break;
  	case DDP_COMPONENT_DSI2:
  		sof_id = MUTEX_SOF_DSI2;
-@@ -928,10 +1078,19 @@
+@@ -928,10 +1078,19 @@ void mtk_mutex_add_comp(struct mtk_mutex *mutex,
  		mod_id = mtx->data->mutex_mod[id] % 32;
  		reg = readl_relaxed(mtx->regs + offset);
  		reg |= BIT(mod_id);
@@ -14220,7 +14392,7 @@
  	writel_relaxed(mtx->data->mutex_sof[sof_id],
  		       mtx->regs +
  		       DISP_REG_MUTEX_SOF(mtx->data->mutex_sof_reg, mutex->id));
-@@ -962,12 +1121,21 @@
+@@ -962,12 +1121,21 @@ void mtk_mutex_remove_comp(struct mtk_mutex *mutex,
  			       mtx->regs +
  			       DISP_REG_MUTEX_SOF(mtx->data->mutex_sof_reg,
  						  mutex->id));
@@ -14242,13 +14414,14 @@
  		writel_relaxed(reg, mtx->regs + offset);
  		break;
  	}
-@@ -1106,8 +1274,18 @@
+@@ -1106,8 +1274,18 @@ static int mtk_mutex_probe(struct platform_device *pdev)
  		mtx->mutex[i].id = i;
  
  	mtx->data = of_device_get_match_data(dev);
-+	mtx->dev = dev;
- 
+-
 -	if (!mtx->data->no_clk) {
++	mtx->dev = dev;
++
 +	if (mtx->data->controller_power) {
 +		mtx->num_controller_clks = devm_clk_bulk_get_all(dev, &mtx->controller_clks);
 +		if (mtx->num_controller_clks < 0)
@@ -14262,7 +14435,7 @@
  		mtx->clk = devm_clk_get(dev, NULL);
  		if (IS_ERR(mtx->clk))
  			return dev_err_probe(dev, PTR_ERR(mtx->clk), "Failed to get clock\n");
-@@ -1134,6 +1312,8 @@
+@@ -1134,6 +1312,8 @@ static const struct of_device_id mutex_driver_dt_match[] = {
  	{ .compatible = "mediatek,mt2701-disp-mutex", .data = &mt2701_mutex_driver_data },
  	{ .compatible = "mediatek,mt2712-disp-mutex", .data = &mt2712_mutex_driver_data },
  	{ .compatible = "mediatek,mt6795-disp-mutex", .data = &mt6795_mutex_driver_data },
@@ -14271,6 +14444,9 @@
  	{ .compatible = "mediatek,mt8167-disp-mutex", .data = &mt8167_mutex_driver_data },
  	{ .compatible = "mediatek,mt8173-disp-mutex", .data = &mt8173_mutex_driver_data },
  	{ .compatible = "mediatek,mt8183-disp-mutex", .data = &mt8183_mutex_driver_data },
+diff --git a/drivers/soc/mediatek/opd-disp-clk.c b/drivers/soc/mediatek/opd-disp-clk.c
+new file mode 100644
+index 000000000..cab7a679e
 --- /dev/null
 +++ b/drivers/soc/mediatek/opd-disp-clk.c
 @@ -0,0 +1,66 @@
@@ -14340,6 +14516,9 @@
 +
 +MODULE_DESCRIPTION("OPD2407 display clock owner (until mtk_drm takes over)");
 +MODULE_LICENSE("GPL");
+diff --git a/drivers/soc/mediatek/opd-ovl-quiet.c b/drivers/soc/mediatek/opd-ovl-quiet.c
+new file mode 100644
+index 000000000..b5be74790
 --- /dev/null
 +++ b/drivers/soc/mediatek/opd-ovl-quiet.c
 @@ -0,0 +1,53 @@
@@ -14396,7 +14575,10 @@
 +	return 0;
 +}
 +late_initcall(opd_ovl_quiet_init);
---- a/drivers/soc/mediatek/opd-syscon-stub.c
+diff --git a/drivers/soc/mediatek/opd-syscon-stub.c b/drivers/soc/mediatek/opd-syscon-stub.c
+new file mode 100644
+index 000000000..9ef9fd0c5
+--- /dev/null
 +++ b/drivers/soc/mediatek/opd-syscon-stub.c
 @@ -0,0 +1,41 @@
 +// SPDX-License-Identifier: GPL-2.0-only
@@ -14440,7 +14622,9 @@
 +
 +MODULE_DESCRIPTION("MT6897 bus-protection syscon bind stub");
 +MODULE_LICENSE("GPL");
-\ 文件末尾没有换行符
+\ No newline at end of file
+diff --git a/drivers/spi/spi-mt65xx.c b/drivers/spi/spi-mt65xx.c
+index b845a599f..9217c927a 100644
 --- a/drivers/spi/spi-mt65xx.c
 +++ b/drivers/spi/spi-mt65xx.c
 @@ -76,6 +76,7 @@
@@ -14468,7 +14652,7 @@
   */
  struct mtk_spi_compatible {
  	bool need_pad_sel;
-@@ -128,6 +132,7 @@
+@@ -128,6 +132,7 @@ struct mtk_spi_compatible {
  	bool dma_ext;
  	bool no_need_unprepare;
  	bool ipm_design;
@@ -14476,7 +14660,7 @@
  };
  
  /**
-@@ -170,6 +175,7 @@
+@@ -170,6 +175,7 @@ struct mtk_spi {
  	const struct mtk_spi_compatible *dev_comp;
  	struct pm_qos_request qos_request;
  	u32 spi_clk_hz;
@@ -14484,10 +14668,11 @@
  	struct completion spimem_done;
  	bool use_spimem;
  	struct device *dev;
-@@ -229,6 +235,20 @@
+@@ -228,6 +234,20 @@ static const struct mtk_spi_compatible mt6991_compat = {
+ 	.ipm_design = true,
  };
  
- /*
++/*
 + * MT6897 (and the MT6985 family it is derived from) needs CS driven from
 + * software: SPI_CMD_CS_PIN_SEL must be set, and CS is then asserted by
 + * SPI_CMD_CS_POL.  This mirrors the vendor 6.1 driver's mt6985_compat.
@@ -14501,11 +14686,10 @@
 +	.sw_cs = true,
 +};
 +
-+/*
+ /*
   * A piece of default chip info unless the platform
   * supplies it.
-  */
-@@ -274,6 +294,12 @@
+@@ -274,6 +294,12 @@ static const struct of_device_id mtk_spi_of_match[] = {
  	{ .compatible = "mediatek,mt8192-spi",
  		.data = (void *)&mt6765_compat,
  	},
@@ -14518,7 +14702,7 @@
  	{ .compatible = "mediatek,mt6893-spi",
  		.data = (void *)&mt6893_compat,
  	},
-@@ -292,6 +318,8 @@
+@@ -292,6 +318,8 @@ static void mtk_spi_reset(struct mtk_spi *mdata)
  
  	reg_val = readl(mdata->base + SPI_CMD_REG);
  	reg_val &= ~SPI_CMD_RST;
@@ -14527,7 +14711,7 @@
  	writel(reg_val, mdata->base + SPI_CMD_REG);
  }
  
-@@ -378,6 +406,9 @@
+@@ -378,6 +406,9 @@ static int mtk_spi_hw_init(struct spi_controller *host,
  	if (mdata->dev_comp->ipm_design) {
  		/* SPI transfer without idle time until packet length done */
  		reg_val |= SPI_CMD_IPM_NONIDLE_MODE;
@@ -14537,7 +14721,7 @@
  		if (spi->mode & SPI_LOOP)
  			reg_val |= SPI_CMD_IPM_SPIM_LOOP;
  		else
-@@ -445,20 +476,20 @@
+@@ -445,20 +476,20 @@ static int mtk_spi_hw_init(struct spi_controller *host,
  		if (mdata->dev_comp->ipm_design) {
  			reg_val = readl(mdata->base + SPI_CMD_REG);
  			reg_val &= ~SPI_CMD_IPM_GET_TICKDLY_MASK;
@@ -14561,7 +14745,7 @@
  			    << SPI_CFG1_GET_TICK_DLY_OFFSET_V1);
  		writel(reg_val, mdata->base + SPI_CFG1_REG);
  	}
-@@ -492,7 +523,18 @@
+@@ -492,7 +523,18 @@ static void mtk_spi_set_cs(struct spi_device *spi, bool enable)
  		enable = !enable;
  
  	reg_val = readl(mdata->base + SPI_CMD_REG);
@@ -14581,7 +14765,7 @@
  		reg_val |= SPI_CMD_PAUSE_EN;
  		writel(reg_val, mdata->base + SPI_CMD_REG);
  	} else {
-@@ -1237,6 +1279,18 @@
+@@ -1237,6 +1279,18 @@ static int mtk_spi_probe(struct platform_device *pdev)
  		}
  	}
  
@@ -14600,6 +14784,8 @@
  	platform_set_drvdata(pdev, host);
  	mdata->base = devm_platform_ioremap_resource(pdev, 0);
  	if (IS_ERR(mdata->base))
+diff --git a/drivers/spmi/spmi-mtk-pmif.c b/drivers/spmi/spmi-mtk-pmif.c
+index 1048420b5..a7e8b8c0d 100644
 --- a/drivers/spmi/spmi-mtk-pmif.c
 +++ b/drivers/spmi/spmi-mtk-pmif.c
 @@ -21,6 +21,7 @@
@@ -14610,7 +14796,7 @@
  
  #define PMIF_CMD_REG_0		0
  #define PMIF_CMD_REG		1
-@@ -349,6 +350,7 @@
+@@ -349,6 +350,7 @@ static int pmif_spmi_read_cmd(struct spmi_controller *ctrl, u8 opc, u8 sid,
  	struct pmif *arb = to_mtk_pmif(ctrl);
  	struct ch_reg *inf_reg;
  	int ret;
@@ -14618,7 +14804,7 @@
  	u32 data, cmd;
  	unsigned long flags;
  
-@@ -385,17 +387,35 @@
+@@ -385,17 +387,35 @@ static int pmif_spmi_read_cmd(struct spmi_controller *ctrl, u8 opc, u8 sid,
  		return ret;
  	}
  
@@ -14663,7 +14849,7 @@
  	if (ret < 0) {
  		raw_spin_unlock_irqrestore(&pbus->lock, flags);
  		dev_err(&ctrl->dev, "failed to wait for SWINF_WFVLDCLR\n");
-@@ -493,14 +513,23 @@
+@@ -493,14 +513,23 @@ static void mtk_spmi_handle_chained_irq(struct irq_desc *desc)
  
  		while (val) {
  			u8 bit = __ffs(val);
@@ -14690,7 +14876,7 @@
  
  			generic_handle_domain_irq_safe(pbus->dom, sid);
  			irq_handled = true;
-@@ -726,9 +755,11 @@
+@@ -726,9 +755,11 @@ static int mtk_spmi_bus_probe(struct platform_device *pdev,
  	for (i = 0; i < pbus->nclks; i++) {
  		pbus->clks[i].id = pmif_clock_names[i];
  		pbus->clks[i].clk = of_clk_get_by_name(node, pbus->clks[i].id);
@@ -14703,7 +14889,7 @@
  	}
  
  	err = clk_bulk_prepare_enable(pbus->nclks, pbus->clks);
-@@ -789,6 +820,17 @@
+@@ -789,6 +820,17 @@ static int mtk_spmi_probe(struct platform_device *pdev)
  
  	platform_set_drvdata(pdev, arb);
  
@@ -14721,7 +14907,7 @@
  	if (!arb->data->num_spmi_buses) {
  		ret = mtk_spmi_bus_probe(pdev, node, arb->data, &arb->bus[cur_bus]);
  		if (ret)
-@@ -806,13 +848,6 @@
+@@ -806,13 +848,6 @@ static int mtk_spmi_probe(struct platform_device *pdev)
  		}
  	}
  
@@ -14735,9 +14921,11 @@
  	return 0;
  }
  
+diff --git a/drivers/usb/host/xhci.c b/drivers/usb/host/xhci.c
+index 28bfe5fd0..3463d5017 100644
 --- a/drivers/usb/host/xhci.c
 +++ b/drivers/usb/host/xhci.c
-@@ -4305,6 +4305,34 @@
+@@ -4305,6 +4305,34 @@ int xhci_alloc_dev(struct usb_hcd *hcd, struct usb_device *udev)
  	return 0;
  }
  
@@ -14772,7 +14960,7 @@
  /**
   * xhci_setup_device - issues an Address Device command to assign a unique
   *			USB bus address.
-@@ -4396,6 +4424,9 @@
+@@ -4396,6 +4424,9 @@ static int xhci_setup_device(struct usb_hcd *hcd, struct usb_device *udev,
  	ctrl_ctx->add_flags = cpu_to_le32(SLOT_FLAG | EP0_FLAG);
  	ctrl_ctx->drop_flags = 0;
  
@@ -14782,9 +14970,11 @@
  	trace_xhci_address_ctx(xhci, virt_dev->in_ctx);
  
  	trace_xhci_address_ctrl_ctx(ctrl_ctx);
+diff --git a/drivers/usb/mtu3/mtu3.h b/drivers/usb/mtu3/mtu3.h
+index ba5a63669..e3a0f9f49 100644
 --- a/drivers/usb/mtu3/mtu3.h
 +++ b/drivers/usb/mtu3/mtu3.h
-@@ -258,6 +258,7 @@
+@@ -258,6 +258,7 @@ struct ssusb_mtk {
  	/* common power & clock */
  	struct regulator *vusb33;
  	struct clk_bulk_data clks[BULK_CLKS_CNT];
@@ -14792,7 +14982,7 @@
  	/* otg */
  	struct otg_switch_mtk otg_switch;
  	enum usb_dr_mode dr_mode;
-@@ -423,6 +424,7 @@
+@@ -423,6 +424,7 @@ static inline void mtu3_clrbits(void __iomem *base, u32 offset, u32 bits)
  }
  
  int ssusb_check_clocks(struct ssusb_mtk *ssusb, u32 ex_clks);
@@ -14800,9 +14990,11 @@
  struct usb_request *mtu3_alloc_request(struct usb_ep *ep, gfp_t gfp_flags);
  void mtu3_free_request(struct usb_ep *ep, struct usb_request *req);
  void mtu3_req_complete(struct mtu3_ep *mep,
+diff --git a/drivers/usb/mtu3/mtu3_core.c b/drivers/usb/mtu3/mtu3_core.c
+index a40bf5bad..30a8fa70c 100644
 --- a/drivers/usb/mtu3/mtu3_core.c
 +++ b/drivers/usb/mtu3/mtu3_core.c
-@@ -359,6 +359,7 @@
+@@ -359,6 +359,7 @@ void mtu3_start(struct mtu3 *mtu)
  
  	mtu3_dev_power_on(mtu);
  	mtu3_csr_init(mtu);
@@ -14810,6 +15002,8 @@
  	mtu3_set_speed(mtu, mtu->speed);
  
  	/* Initialize the default interrupts */
+diff --git a/drivers/usb/mtu3/mtu3_dr.c b/drivers/usb/mtu3/mtu3_dr.c
+index ffa5b9401..b1fc8c060 100644
 --- a/drivers/usb/mtu3/mtu3_dr.c
 +++ b/drivers/usb/mtu3/mtu3_dr.c
 @@ -7,6 +7,10 @@
@@ -14823,7 +15017,7 @@
  #include <linux/string_choices.h>
  #include "mtu3.h"
  #include "mtu3_dr.h"
-@@ -20,6 +24,33 @@
+@@ -20,6 +24,33 @@ static inline struct ssusb_mtk *otg_sx_to_ssusb(struct otg_switch_mtk *otg_sx)
  	return container_of(otg_sx, struct ssusb_mtk, otg_switch);
  }
  
@@ -14857,7 +15051,7 @@
  static void toggle_opstate(struct ssusb_mtk *ssusb)
  {
  	mtu3_setbits(ssusb->mac_base, U3D_DEVICE_CONTROL, DC_SESSION);
-@@ -131,6 +162,7 @@
+@@ -131,6 +162,7 @@ static void ssusb_mode_sw_work(struct work_struct *work)
  		container_of(work, struct otg_switch_mtk, dr_work);
  	struct ssusb_mtk *ssusb = otg_sx_to_ssusb(otg_sx);
  	struct mtu3 *mtu = ssusb->u3d;
@@ -14865,7 +15059,7 @@
  	enum usb_role desired_role = otg_sx->desired_role;
  	enum usb_role current_role;
  
-@@ -157,8 +189,52 @@
+@@ -157,8 +189,52 @@ static void ssusb_mode_sw_work(struct work_struct *work)
  		switch_port_to_host(ssusb);
  		ssusb_set_vbus(otg_sx, 1);
  		ssusb->is_host = true;
@@ -14918,9 +15112,11 @@
  		ssusb_set_force_mode(ssusb, MTU3_DR_FORCE_DEVICE);
  		ssusb->is_host = false;
  		ssusb_set_vbus(otg_sx, 0);
+diff --git a/drivers/usb/mtu3/mtu3_host.c b/drivers/usb/mtu3/mtu3_host.c
+index 8138b3f30..9bb2c004d 100644
 --- a/drivers/usb/mtu3/mtu3_host.c
 +++ b/drivers/usb/mtu3/mtu3_host.c
-@@ -349,6 +349,14 @@
+@@ -349,6 +349,14 @@ static void ssusb_host_setup(struct ssusb_mtk *ssusb)
  	ssusb_host_enable(ssusb);
  	ssusb_set_force_mode(ssusb, MTU3_DR_FORCE_HOST);
  
@@ -14935,6 +15131,8 @@
  	/* if port0 supports dual-role, works as host mode by default */
  	ssusb_set_vbus(&ssusb->otg_switch, 1);
  }
+diff --git a/drivers/usb/mtu3/mtu3_plat.c b/drivers/usb/mtu3/mtu3_plat.c
+index b4f4c776a..98ef76171 100644
 --- a/drivers/usb/mtu3/mtu3_plat.c
 +++ b/drivers/usb/mtu3/mtu3_plat.c
 @@ -19,6 +19,36 @@
@@ -14974,7 +15172,7 @@
  /* u2-port0 should be powered on and enabled; */
  int ssusb_check_clocks(struct ssusb_mtk *ssusb, u32 ex_clks)
  {
-@@ -81,6 +111,9 @@
+@@ -81,6 +111,9 @@ static int ssusb_phy_init(struct ssusb_mtk *ssusb)
  		ret = phy_init(ssusb->phys[i]);
  		if (ret)
  			goto exit_phy;
@@ -14984,7 +15182,7 @@
  	}
  	return 0;
  
-@@ -263,6 +296,8 @@
+@@ -263,6 +296,8 @@ static int get_ssusb_rscs(struct platform_device *pdev, struct ssusb_mtk *ssusb)
  	if (IS_ERR(ssusb->ippc_base))
  		return PTR_ERR(ssusb->ippc_base);
  
@@ -14993,9 +15191,11 @@
  	ssusb->wakeup_irq = platform_get_irq_byname_optional(pdev, "wakeup");
  	if (ssusb->wakeup_irq == -EPROBE_DEFER)
  		return ssusb->wakeup_irq;
+diff --git a/drivers/usb/typec/tcpm/Kconfig b/drivers/usb/typec/tcpm/Kconfig
+index 00baa7503..34acf1a1d 100644
 --- a/drivers/usb/typec/tcpm/Kconfig
 +++ b/drivers/usb/typec/tcpm/Kconfig
-@@ -46,6 +46,21 @@
+@@ -46,6 +46,21 @@ config TYPEC_TCPCI_MT6370
  	  This driver can also be built as a module. The module
  	  will be called "tcpci_mt6370".
  
@@ -15017,9 +15217,11 @@
  config TYPEC_TCPCI_MAXIM
  	tristate "Maxim TCPCI based Type-C chip driver"
  	help
+diff --git a/drivers/usb/typec/tcpm/Makefile b/drivers/usb/typec/tcpm/Makefile
+index 7a8cad0c0..860dd95d7 100644
 --- a/drivers/usb/typec/tcpm/Makefile
 +++ b/drivers/usb/typec/tcpm/Makefile
-@@ -7,6 +7,7 @@
+@@ -7,6 +7,7 @@ obj-$(CONFIG_TYPEC_TCPCI)		+= tcpci.o
  obj-$(CONFIG_TYPEC_RT1711H)		+= tcpci_rt1711h.o
  obj-$(CONFIG_TYPEC_MT6360)		+= tcpci_mt6360.o
  obj-$(CONFIG_TYPEC_TCPCI_MT6370)	+= tcpci_mt6370.o
@@ -15027,6 +15229,8 @@
  obj-$(CONFIG_TYPEC_TCPCI_MAXIM)		+= tcpci_maxim.o
  tcpci_maxim-y				+= tcpci_maxim_core.o maxim_contaminant.o
  obj-$(CONFIG_TYPEC_QCOM_PMIC)		+= qcom/
+diff --git a/drivers/usb/typec/tcpm/tcpci.c b/drivers/usb/typec/tcpm/tcpci.c
+index 6717ac914..44569f691 100644
 --- a/drivers/usb/typec/tcpm/tcpci.c
 +++ b/drivers/usb/typec/tcpm/tcpci.c
 @@ -10,6 +10,7 @@
@@ -15113,7 +15317,7 @@
  struct tcpci {
  	struct device *dev;
  
-@@ -45,6 +105,59 @@
+@@ -45,6 +105,59 @@ struct tcpci {
  	struct tcpc_dev tcpc;
  	struct tcpci_data *data;
  	struct gpio_desc *orientation_gpio;
@@ -15173,7 +15377,7 @@
  };
  
  struct tcpci_chip {
-@@ -73,6 +186,94 @@
+@@ -73,6 +186,94 @@ static int tcpci_write16(struct tcpci *tcpci, unsigned int reg, u16 val)
  	return regmap_raw_write(tcpci->regmap, reg, &val, sizeof(u16));
  }
  
@@ -15268,7 +15472,7 @@
  static int tcpci_check_std_output_cap(struct regmap *regmap, u8 mask)
  {
  	unsigned int reg;
-@@ -212,7 +413,13 @@
+@@ -212,7 +413,13 @@ static int tcpci_start_toggling(struct tcpc_dev *tcpc,
  		break;
  	}
  
@@ -15283,7 +15487,7 @@
  		reg |= (FIELD_PREP(TCPC_ROLE_CTRL_CC1, TCPC_ROLE_CTRL_CC_RD)
  			| FIELD_PREP(TCPC_ROLE_CTRL_CC2, TCPC_ROLE_CTRL_CC_RD));
  	else
-@@ -221,6 +428,12 @@
+@@ -221,6 +428,12 @@ static int tcpci_start_toggling(struct tcpc_dev *tcpc,
  	ret = regmap_write(tcpci->regmap, TCPC_ROLE_CTRL, reg);
  	if (ret < 0)
  		return ret;
@@ -15296,7 +15500,7 @@
  	return regmap_write(tcpci->regmap, TCPC_COMMAND,
  			    TCPC_CMD_LOOK4CONNECTION);
  }
-@@ -250,6 +463,17 @@
+@@ -250,6 +463,17 @@ static int tcpci_get_cc(struct tcpc_dev *tcpc,
  	return 0;
  }
  
@@ -15314,7 +15518,7 @@
  static int tcpci_set_polarity(struct tcpc_dev *tcpc,
  			      enum typec_cc_polarity polarity)
  {
-@@ -301,13 +525,29 @@
+@@ -301,13 +525,29 @@ static int tcpci_set_polarity(struct tcpc_dev *tcpc,
  		reg |= FIELD_PREP(TCPC_ROLE_CTRL_CC1, TCPC_ROLE_CTRL_CC_OPEN);
  	else
  		reg |= FIELD_PREP(TCPC_ROLE_CTRL_CC2, TCPC_ROLE_CTRL_CC_OPEN);
@@ -15347,7 +15551,7 @@
  }
  
  static int tcpci_set_orientation(struct tcpc_dev *tcpc,
-@@ -315,6 +555,7 @@
+@@ -315,6 +555,7 @@ static int tcpci_set_orientation(struct tcpc_dev *tcpc,
  {
  	struct tcpci *tcpci = tcpc_to_tcpci(tcpc);
  	unsigned int reg;
@@ -15355,7 +15559,7 @@
  
  	if (tcpci->orientation_gpio)
  		return gpiod_set_value_cansleep(tcpci->orientation_gpio,
-@@ -332,8 +573,35 @@
+@@ -332,8 +573,35 @@ static int tcpci_set_orientation(struct tcpc_dev *tcpc,
  		break;
  	}
  
@@ -15393,7 +15597,7 @@
  }
  
  static void tcpci_set_partner_usb_comm_capable(struct tcpc_dev *tcpc, bool capable)
-@@ -484,6 +752,17 @@
+@@ -484,6 +752,17 @@ static int tcpci_set_pd_rx(struct tcpc_dev *tcpc, bool enable)
  	unsigned int reg = 0;
  	int ret;
  
@@ -15411,7 +15615,7 @@
  	if (enable) {
  		reg = TCPC_RX_DETECT_SOP | TCPC_RX_DETECT_HARD_RESET;
  		if (tcpci->data->cable_comm_capable)
-@@ -491,9 +770,89 @@
+@@ -491,9 +770,89 @@ static int tcpci_set_pd_rx(struct tcpc_dev *tcpc, bool enable)
  	}
  
  	tcpci->rx_type_mask = reg;
@@ -15504,7 +15708,7 @@
  
  	return 0;
  }
-@@ -569,15 +928,27 @@
+@@ -569,15 +928,27 @@ static int tcpci_set_vbus(struct tcpc_dev *tcpc, bool source, bool sink)
  	return 0;
  }
  
@@ -15534,7 +15738,7 @@
  	/**
  	 * TCPCI spec forbids direct access of TCPC_TX_DATA.
  	 * But, since some of the chipsets offer this capability,
-@@ -600,6 +971,7 @@
+@@ -600,6 +971,7 @@ static int tcpci_pd_transmit(struct tcpc_dev *tcpc, enum tcpm_transmit_type type
  
  		pos += cnt;
  		ret = regmap_raw_write(tcpci->regmap, TCPC_TX_BYTE_CNT, buf, pos);
@@ -15542,7 +15746,7 @@
  		if (ret < 0)
  			return ret;
  	} else {
-@@ -619,18 +991,139 @@
+@@ -619,18 +991,139 @@ static int tcpci_pd_transmit(struct tcpc_dev *tcpc, enum tcpm_transmit_type type
  	}
  
  	/* nRetryCount is 3 in PD2.0 spec where 2 in PD3.0 spec */
@@ -15682,7 +15886,7 @@
  static bool tcpci_cable_comm_capable(struct tcpc_dev *tcpc)
  {
  	struct tcpci *tcpci = tcpc_to_tcpci(tcpc);
-@@ -715,15 +1208,72 @@
+@@ -715,15 +1208,72 @@ static int tcpci_init(struct tcpc_dev *tcpc)
  	return 0;
  }
  
@@ -15755,7 +15959,7 @@
  
  process_status:
  	/*
-@@ -741,12 +1291,17 @@
+@@ -741,12 +1291,17 @@ irqreturn_t tcpci_irq(struct tcpci *tcpci)
  		regmap_read(tcpci->regmap, TCPC_POWER_STATUS_MASK, &raw);
  		/*
  		 * If power status mask has been reset, then the TCPC
@@ -15777,7 +15981,7 @@
  	}
  
  	if (status & TCPC_ALERT_RX_STATUS) {
-@@ -755,6 +1310,126 @@
+@@ -755,6 +1310,126 @@ irqreturn_t tcpci_irq(struct tcpci *tcpci)
  		enum tcpm_transmit_type rx_type;
  		u16 header;
  
@@ -15904,7 +16108,7 @@
  		regmap_read(tcpci->regmap, TCPC_RX_BYTE_CNT, &cnt);
  		/*
  		 * 'cnt' corresponds to READABLE_BYTE_COUNT in section 4.4.14
-@@ -770,6 +1445,10 @@
+@@ -770,6 +1445,10 @@ irqreturn_t tcpci_irq(struct tcpci *tcpci)
  		tcpci_read16(tcpci, TCPC_RX_HDR, &header);
  		msg.header = cpu_to_le16(header);
  
@@ -15915,7 +16119,7 @@
  		if (WARN_ON(payload_cnt > sizeof(msg.payload)))
  			payload_cnt = sizeof(msg.payload);
  
-@@ -779,7 +1458,7 @@
+@@ -779,7 +1458,7 @@ irqreturn_t tcpci_irq(struct tcpci *tcpci)
  
  		ret = regmap_read(tcpci->regmap, TCPC_RX_BUF_FRAME_TYPE, &rx_type);
  		if (ret)
@@ -15924,7 +16128,7 @@
  
  		/* Read complete, clear RX status alert bit */
  		tcpci_write16(tcpci, TCPC_ALERT, TCPC_ALERT_RX_STATUS);
-@@ -789,6 +1468,25 @@
+@@ -789,6 +1468,25 @@ irqreturn_t tcpci_irq(struct tcpci *tcpci)
  			tcpm_pd_receive(tcpci->port, &msg, rx_type);
  	}
  
@@ -15950,7 +16154,7 @@
  	if (tcpci->data->vbus_vsafe0v && (status & TCPC_ALERT_EXTENDED_STATUS)) {
  		ret = regmap_read(tcpci->regmap, TCPC_EXTENDED_STATUS, &raw);
  		if (!ret && (raw & TCPC_EXTENDED_STATUS_VSAFE0V))
-@@ -798,18 +1496,86 @@
+@@ -798,18 +1496,86 @@ irqreturn_t tcpci_irq(struct tcpci *tcpci)
  	if (status & TCPC_ALERT_RX_HARD_RST)
  		tcpm_pd_hard_reset(tcpci->port);
  
@@ -15969,7 +16173,7 @@
 +		mutex_unlock(&tcpci->tx_lock);
 +	} else if (status & TCPC_ALERT_TX_DISCARDED) {
 +		bool retransmitted = false;
-+
+ 
 +		/*
 +		 * MT6375 discards a frame kicked while its protocol layer is
 +		 * still busy with the message just received (the Request that
@@ -16021,7 +16225,7 @@
 +				tcpci_tx_done(tcpci, TCPC_TX_DISCARDED);
 +		}
 +		mutex_unlock(&tcpci->tx_lock);
- 
++
 +		if (retransmitted)
 +			goto tx_status_done;
 +	} else if (status & TCPC_ALERT_TX_FAILED) {
@@ -16043,7 +16247,7 @@
  	return IRQ_RETVAL(irq_ret);
  }
  EXPORT_SYMBOL_GPL(tcpci_irq);
-@@ -854,6 +1620,8 @@
+@@ -854,6 +1620,8 @@ struct tcpci *tcpci_register_port(struct device *dev, struct tcpci_data *data)
  	tcpci->dev = dev;
  	tcpci->data = data;
  	tcpci->regmap = data->regmap;
@@ -16052,7 +16256,7 @@
  
  	tcpci->tcpc.init = tcpci_init;
  	tcpci->tcpc.get_vbus = tcpci_get_vbus;
-@@ -861,6 +1629,7 @@
+@@ -861,6 +1629,7 @@ struct tcpci *tcpci_register_port(struct device *dev, struct tcpci_data *data)
  	tcpci->tcpc.set_cc = tcpci_set_cc;
  	tcpci->tcpc.apply_rc = tcpci_apply_rc;
  	tcpci->tcpc.get_cc = tcpci_get_cc;
@@ -16060,7 +16264,7 @@
  	tcpci->tcpc.set_polarity = tcpci_set_polarity;
  	tcpci->tcpc.set_vconn = tcpci_set_vconn;
  	tcpci->tcpc.start_toggling = tcpci_start_toggling;
-@@ -908,6 +1677,7 @@
+@@ -908,6 +1677,7 @@ EXPORT_SYMBOL_GPL(tcpci_register_port);
  
  void tcpci_unregister_port(struct tcpci *tcpci)
  {
@@ -16068,7 +16272,10 @@
  	tcpm_unregister_port(tcpci->port);
  	fwnode_handle_put(tcpci->tcpc.fwnode);
  }
---- a/drivers/usb/typec/tcpm/tcpci_mt6375.c
+diff --git a/drivers/usb/typec/tcpm/tcpci_mt6375.c b/drivers/usb/typec/tcpm/tcpci_mt6375.c
+new file mode 100644
+index 000000000..a79179b7c
+--- /dev/null
 +++ b/drivers/usb/typec/tcpm/tcpci_mt6375.c
 @@ -0,0 +1,1178 @@
 +// SPDX-License-Identifier: GPL-2.0-only
@@ -17249,9 +17456,11 @@
 +MODULE_AUTHOR("OpenChamber");
 +MODULE_DESCRIPTION("MediaTek MT6375 TCPC driver");
 +MODULE_LICENSE("GPL");
+diff --git a/drivers/usb/typec/tcpm/tcpm.c b/drivers/usb/typec/tcpm/tcpm.c
+index 06692feb6..725c007e6 100644
 --- a/drivers/usb/typec/tcpm/tcpm.c
 +++ b/drivers/usb/typec/tcpm/tcpm.c
-@@ -213,6 +213,105 @@
+@@ -213,6 +213,105 @@ static const char * const tcpm_ams_str[] = {
  	FOREACH_AMS(GENERATE_STRING)
  };
  
@@ -17357,7 +17566,7 @@
  #define FOREACH_VDM_DISCOVERY(S)		\
  	S(VDM_DISCOVERY_UNKNOWN),		\
  	S(VDM_DISCOVERY_PARTNER_IDENT),		\
-@@ -558,6 +657,8 @@
+@@ -558,6 +657,8 @@ struct tcpm_port {
  	unsigned int hard_reset_count;
  	bool pd_capable;
  	bool explicit_contract;
@@ -17366,7 +17575,7 @@
  	unsigned int rx_msgid;
  
  	/* USB PD objects */
-@@ -861,6 +962,13 @@
+@@ -861,6 +962,13 @@ static void _tcpm_log(struct tcpm_port *port, const char *fmt, va_list args)
  		strscpy(tmpbuffer, "overflow");
  	}
  
@@ -17380,7 +17589,7 @@
  	if (port->logbuffer_head < 0 ||
  	    port->logbuffer_head >= LOG_BUFFER_ENTRIES) {
  		dev_warn(port->dev,
-@@ -1218,8 +1322,10 @@
+@@ -1218,8 +1326,10 @@ static int tcpm_mux_set(struct tcpm_port *port, int state,
  {
  	int ret;
  
@@ -17393,7 +17602,7 @@
  
  	ret = typec_set_orientation(port->typec_port, orientation);
  	if (ret)
-@@ -1290,6 +1396,69 @@
+@@ -1290,6 +1400,69 @@ static u32 tcpm_get_current_limit(struct tcpm_port *port)
  	return limit;
  }
  
@@ -17463,7 +17672,7 @@
  static int tcpm_set_current_limit(struct tcpm_port *port, u32 max_ma, u32 mv)
  {
  	int ret = -EOPNOTSUPP;
-@@ -1349,6 +1518,19 @@
+@@ -1349,6 +1522,19 @@ static int tcpm_set_roles(struct tcpm_port *port, bool attached, int state,
  		}
  	}
  
@@ -17483,7 +17692,7 @@
  	ret = tcpm_mux_set(port, state, usb_role, orientation);
  	if (ret < 0)
  		return ret;
-@@ -1371,6 +1553,14 @@
+@@ -1371,6 +1557,14 @@ static int tcpm_set_roles(struct tcpm_port *port, bool attached, int state,
  	return 0;
  }
  
@@ -17498,7 +17707,7 @@
  static int tcpm_set_pwr_role(struct tcpm_port *port, enum typec_role role)
  {
  	int ret;
-@@ -4198,10 +4388,15 @@
+@@ -4198,10 +4392,15 @@ static void tcpm_pd_rx_handler(struct kthread_work *work)
  		}
  
  		/*
@@ -17517,7 +17726,7 @@
  		    (port->data_role == TYPEC_HOST) && rx_sop_type == TCPC_TX_SOP) {
  			tcpm_log(port,
  				 "Data role mismatch, initiating error recovery");
-@@ -4213,6 +4408,22 @@
+@@ -4213,6 +4412,22 @@ static void tcpm_pd_rx_handler(struct kthread_work *work)
  				tcpm_pd_data_request(port, msg, rx_sop_type);
  			else
  				tcpm_pd_ctrl_request(port, msg, rx_sop_type);
@@ -17540,7 +17749,7 @@
  		}
  	}
  
-@@ -4438,6 +4649,7 @@
+@@ -4438,12 +4653,30 @@ static int tcpm_pd_select_pdo(struct tcpm_port *port, int *sink_pdo,
  	unsigned int i, j, max_src_mv = 0, min_src_mv = 0, max_mw = 0,
  		     max_mv = 0, src_mw = 0, src_ma = 0, max_snk_mv = 0,
  		     min_snk_mv = 0;
@@ -17548,10 +17757,10 @@
  	int ret = -EINVAL;
  
  	port->pps_data.supported = false;
-@@ -4445,6 +4657,23 @@
+ 	port->usb_type = POWER_SUPPLY_USB_TYPE_PD;
  	power_supply_changed(port->psy);
  
- 	/*
++	/*
 +	 * Whether the partner advertises USB communication at all (the
 +	 * vSafe5V PDO carries that bit for a dock/hub/PC, a dedicated
 +	 * charger clears it).  See usb_partner_5v above.
@@ -17568,11 +17777,10 @@
 +		}
 +	}
 +
-+	/*
+ 	/*
  	 * Select the source PDO providing the most power which has a
  	 * matchig sink cap.
- 	 */
-@@ -4475,6 +4704,18 @@
+@@ -4475,6 +4708,18 @@ static int tcpm_pd_select_pdo(struct tcpm_port *port, int *sink_pdo,
  			continue;
  		}
  
@@ -17591,7 +17799,7 @@
  		switch (type) {
  		case PDO_TYPE_FIXED:
  		case PDO_TYPE_VAR:
-@@ -4938,7 +5179,10 @@
+@@ -4938,7 +5183,10 @@ static int tcpm_set_vbus(struct tcpm_port *port, bool enable)
  	if (enable && port->vbus_charge)
  		return -EINVAL;
  
@@ -17603,7 +17811,7 @@
  
  	ret = port->tcpc->set_vbus(port->tcpc, enable, port->vbus_charge);
  	if (ret < 0)
-@@ -5045,7 +5289,8 @@
+@@ -5045,7 +5293,8 @@ static int tcpm_src_attach(struct tcpm_port *port)
  	 * chapter 4.5.2.2.8.1 (Attached.SRC Requirements)
  	 * Enable VCONN only if the non-RD port is set to RA.
  	 */
@@ -17613,7 +17821,7 @@
  	    (polarity == TYPEC_POLARITY_CC2 && port->cc1 == TYPEC_CC_RA)) {
  		ret = tcpm_set_vconn(port, true);
  		if (ret < 0)
-@@ -5061,7 +5306,7 @@
+@@ -5061,7 +5310,7 @@ static int tcpm_src_attach(struct tcpm_port *port)
  	if (ret < 0)
  		goto out_disable_vbus;
  
@@ -17622,7 +17830,7 @@
  		ret = port->tcpc->set_pd_rx(port->tcpc, true);
  		if (ret < 0)
  			goto out_disable_mux;
-@@ -5155,6 +5400,7 @@
+@@ -5155,6 +5404,7 @@ static void tcpm_reset_port(struct tcpm_port *port)
  	tcpm_typec_disconnect(port);
  	port->attached = false;
  	port->pd_capable = false;
@@ -17630,7 +17838,7 @@
  	port->pps_data.supported = false;
  	tcpm_set_partner_usb_comm_capable(port, false);
  
-@@ -5225,7 +5471,7 @@
+@@ -5225,7 +5475,7 @@ static int tcpm_snk_attach(struct tcpm_port *port)
  	tcpm_enable_auto_vbus_discharge(port, true);
  
  	ret = tcpm_set_roles(port, true, TYPEC_STATE_USB,
@@ -17639,7 +17847,7 @@
  	if (ret < 0)
  		return ret;
  
-@@ -5255,7 +5501,7 @@
+@@ -5255,7 +5505,7 @@ static int tcpm_acc_attach(struct tcpm_port *port)
  		return 0;
  
  	role = tcpm_port_is_sink(port) ? TYPEC_SINK : TYPEC_SOURCE;
@@ -17648,7 +17856,7 @@
  				       : tcpm_data_role_for_source(port);
  
  	if (tcpm_port_is_audio(port))
-@@ -5501,8 +5747,14 @@
+@@ -5501,8 +5751,14 @@ static void run_state_machine(struct tcpm_port *port)
  
  	case SRC_ATTACHED:
  		ret = tcpm_src_attach(port);
@@ -17664,7 +17872,7 @@
  		break;
  	case SRC_STARTUP:
  		opmode =  tcpm_get_pwr_opmode(tcpm_rp_cc(port));
-@@ -5515,11 +5767,14 @@
+@@ -5515,11 +5771,14 @@ static void run_state_machine(struct tcpm_port *port)
  		port->rx_msgid = -1;
  		port->rx_msgid_prime = -1;
  		port->explicit_contract = false;
@@ -17681,10 +17889,11 @@
  			tcpm_set_state(port, SRC_READY, 0);
  			break;
  		}
-@@ -5555,6 +5810,17 @@
+@@ -5554,6 +5813,17 @@ static void run_state_machine(struct tcpm_port *port)
+ 		}
  		break;
  	case SRC_SEND_CAPABILITIES_TIMEOUT:
- 		/*
++		/*
 +		 * Board quirk: a bus-powered dock that never implements PD
 +		 * should still get stable 5 V.  Hard resetting it in a loop
 +		 * only makes its power LED blink.  Only applies when no
@@ -17695,11 +17904,10 @@
 +			tcpm_set_state(port, SRC_READY, 0);
 +			break;
 +		}
-+		/*
+ 		/*
  		 * Error recovery for a PD_DATA_SOURCE_CAP reply timeout.
  		 *
- 		 * PD 2.0 sinks are supposed to accept src-capabilities with a
-@@ -5857,8 +6123,26 @@
+@@ -5857,8 +6127,26 @@ static void run_state_machine(struct tcpm_port *port)
  				upcoming_state = hard_reset_state(port);
  		}
  
@@ -17728,7 +17936,7 @@
  		break;
  	case SNK_WAIT_CAPABILITIES_TIMEOUT:
  		/*
-@@ -6128,7 +6412,7 @@
+@@ -6128,7 +6416,7 @@ static void run_state_machine(struct tcpm_port *port)
  		if (port->pd_capable)
  			tcpm_set_charge(port, false);
  		tcpm_set_roles(port, port->self_powered, TYPEC_STATE_USB, TYPEC_SINK,
@@ -17737,9 +17945,11 @@
  		/*
  		 * VBUS may or may not toggle, depending on the adapter.
  		 * If it doesn't toggle, transition to SNK_HARD_RESET_SINK_ON
+diff --git a/net/bluetooth/hci_sync.c b/net/bluetooth/hci_sync.c
+index a92a81846..4ec5c7316 100644
 --- a/net/bluetooth/hci_sync.c
 +++ b/net/bluetooth/hci_sync.c
-@@ -5027,7 +5027,8 @@
+@@ -5027,7 +5027,8 @@ static int hci_get_mws_transport_config_sync(struct hci_dev *hdev)
  /* Check for Synchronization Train support */
  static int hci_read_sync_train_params_sync(struct hci_dev *hdev)
  {

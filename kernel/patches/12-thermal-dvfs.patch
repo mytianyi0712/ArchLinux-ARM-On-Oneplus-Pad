@@ -1,6 +1,22 @@
+From 40cf9cf82305499d6bc5d358e8749523d5b6f18c Mon Sep 17 00:00:00 2001
+From: OPD2407 Port <opd2407@localhost>
+Date: Fri, 11 Dec 2026 14:10:55 +0800
+Subject: [PATCH 13/25] thermal: mediatek: add MT6897 LVTS
+
+Add MT6897 support to lvts_thermal: three domains (MCU 0x10316000, AP
+0x10315000, GPU 0x13ff0000) with data/ops, EDATA calibration (golden 57) and
+the v2 formula; the AP domain skips IRQ 264 and polls from DT.
+
+Signed-off-by: OPD2407 Port <opd2407@localhost>
+---
+ drivers/thermal/mediatek/lvts_thermal.c | 433 +++++++++++++++++++++---
+ 1 file changed, 394 insertions(+), 39 deletions(-)
+
+diff --git a/drivers/thermal/mediatek/lvts_thermal.c b/drivers/thermal/mediatek/lvts_thermal.c
+index 52f99f3e6..4793caca6 100644
 --- a/drivers/thermal/mediatek/lvts_thermal.c
 +++ b/drivers/thermal/mediatek/lvts_thermal.c
-@@ -144,6 +144,12 @@
+@@ -144,6 +144,12 @@ struct lvts_ctrl_data {
  struct lvts_platform_ops {
  	int (*lvts_raw_to_temp)(u32 raw_temp, int temp_factor);
  	u32 (*lvts_temp_to_raw)(int temperature, int temp_factor);
@@ -13,7 +29,7 @@
  };
  
  struct lvts_data {
-@@ -160,6 +166,11 @@
+@@ -160,6 +166,11 @@ struct lvts_data {
  	int gt_calib_bit_offset;
  	unsigned int def_calibration;
  	u16 msr_offset;
@@ -25,7 +41,7 @@
  };
  
  struct lvts_sensor {
-@@ -305,8 +316,12 @@
+@@ -305,8 +316,12 @@ static int lvts_raw_to_temp(u32 raw_temp, const struct lvts_data *lvts_data)
  	return lvts_data->ops->lvts_raw_to_temp(raw_temp & 0xFFFF, lvts_data->temp_factor);
  }
  
@@ -39,7 +55,7 @@
  	return lvts_data->ops->lvts_temp_to_raw(temperature, lvts_data->temp_factor);
  }
  
-@@ -338,6 +353,76 @@
+@@ -338,6 +353,76 @@ static u32 lvts_temp_to_raw_mt8196(int temperature, int temp_factor)
  	return div_s64((s64)temp_factor << 14, raw_temp);
  }
  
@@ -116,7 +132,7 @@
  static int lvts_get_temp(struct thermal_zone_device *tz, int *temp)
  {
  	struct lvts_sensor *lvts_sensor = thermal_zone_device_priv(tz);
-@@ -373,8 +458,33 @@
+@@ -373,8 +458,33 @@ static int lvts_get_temp(struct thermal_zone_device *tz, int *temp)
  	 * functionning temperature and directly jump to a system
  	 * shutdown.
  	 */
@@ -152,7 +168,7 @@
  
  	*temp = lvts_raw_to_temp(value, lvts_data);
  
-@@ -398,6 +508,10 @@
+@@ -398,6 +508,10 @@ static void lvts_update_irq_mask(struct lvts_ctrl *lvts_ctrl)
  	u32 value = 0;
  	int i;
  
@@ -163,7 +179,7 @@
  	value = readl(LVTS_MONINT(lvts_ctrl->base));
  
  	lvts_for_each_valid_sensor(i, lvts_ctrl) {
-@@ -445,9 +559,10 @@
+@@ -445,9 +559,10 @@ static int lvts_set_trips(struct thermal_zone_device *tz, int low, int high)
  						   sensors[lvts_sensor->id]);
  	const struct lvts_data *lvts_data = lvts_ctrl->lvts_data;
  	void __iomem *base = lvts_sensor->base;
@@ -176,7 +192,7 @@
  	bool should_update_thresh;
  
  	lvts_sensor->low_thresh = low;
-@@ -949,13 +1064,25 @@
+@@ -949,13 +1064,25 @@ static int lvts_ctrl_init(struct device *dev, struct lvts_domain *lvts_td,
  	/*
  	 * Create the calibration bytes stream from efuse data
  	 */
@@ -208,7 +224,7 @@
  
  	lvts_ctrl = devm_kzalloc(dev, size, GFP_KERNEL);
  	if (!lvts_ctrl)
-@@ -971,12 +1098,14 @@
+@@ -971,12 +1098,14 @@ static int lvts_ctrl_init(struct device *dev, struct lvts_domain *lvts_td,
  		if (ret)
  			return ret;
  
@@ -229,7 +245,7 @@
  
  		/*
  		 * The mode the ctrl will use to read the temperature
-@@ -991,7 +1120,8 @@
+@@ -991,7 +1120,8 @@ static int lvts_ctrl_init(struct device *dev, struct lvts_domain *lvts_td,
  	/*
  	 * We no longer need the efuse bytes stream, let's free it
  	 */
@@ -239,7 +255,7 @@
  
  	lvts_td->lvts_ctrl = lvts_ctrl;
  	lvts_td->num_lvts_ctrl = lvts_data->num_lvts_ctrl;
-@@ -1116,6 +1246,7 @@
+@@ -1116,6 +1246,7 @@ static int lvts_ctrl_connect(struct device *dev, struct lvts_ctrl *lvts_ctrl)
  {
  	const struct lvts_data *lvts_data = lvts_ctrl->lvts_data;
  	u32 id;
@@ -247,14 +263,10 @@
  
  	lvts_write_config(lvts_ctrl, lvts_data->conn_cmd, lvts_data->num_conn_cmd);
  
-@@ -1126,12 +1257,30 @@
+@@ -1126,12 +1257,30 @@ static int lvts_ctrl_connect(struct device *dev, struct lvts_ctrl *lvts_ctrl)
  	 *
  	 * 0-5	: thermal controller id
  	 *   7	: thermal controller connection is valid
--	 */
--	id = readl(LVTS_ID(lvts_ctrl->base));
--	if (!(id & BIT(7)))
--		return -EIO;
 +	 *
 +	 * The connection bit is not valid immediately after the clock is
 +	 * enabled: the controller needs a few cycles to answer, and on MT6897
@@ -265,7 +277,10 @@
 +	 * later module reload in opd-thermal.service papered over.  Retry once
 +	 * after a short delay, and when it still fails say what was read so
 +	 * the log distinguishes "not powered yet" from a real ID mismatch.
-+	 */
+ 	 */
+-	id = readl(LVTS_ID(lvts_ctrl->base));
+-	if (!(id & BIT(7)))
+-		return -EIO;
 +	for (i = 0; i < 2; i++) {
 +		id = readl(LVTS_ID(lvts_ctrl->base));
 +		if (id & BIT(7))
@@ -283,10 +298,11 @@
  }
  
  static int lvts_ctrl_initialize(struct device *dev, struct lvts_ctrl *lvts_ctrl)
-@@ -1154,6 +1303,24 @@
+@@ -1153,6 +1302,24 @@ static int lvts_ctrl_calibrate(struct device *dev, struct lvts_ctrl *lvts_ctrl)
+ 		LVTS_EDATA03(lvts_ctrl->base)
  	};
  
- 	/*
++	/*
 +	 * MT6897: the bootloader already programmed EDATA0..3 with the
 +	 * per-sensor count_r.  Read it back instead of writing the (empty)
 +	 * nvmem calibration, and fall back to the documented default when a
@@ -304,11 +320,10 @@
 +		return 0;
 +	}
 +
-+	/*
+ 	/*
  	 * LVTS_EDATA0X : Efuse calibration reference value for sensor X
  	 *
- 	 * Bits:
-@@ -1263,8 +1430,10 @@
+@@ -1263,8 +1430,10 @@ static int lvts_ctrl_configure(struct device *dev, struct lvts_ctrl *lvts_ctrl)
  	 *       9 - 0  : Period unit
  	 *
  	 */
@@ -321,7 +336,7 @@
  
  	/*
  	 * LVTS_MONCTL2 : Filtering and sensor interval
-@@ -1276,10 +1445,12 @@
+@@ -1276,10 +1445,12 @@ static int lvts_ctrl_configure(struct device *dev, struct lvts_ctrl *lvts_ctrl)
  	 *       9-0  : Interval unit in PERIOD_UNIT between each sensor
  	 *
  	 */
@@ -337,7 +352,7 @@
  }
  
  static int lvts_ctrl_start(struct device *dev, struct lvts_ctrl *lvts_ctrl)
-@@ -1458,7 +1629,7 @@
+@@ -1458,7 +1629,7 @@ static int lvts_probe(struct platform_device *pdev)
  	if (!lvts_data)
  		return -ENODEV;
  
@@ -346,7 +361,7 @@
  	if (IS_ERR(lvts_td->clk))
  		return dev_err_probe(dev, PTR_ERR(lvts_td->clk), "Failed to retrieve clock\n");
  
-@@ -1487,9 +1658,20 @@
+@@ -1487,9 +1658,20 @@ static int lvts_probe(struct platform_device *pdev)
  	if (IS_ERR(lvts_td->reset))
  		return dev_err_probe(dev, PTR_ERR(lvts_td->reset), "Failed to get reset control\n");
  
@@ -369,7 +384,7 @@
  
  	golden_temp_offset = lvts_data->temp_offset;
  
-@@ -1501,10 +1683,12 @@
+@@ -1501,10 +1683,12 @@ static int lvts_probe(struct platform_device *pdev)
  	 * At this point the LVTS is initialized and enabled. We can
  	 * safely enable the interrupt.
  	 */
@@ -386,7 +401,7 @@
  
  	platform_set_drvdata(pdev, lvts_td);
  
-@@ -1518,8 +1702,16 @@
+@@ -1518,8 +1702,16 @@ static void lvts_remove(struct platform_device *pdev)
  
  	lvts_td = platform_get_drvdata(pdev);
  
@@ -404,7 +419,7 @@
  }
  
  static const struct lvts_ctrl_data mt7987_lvts_ap_data_ctrl[] = {
-@@ -1575,12 +1767,22 @@
+@@ -1575,12 +1767,22 @@ static int lvts_suspend(struct device *dev)
  	lvts_td = dev_get_drvdata(dev);
  
  	for (i = 0; i < lvts_td->num_lvts_ctrl; i++) {
@@ -428,7 +443,7 @@
  
  	return 0;
  }
-@@ -1592,11 +1794,15 @@
+@@ -1592,11 +1794,15 @@ static int lvts_resume(struct device *dev)
  
  	lvts_td = dev_get_drvdata(dev);
  
@@ -447,7 +462,7 @@
  		lvts_ctrl_set_enable(&lvts_td->lvts_ctrl[i], true);
  		usleep_range(100, 200);
  		lvts_ctrl_monitor_enable(dev, &lvts_td->lvts_ctrl[i], true);
-@@ -2018,6 +2224,107 @@
+@@ -2018,6 +2224,107 @@ static const struct lvts_ctrl_data mt8196_lvts_ap_data_ctrl[] = {
  	}
  };
  
@@ -555,7 +570,7 @@
  static const struct lvts_platform_ops lvts_platform_ops_mt7988 = {
  	.lvts_raw_to_temp = lvts_raw_to_temp_mt7988,
  	.lvts_temp_to_raw = lvts_temp_to_raw_mt7988,
-@@ -2028,6 +2335,11 @@
+@@ -2028,6 +2335,11 @@ static const struct lvts_platform_ops lvts_platform_ops_mt8196 = {
  	.lvts_temp_to_raw = lvts_temp_to_raw_mt8196,
  };
  
@@ -567,7 +582,7 @@
  static const struct lvts_data mt7987_lvts_ap_data = {
  	.lvts_ctrl	= mt7987_lvts_ap_data_ctrl,
  	.num_lvts_ctrl	= ARRAY_SIZE(mt7987_lvts_ap_data_ctrl),
-@@ -2184,7 +2496,50 @@
+@@ -2184,7 +2496,50 @@ static const struct lvts_data mt8196_lvts_ap_data = {
  	.ops = &lvts_platform_ops_mt8196,
  };
  

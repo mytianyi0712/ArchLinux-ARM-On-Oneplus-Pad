@@ -1,8 +1,51 @@
-# OPD2407 Linux 7.3.4 patch series: 07-audio
-# Generated from the r206 kernel tree (2026-11-28).
+From c77fae9d053e21062be441b65025fcebae75f4d4 Mon Sep 17 00:00:00 2001
+From: OPD2407 Port <opd2407@localhost>
+Date: Fri, 11 Dec 2026 14:10:54 +0800
+Subject: [PATCH 08/25] ASoC: add MT6897 audio support
+
+Add MT6897 AFE, the MT6368 codec, four AW88261 amplifiers and the sound card
+machine driver.
+
+Signed-off-by: OPD2407 Port <opd2407@localhost>
+---
+ sound/soc/codecs/Kconfig                      |    7 +
+ sound/soc/codecs/Makefile                     |    2 +
+ sound/soc/codecs/aw88261.c                    |   57 +-
+ sound/soc/codecs/aw88261.h                    |    1 +
+ sound/soc/codecs/mt6368.c                     | 1016 +++++++++++++++++
+ sound/soc/codecs/mt6368.h                     |  203 ++++
+ sound/soc/mediatek/Kconfig                    |   21 +
+ sound/soc/mediatek/Makefile                   |    1 +
+ .../mediatek/common/mtk-soundcard-driver.c    |   11 +-
+ sound/soc/mediatek/mt6897/Makefile            |   13 +
+ sound/soc/mediatek/mt6897/mt6897-afe-clk.c    |  242 ++++
+ sound/soc/mediatek/mt6897/mt6897-afe-clk.h    |   50 +
+ sound/soc/mediatek/mt6897/mt6897-afe-common.h |   92 ++
+ sound/soc/mediatek/mt6897/mt6897-afe-pcm.c    |  789 +++++++++++++
+ sound/soc/mediatek/mt6897/mt6897-dai-adda.c   |  246 ++++
+ sound/soc/mediatek/mt6897/mt6897-dai-i2s.c    |  496 ++++++++
+ .../mediatek/mt6897/mt6897-interconnection.h  |  112 ++
+ sound/soc/mediatek/mt6897/mt6897-mt6368.c     |  367 ++++++
+ sound/soc/mediatek/mt6897/mt6897-reg.h        |  387 +++++++
+ 19 files changed, 4102 insertions(+), 11 deletions(-)
+ create mode 100644 sound/soc/codecs/mt6368.c
+ create mode 100644 sound/soc/codecs/mt6368.h
+ create mode 100644 sound/soc/mediatek/mt6897/Makefile
+ create mode 100644 sound/soc/mediatek/mt6897/mt6897-afe-clk.c
+ create mode 100644 sound/soc/mediatek/mt6897/mt6897-afe-clk.h
+ create mode 100644 sound/soc/mediatek/mt6897/mt6897-afe-common.h
+ create mode 100644 sound/soc/mediatek/mt6897/mt6897-afe-pcm.c
+ create mode 100644 sound/soc/mediatek/mt6897/mt6897-dai-adda.c
+ create mode 100644 sound/soc/mediatek/mt6897/mt6897-dai-i2s.c
+ create mode 100644 sound/soc/mediatek/mt6897/mt6897-interconnection.h
+ create mode 100644 sound/soc/mediatek/mt6897/mt6897-mt6368.c
+ create mode 100644 sound/soc/mediatek/mt6897/mt6897-reg.h
+
+diff --git a/sound/soc/codecs/Kconfig b/sound/soc/codecs/Kconfig
+index 8e251e1d8..858fa5c8a 100644
 --- a/sound/soc/codecs/Kconfig
 +++ b/sound/soc/codecs/Kconfig
-@@ -2846,6 +2846,13 @@
+@@ -2846,6 +2846,13 @@ config SND_SOC_MT6358
  	  Enable support for the platform which uses MT6358 as
  	  external codec device.
  
@@ -16,9 +59,11 @@
  config SND_SOC_MT6359
  	tristate "MediaTek MT6359 Codec"
  	depends on MTK_PMIC_WRAP
+diff --git a/sound/soc/codecs/Makefile b/sound/soc/codecs/Makefile
+index 3d122ace7..c739cd6a0 100644
 --- a/sound/soc/codecs/Makefile
 +++ b/sound/soc/codecs/Makefile
-@@ -194,6 +194,7 @@
+@@ -194,6 +194,7 @@ snd-soc-mt6351-y := mt6351.o
  snd-soc-mt6357-y := mt6357.o
  snd-soc-mt6358-y := mt6358.o
  snd-soc-mt6359-y := mt6359.o
@@ -26,7 +71,7 @@
  snd-soc-mt6359-accdet-y := mt6359-accdet.o
  snd-soc-mt6660-y := mt6660.o
  snd-soc-nau8315-y := nau8315.o
-@@ -633,6 +634,7 @@
+@@ -633,6 +634,7 @@ obj-$(CONFIG_SND_SOC_MT6351)	+= snd-soc-mt6351.o
  obj-$(CONFIG_SND_SOC_MT6357)	+= snd-soc-mt6357.o
  obj-$(CONFIG_SND_SOC_MT6358)	+= snd-soc-mt6358.o
  obj-$(CONFIG_SND_SOC_MT6359)	+= snd-soc-mt6359.o
@@ -34,6 +79,8 @@
  obj-$(CONFIG_SND_SOC_MT6359_ACCDET) += mt6359-accdet.o
  obj-$(CONFIG_SND_SOC_MT6660)	+= snd-soc-mt6660.o
  obj-$(CONFIG_SND_SOC_NAU8315)   += snd-soc-nau8315.o
+diff --git a/sound/soc/codecs/aw88261.c b/sound/soc/codecs/aw88261.c
+index b8d06534b..11a97c138 100644
 --- a/sound/soc/codecs/aw88261.c
 +++ b/sound/soc/codecs/aw88261.c
 @@ -9,6 +9,8 @@
@@ -45,7 +92,7 @@
  #include <linux/i2c.h>
  #include <linux/firmware.h>
  #include <linux/bitops.h>
-@@ -142,17 +144,26 @@
+@@ -142,17 +144,26 @@ static int aw88261_dev_configure_syspll(struct aw88261 *aw88261)
  	if (ret)
  		return ret;
  
@@ -82,7 +129,7 @@
  
  	/* PLL divider must be used for 8/16/32 kHz modes */
  	ret = regmap_update_bits(aw_dev->regmap, AW88261_PLLCTRL1_REG,
-@@ -800,6 +811,7 @@
+@@ -800,6 +811,7 @@ static int aw88261_set_tdm_slot(struct snd_soc_dai *dai,
  		aw88261->tx_slotvld_mask = 0 << AW88261_I2S_TX_SLOTVLD_START_BIT;
  		aw88261->rxl_slotvld_mask = 0 << AW88261_I2S_RXL_SLOTVLD_START_BIT;
  		aw88261->rxr_slotvld_mask = 1 << AW88261_I2S_RXR_SLOTVLD_START_BIT;
@@ -90,7 +137,7 @@
  		return 0;
  	case 1:
  		aw88261->slot_num_value = AW88261_SLOT_NUM_TDM1S_VALUE;
-@@ -849,6 +861,8 @@
+@@ -849,6 +861,8 @@ static int aw88261_set_tdm_slot(struct snd_soc_dai *dai,
  	}
  
  	if (rx_mask != 0) {
@@ -99,7 +146,7 @@
  		if ((chan = __ffs(rx_mask)) > 16)
  			return -EINVAL;
  
-@@ -1316,6 +1330,29 @@
+@@ -1316,6 +1330,29 @@ static int aw88261_i2c_probe(struct i2c_client *i2c)
  		return dev_err_probe(&i2c->dev, ret, "failed to init regmap: %d\n", ret);
  	}
  
@@ -129,9 +176,11 @@
  	/* aw pa init */
  	ret = aw88261_init(aw88261, i2c, aw88261->regmap);
  	if (ret)
+diff --git a/sound/soc/codecs/aw88261.h b/sound/soc/codecs/aw88261.h
+index f16f9f8c4..ee6f93053 100644
 --- a/sound/soc/codecs/aw88261.h
 +++ b/sound/soc/codecs/aw88261.h
-@@ -605,6 +605,7 @@
+@@ -605,6 +605,7 @@ struct aw88261 {
  	unsigned int tx_slotvld_mask;
  	unsigned int rxl_slotvld_mask;
  	unsigned int rxr_slotvld_mask;
@@ -139,7 +188,10 @@
  
  	bool phase_sync;
  };
---- a/sound/soc/codecs/mt6368.c
+diff --git a/sound/soc/codecs/mt6368.c b/sound/soc/codecs/mt6368.c
+new file mode 100644
+index 000000000..022d8193d
+--- /dev/null
 +++ b/sound/soc/codecs/mt6368.c
 @@ -0,0 +1,1016 @@
 +// SPDX-License-Identifier: GPL-2.0
@@ -1158,7 +1210,10 @@
 +
 +MODULE_DESCRIPTION("MediaTek MT6368 audio codec driver");
 +MODULE_LICENSE("GPL");
---- a/sound/soc/codecs/mt6368.h
+diff --git a/sound/soc/codecs/mt6368.h b/sound/soc/codecs/mt6368.h
+new file mode 100644
+index 000000000..72898d2fa
+--- /dev/null
 +++ b/sound/soc/codecs/mt6368.h
 @@ -0,0 +1,203 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
@@ -1364,9 +1419,11 @@
 +#define RG_AUDGLB_PWRDN_VA32_MASK_SFT (0x1 << 4)
 +
 +#endif
+diff --git a/sound/soc/mediatek/Kconfig b/sound/soc/mediatek/Kconfig
+index 224746e76..00888951c 100644
 --- a/sound/soc/mediatek/Kconfig
 +++ b/sound/soc/mediatek/Kconfig
-@@ -363,6 +363,27 @@
+@@ -363,6 +363,27 @@ config SND_SOC_MT8365_MT6357
  	  Select Y if you have such device.
  	  If unsure select "N".
  
@@ -1394,6 +1451,8 @@
  config SND_SOC_MT8196
  	tristate "ASoC support for Mediatek MT8196 chip"
  	depends on ARCH_MEDIATEK
+diff --git a/sound/soc/mediatek/Makefile b/sound/soc/mediatek/Makefile
+index a6815a3c5..9ca5a3b1d 100644
 --- a/sound/soc/mediatek/Makefile
 +++ b/sound/soc/mediatek/Makefile
 @@ -2,6 +2,7 @@
@@ -1404,9 +1463,11 @@
  obj-$(CONFIG_SND_SOC_MT7986) += mt7986/
  obj-$(CONFIG_SND_SOC_MT8173) += mt8173/
  obj-$(CONFIG_SND_SOC_MT8183) += mt8183/
+diff --git a/sound/soc/mediatek/common/mtk-soundcard-driver.c b/sound/soc/mediatek/common/mtk-soundcard-driver.c
+index 2d39ff23f..bd9642fab 100644
 --- a/sound/soc/mediatek/common/mtk-soundcard-driver.c
 +++ b/sound/soc/mediatek/common/mtk-soundcard-driver.c
-@@ -325,7 +325,16 @@
+@@ -325,7 +325,16 @@ int mtk_soundcard_common_probe(struct platform_device *pdev)
  
  	ret = devm_snd_soc_register_card(&pdev->dev, card);
  
@@ -1424,7 +1485,10 @@
  		clean_card_reference(card);
  
  	if (ret) {
---- a/sound/soc/mediatek/mt6897/Makefile
+diff --git a/sound/soc/mediatek/mt6897/Makefile b/sound/soc/mediatek/mt6897/Makefile
+new file mode 100644
+index 000000000..8b041f6b8
+--- /dev/null
 +++ b/sound/soc/mediatek/mt6897/Makefile
 @@ -0,0 +1,13 @@
 +# SPDX-License-Identifier: GPL-2.0
@@ -1440,7 +1504,10 @@
 +
 +# machine driver
 +obj-$(CONFIG_SND_SOC_MT6897_MT6368) += mt6897-mt6368.o
---- a/sound/soc/mediatek/mt6897/mt6897-afe-clk.c
+diff --git a/sound/soc/mediatek/mt6897/mt6897-afe-clk.c b/sound/soc/mediatek/mt6897/mt6897-afe-clk.c
+new file mode 100644
+index 000000000..861b94eb2
+--- /dev/null
 +++ b/sound/soc/mediatek/mt6897/mt6897-afe-clk.c
 @@ -0,0 +1,242 @@
 +// SPDX-License-Identifier: GPL-2.0
@@ -1685,7 +1752,10 @@
 +
 +	return 0;
 +}
---- a/sound/soc/mediatek/mt6897/mt6897-afe-clk.h
+diff --git a/sound/soc/mediatek/mt6897/mt6897-afe-clk.h b/sound/soc/mediatek/mt6897/mt6897-afe-clk.h
+new file mode 100644
+index 000000000..ee9c86728
+--- /dev/null
 +++ b/sound/soc/mediatek/mt6897/mt6897-afe-clk.h
 @@ -0,0 +1,50 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
@@ -1738,7 +1808,10 @@
 +int mt6897_get_apll_by_name(const char *name);
 +
 +#endif
---- a/sound/soc/mediatek/mt6897/mt6897-afe-common.h
+diff --git a/sound/soc/mediatek/mt6897/mt6897-afe-common.h b/sound/soc/mediatek/mt6897/mt6897-afe-common.h
+new file mode 100644
+index 000000000..5b937a4d7
+--- /dev/null
 +++ b/sound/soc/mediatek/mt6897/mt6897-afe-common.h
 @@ -0,0 +1,92 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
@@ -1833,7 +1906,10 @@
 +int mt6897_dai_i2s_register(struct mtk_base_afe *afe);
 +
 +#endif
---- a/sound/soc/mediatek/mt6897/mt6897-afe-pcm.c
+diff --git a/sound/soc/mediatek/mt6897/mt6897-afe-pcm.c b/sound/soc/mediatek/mt6897/mt6897-afe-pcm.c
+new file mode 100644
+index 000000000..7fb6042f5
+--- /dev/null
 +++ b/sound/soc/mediatek/mt6897/mt6897-afe-pcm.c
 @@ -0,0 +1,789 @@
 +// SPDX-License-Identifier: GPL-2.0
@@ -2625,7 +2701,10 @@
 +
 +MODULE_DESCRIPTION("MediaTek ALSA SoC AFE platform driver for MT6897");
 +MODULE_LICENSE("GPL");
---- a/sound/soc/mediatek/mt6897/mt6897-dai-adda.c
+diff --git a/sound/soc/mediatek/mt6897/mt6897-dai-adda.c b/sound/soc/mediatek/mt6897/mt6897-dai-adda.c
+new file mode 100644
+index 000000000..6c535059c
+--- /dev/null
 +++ b/sound/soc/mediatek/mt6897/mt6897-dai-adda.c
 @@ -0,0 +1,246 @@
 +// SPDX-License-Identifier: GPL-2.0
@@ -2874,7 +2953,10 @@
 +
 +	return 0;
 +}
---- a/sound/soc/mediatek/mt6897/mt6897-dai-i2s.c
+diff --git a/sound/soc/mediatek/mt6897/mt6897-dai-i2s.c b/sound/soc/mediatek/mt6897/mt6897-dai-i2s.c
+new file mode 100644
+index 000000000..54d6e1df1
+--- /dev/null
 +++ b/sound/soc/mediatek/mt6897/mt6897-dai-i2s.c
 @@ -0,0 +1,496 @@
 +// SPDX-License-Identifier: GPL-2.0
@@ -3373,7 +3455,10 @@
 +
 +	return 0;
 +}
---- a/sound/soc/mediatek/mt6897/mt6897-interconnection.h
+diff --git a/sound/soc/mediatek/mt6897/mt6897-interconnection.h b/sound/soc/mediatek/mt6897/mt6897-interconnection.h
+new file mode 100644
+index 000000000..1358dd510
+--- /dev/null
 +++ b/sound/soc/mediatek/mt6897/mt6897-interconnection.h
 @@ -0,0 +1,112 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
@@ -3488,7 +3573,10 @@
 +#define I_SRC_3_OUT_CH2 (205 - I_192_OFFSET)
 +
 +#endif
---- a/sound/soc/mediatek/mt6897/mt6897-mt6368.c
+diff --git a/sound/soc/mediatek/mt6897/mt6897-mt6368.c b/sound/soc/mediatek/mt6897/mt6897-mt6368.c
+new file mode 100644
+index 000000000..1af3defb0
+--- /dev/null
 +++ b/sound/soc/mediatek/mt6897/mt6897-mt6368.c
 @@ -0,0 +1,367 @@
 +// SPDX-License-Identifier: GPL-2.0
@@ -3858,7 +3946,10 @@
 +
 +MODULE_DESCRIPTION("MediaTek ALSA SoC machine driver for MT6897 with MT6368");
 +MODULE_LICENSE("GPL");
---- a/sound/soc/mediatek/mt6897/mt6897-reg.h
+diff --git a/sound/soc/mediatek/mt6897/mt6897-reg.h b/sound/soc/mediatek/mt6897/mt6897-reg.h
+new file mode 100644
+index 000000000..ea73ce2c7
+--- /dev/null
 +++ b/sound/soc/mediatek/mt6897/mt6897-reg.h
 @@ -0,0 +1,387 @@
 +/* SPDX-License-Identifier: GPL-2.0 */

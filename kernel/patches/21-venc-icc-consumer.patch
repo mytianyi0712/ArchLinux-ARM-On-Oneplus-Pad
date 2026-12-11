@@ -1,11 +1,18 @@
-# OPD2407 Linux 7.3.4 patch series: 21-venc-icc-consumer
-#
-# The VENC frontend already votes a DVFSRC VCORE step, but DRAM bandwidth was
-# left at the default floor.  Describe the VENC -> EMI path through the MT6897
-# EMI provider (the same mt8196 topology used by patch 20) and ask for the
-# pixel-rate bandwidth from venc_set_perf(); drop it when the last encoder
-# instance goes away.  The ICC path is optional: a board without the
-# "venc-ddr" interconnect keeps the old fixed bandwidth behaviour.
+From 4a67dea98cef7552185b9a2429a1cbed0cecfab7 Mon Sep 17 00:00:00 2001
+From: OPD2407 Port <opd2407@localhost>
+Date: Fri, 11 Dec 2026 14:10:56 +0800
+Subject: [PATCH 22/25] media: vcodec: vote VENC bandwidth through ICC
+
+Register the VENC as an interconnect consumer instead of writing EMI
+bandwidth registers directly.
+
+Signed-off-by: OPD2407 Port <opd2407@localhost>
+---
+ .../mediatek/vcodec/vcp/mtk_vcp_venc_hw.c     | 35 ++++++++++++++++++-
+ 1 file changed, 34 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hw.c b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hw.c
+index cf8905026..64fe3737a 100644
 --- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hw.c
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hw.c
 @@ -4,6 +4,7 @@
@@ -16,7 +23,7 @@
  #include <linux/interrupt.h>
  #include <linux/io.h>
  #include <linux/iommu.h>
-@@ -150,6 +151,7 @@
+@@ -150,6 +151,7 @@ struct mtk_vcp_venc_hw {
  	struct venc_hw_core core[VENC_CORES];
  	struct clk_bulk_data clocks[VENC_CORES];
  	struct regulator *vcore;
@@ -24,10 +31,11 @@
  	/*
  	 * The step the configured workload needs, and the instance that asked for
  	 * it. Firmware powers the cores down between frames, so the step outlives
-@@ -602,6 +604,26 @@
+@@ -601,6 +603,26 @@ static void venc_set_dram_floor(unsigned long opp_hz)
+ 	(void)level;
  }
  
- /*
++/*
 + * The EMI interconnect provider aggregates per-master bandwidth and forwards
 + * it to DVFSRC.  Keep the request tied to the configured pixel rate; the
 + * provider's peak request covers short bursts, and release_perf() drops both
@@ -47,11 +55,10 @@
 +	icc_set_bw(hw->icc, avg, peak);
 +}
 +
-+/*
+ /*
   * Ask the shared DVFSRC rail for the operating point this workload needs.
   *
-  * The vendor OPP table pairs a multimedia mux rate with the VCORE step the
-@@ -688,6 +710,7 @@
+@@ -688,6 +710,7 @@ static int venc_set_perf(void *priv, u64 instance, u32 width, u32 height,
  	}
  	want = volt;
  	if (hw->desired_uv == want && hw->active_uv == (int)want) {
@@ -59,7 +66,7 @@
  		ret = 0;
  		goto out;
  	}
-@@ -708,8 +731,10 @@
+@@ -708,8 +731,10 @@ static int venc_set_perf(void *priv, u64 instance, u32 width, u32 height,
  	else
  		dev_dbg(hw->dev, "VENC perf: %ux%u@%u codec=%u b=%u -> %llu cyc/s, %lu uV\n",
  			 width, height, fps, codec, num_b_frame, freq_sum, volt);
@@ -71,7 +78,7 @@
  	return ret;
  }
  
-@@ -770,6 +795,8 @@
+@@ -770,6 +795,8 @@ static void venc_release_perf(void *priv, u64 instance)
  		 * encoder's own hardware is still active, otherwise relax the
  		 * rail.
  		 */
@@ -80,7 +87,7 @@
  		hw->desired_uv = hw->max_uv;
  		if (hw->powered || hw->core[0].owner || hw->core[1].owner) {
  			if (hw->active_uv != (int)hw->max_uv &&
-@@ -937,6 +964,12 @@
+@@ -937,6 +964,12 @@ struct mtk_vcp_venc_hw *mtk_vcp_venc_hw_create(struct platform_device *pdev,
  		dev_err(dev, "hw_create: vcore regulator: %pe\n", hw->vcore);
  		return ERR_CAST(hw->vcore);
  	}

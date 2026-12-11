@@ -1,18 +1,19 @@
-# OPD2407 Linux 7.3.4 patch series: 24-dvfsrc-vote-start-panic
-#
-# Two MT6897 DVFSRC fixes modelled on the vendor mtk-dvfsrc-start reference
-# (kernel_modules_mt6897 .../drivers/soc/mediatek/mtk-dvfsrc-start.c):
-#
-#  1. START is no longer a blind fixed delay.  The first ICC/regulator/OPP
-#     vote (mtk_dvfsrc_send_request) releases the INIT high-OPP lock right
-#     away: a vote proves a consumer exists, and the board-reset risk was
-#     START with zero voters.  The mediatek,dvfsrc-start-delay-ms delayed
-#     work stays as the no-vote fallback; a failed START SMC clears the
-#     started flag so the fallback can retry.
-#  2. panic + die notifiers send VCOREFS_SMC_CMD_PAUSE_ENABLE (SMC cmd 0x21,
-#     arg 1) once on the first exception, freezing DVFSRC OPP switching
-#     during a panic/oops so the crash dump is not disturbed by an in-flight
-#     voltage change.
+From fe3036644a9665d827b4bcfd8d9a24b7d99246b5 Mon Sep 17 00:00:00 2001
+From: OPD2407 Port <opd2407@localhost>
+Date: Fri, 11 Dec 2026 14:10:56 +0800
+Subject: [PATCH 25/25] soc: mediatek: dvfsrc: avoid panic when voting before
+ init
+
+Pause VCOREFS over SMC around the first vote and register a panic notifier so
+voting before init fails cleanly instead of panicking.
+
+Signed-off-by: OPD2407 Port <opd2407@localhost>
+---
+ drivers/soc/mediatek/mtk-dvfsrc.c | 61 +++++++++++++++++++++++++++----
+ 1 file changed, 54 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/soc/mediatek/mtk-dvfsrc.c b/drivers/soc/mediatek/mtk-dvfsrc.c
+index 55f1071e7..a1639433a 100644
 --- a/drivers/soc/mediatek/mtk-dvfsrc.c
 +++ b/drivers/soc/mediatek/mtk-dvfsrc.c
 @@ -9,9 +9,11 @@
@@ -35,7 +36,7 @@
  
  enum mtk_dvfsrc_bw_type {
  	DVFSRC_BW_AVG,
-@@ -86,6 +89,7 @@
+@@ -86,6 +89,7 @@ struct mtk_dvfsrc {
  	void __iomem *regs;
  	int dram_type;
  	struct delayed_work start_work;
@@ -43,7 +44,7 @@
  };
  
  struct dvfsrc_soc_data {
-@@ -572,6 +576,49 @@
+@@ -572,6 +576,49 @@ static void dvfsrc_set_dram_level_v4(struct mtk_dvfsrc *dvfsrc, u32 level)
  	dvfsrc_writel(dvfsrc, DVFSRC_SW_REQ, val);
  }
  
@@ -93,7 +94,7 @@
  int mtk_dvfsrc_send_request(const struct device *dev, u32 cmd, u64 data)
  {
  	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
-@@ -580,6 +627,9 @@
+@@ -580,6 +627,9 @@ int mtk_dvfsrc_send_request(const struct device *dev, u32 cmd, u64 data)
  
  	dev_dbg(dvfsrc->dev, "cmd: %d, data: %llu\n", cmd, data);
  
@@ -103,7 +104,7 @@
  	switch (cmd) {
  	case MTK_DVFSRC_CMD_BW:
  		dvfsrc->dvd->set_dram_bw(dvfsrc, data);
-@@ -666,14 +716,8 @@
+@@ -666,14 +716,8 @@ static void mtk_dvfsrc_start_work(struct work_struct *work)
  {
  	struct mtk_dvfsrc *dvfsrc = container_of(work, struct mtk_dvfsrc,
  						 start_work.work);
@@ -119,7 +120,7 @@
  }
  
  static int mtk_dvfsrc_probe(struct platform_device *pdev)
-@@ -728,6 +772,9 @@
+@@ -728,6 +772,9 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
  	if (ret)
  		return dev_err_probe(&pdev->dev, ret, "Failed to populate child devices\n");
  

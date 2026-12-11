@@ -1,6 +1,23 @@
-# OPD2407 Linux 7.3.4 patch series: 01-arch-arm64
-# Generated from the r206 kernel tree (2026-11-28).
---- a/arch/arm64/boot/dts/mediatek/mt6897-pinfunc.h
+From 29daab4b90443469e1e237a5253e5914997f6a95 Mon Sep 17 00:00:00 2001
+From: OPD2407 Port <opd2407@localhost>
+Date: Fri, 11 Dec 2026 14:10:53 +0800
+Subject: [PATCH 01/25] arm64: cpuinfo: export DMI Processor Version as
+ hardware name
+
+Report the DMI Processor Version string through /proc/cpuinfo so user space
+can name the SoC, and add the missing MT6897 pinctrl numbers.
+
+Signed-off-by: OPD2407 Port <opd2407@localhost>
+---
+ arch/arm64/boot/dts/mediatek/mt6897-pinfunc.h | 1379 +++++++++++++++++
+ arch/arm64/kernel/cpuinfo.c                   |   45 +
+ 2 files changed, 1424 insertions(+)
+ create mode 100644 arch/arm64/boot/dts/mediatek/mt6897-pinfunc.h
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6897-pinfunc.h b/arch/arm64/boot/dts/mediatek/mt6897-pinfunc.h
+new file mode 100644
+index 000000000..ba5f50efd
+--- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6897-pinfunc.h
 @@ -0,0 +1,1379 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
@@ -1382,6 +1399,8 @@
 +#define PINMUX_GPIO231__FUNC_DBG_MON_B22 (MTK_PIN_NO(231) | 7)
 +
 +#endif /* __MT6897_PINFUNC_H */
+diff --git a/arch/arm64/kernel/cpuinfo.c b/arch/arm64/kernel/cpuinfo.c
+index 45c63f3d7..8606df2cf 100644
 --- a/arch/arm64/kernel/cpuinfo.c
 +++ b/arch/arm64/kernel/cpuinfo.c
 @@ -24,6 +24,8 @@
@@ -1393,7 +1412,7 @@
  
  /*
   * In case the boot CPU is hotpluggable, we record its initial state and
-@@ -219,6 +221,36 @@
+@@ -219,6 +221,36 @@ static const char *const compat_hwcap2_str[] = {
  };
  #endif /* CONFIG_COMPAT */
  
@@ -1430,7 +1449,7 @@
  static int c_show(struct seq_file *m, void *v)
  {
  	int j;
-@@ -236,6 +268,19 @@
+@@ -236,6 +268,19 @@ static int c_show(struct seq_file *m, void *v)
  	if (compat)
  		seq_printf(m, "model name\t: ARMv8 Processor rev %d (%s)\n",
  			   MIDR_REVISION(midr), COMPAT_ELF_PLATFORM);

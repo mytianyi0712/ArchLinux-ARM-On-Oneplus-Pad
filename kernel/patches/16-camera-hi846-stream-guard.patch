@@ -1,6 +1,22 @@
---- a/drivers/media/i2c/hi846.c	2026-12-04 17:42:26.311135316 +0800
-+++ b/drivers/media/i2c/hi846.c	2026-12-04 17:49:48.615828033 +0800
-@@ -1812,6 +1812,16 @@
+From d32be02965c21b72b2e610f934078205194378e7 Mon Sep 17 00:00:00 2001
+From: OPD2407 Port <opd2407@localhost>
+Date: Fri, 11 Dec 2026 14:10:55 +0800
+Subject: [PATCH 17/25] media: i2c: hi846: guard stream restart and trace power
+ phases
+
+Ignore redundant stream on/off transitions and trace the power rail phases so
+a stale frame IRQ cannot wedge the pipeline.
+
+Signed-off-by: OPD2407 Port <opd2407@localhost>
+---
+ drivers/media/i2c/hi846.c | 54 ++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 48 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/media/i2c/hi846.c b/drivers/media/i2c/hi846.c
+index 7ade2beaf..14511b772 100644
+--- a/drivers/media/i2c/hi846.c
++++ b/drivers/media/i2c/hi846.c
+@@ -1812,6 +1812,16 @@ static bool dump_regs;
  module_param(dump_regs, bool, 0444);
  MODULE_PARM_DESC(dump_regs, "debug: dump hi846 registers before starting the stream");
  
@@ -17,7 +33,7 @@
  static const u16 hi846_dump_addrs[] = {
  	0x0000, 0x0001, 0x0002, 0x0004, 0x0006, 0x0008, 0x000a, 0x000c,
  	0x0010, 0x0012, 0x0014, 0x0016, 0x0020, 0x0022, 0x0024, 0x0026,
-@@ -1862,6 +1872,23 @@
+@@ -1862,6 +1872,23 @@ static int hi846_start_streaming(struct hi846 *hi846)
  	int ret = 0;
  	u8 val;
  
@@ -41,7 +57,7 @@
  	if (hi846->nr_lanes == 2)
  		ret = hi846_write_reg_list(hi846, &hi846_init_regs_list_2lane);
  	else
-@@ -1917,14 +1944,16 @@
+@@ -1917,14 +1944,16 @@ static int hi846_start_streaming(struct hi846 *hi846)
  	 * know more about this, so in that case only inform the user but do
  	 * nothing more.
  	 */
@@ -64,7 +80,7 @@
  
  	ret = hi846_write_reg(hi846, HI846_REG_MODE_SELECT,
  			      HI846_MODE_STREAMING);
-@@ -1941,6 +1970,8 @@
+@@ -1941,6 +1970,8 @@ static int hi846_start_streaming(struct hi846 *hi846)
  
  	hi846->streaming = 1;
  
@@ -73,7 +89,7 @@
  	dev_dbg(&client->dev, "%s: started streaming successfully\n", __func__);
  
  	return ret;
-@@ -1965,6 +1996,8 @@
+@@ -1965,6 +1996,8 @@ static int hi846_set_stream(struct v4l2_subdev *sd, int enable)
  	mutex_lock(&hi846->mutex);
  
  	if (enable) {
@@ -82,7 +98,7 @@
  		ret = pm_runtime_resume_and_get(&client->dev);
  		if (ret)
  			goto out;
-@@ -1993,6 +2026,8 @@
+@@ -1993,6 +2026,8 @@ static int hi846_power_on(struct hi846 *hi846)
  	 * front sensor's rail is a fixed 2.8 V regulator, where the raise is a
  	 * no-op and the matching drop restores its previous (2.8 V) value.
  	 */
@@ -91,7 +107,7 @@
  	if (!hi846->vdda_raised) {
  		ret = hi846_rail_raise(hi846->sd.dev,
  				       hi846->supplies[1].consumer,
-@@ -2001,6 +2036,7 @@
+@@ -2001,6 +2036,7 @@ static int hi846_power_on(struct hi846 *hi846)
  			return ret;
  		hi846->vdda_raised = true;
  	}
@@ -99,7 +115,7 @@
  
  	/*
  	 * Follow the vendor HI846 sequence used by OPD2407: keep RESETB
-@@ -2018,10 +2054,14 @@
+@@ -2018,10 +2054,14 @@ static int hi846_power_on(struct hi846 *hi846)
  		usleep_range(1000, 1500);
  	}
  
@@ -114,7 +130,7 @@
  	if (hi846->shutdown_gpio)
  		gpiod_set_value_cansleep(hi846->shutdown_gpio, 0);
  
-@@ -2030,6 +2070,8 @@
+@@ -2030,6 +2070,8 @@ static int hi846_power_on(struct hi846 *hi846)
  		gpiod_set_value_cansleep(hi846->rst_gpio, 0);
  	usleep_range(3000, 3500);
  

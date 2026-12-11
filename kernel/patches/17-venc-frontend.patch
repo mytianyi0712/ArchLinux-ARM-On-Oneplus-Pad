@@ -1,10 +1,43 @@
-# SPDX-License-Identifier: GPL-2.0-only
-#
-# VENC frontend (V4L2 M2M H.264/HEVC) for the VCP encoder firmware.
-# Brings the newer venc backend from the 2026-11-25 vcodec session and
-# the drv/h264/hevc frontend validated in 归档/工作区/vcp-venc-20261130.
-# VDEC files and the mtk_vcp core are untouched.
+From 5f77e5b5ff207ec2e5646502abadef243e0f340a Mon Sep 17 00:00:00 2001
+From: OPD2407 Port <opd2407@localhost>
+Date: Fri, 11 Dec 2026 14:10:55 +0800
+Subject: [PATCH 18/25] media: mediatek: vcodec: add VCP VENC frontend
 
+Add the VCP-based VENC frontend (mtk_vcp_venc and hardware ops) used by the
+MT6897 encoder.
+
+Signed-off-by: OPD2407 Port <opd2407@localhost>
+---
+ .../platform/mediatek/vcodec/vcp/Makefile     |    2 +-
+ .../mediatek/vcodec/vcp/mtk_vcp_venc.c        |  393 +++--
+ .../mediatek/vcodec/vcp/mtk_vcp_venc.h        |   23 +-
+ .../mediatek/vcodec/vcp/mtk_vcp_venc_abi.h    |  367 ++++-
+ .../mediatek/vcodec/vcp/mtk_vcp_venc_drv.c    | 1364 +++++++++++++++++
+ .../mediatek/vcodec/vcp/mtk_vcp_venc_h264.c   |  251 +++
+ .../mediatek/vcodec/vcp/mtk_vcp_venc_h264.h   |   24 +
+ .../mediatek/vcodec/vcp/mtk_vcp_venc_hevc.c   |  439 ++++++
+ .../mediatek/vcodec/vcp/mtk_vcp_venc_hevc.h   |   29 +
+ .../mediatek/vcodec/vcp/mtk_vcp_venc_hw.c     |   88 +-
+ 10 files changed, 2788 insertions(+), 192 deletions(-)
+ create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_drv.c
+ create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_h264.c
+ create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_h264.h
+ create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hevc.c
+ create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hevc.h
+
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/Makefile b/drivers/media/platform/mediatek/vcodec/vcp/Makefile
+index 7678a27cd..c854859c9 100644
+--- a/drivers/media/platform/mediatek/vcodec/vcp/Makefile
++++ b/drivers/media/platform/mediatek/vcodec/vcp/Makefile
+@@ -1,5 +1,5 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ obj-$(CONFIG_VIDEO_MEDIATEK_VCP) += mtk-vcp-venc.o
+-mtk-vcp-venc-y := mtk_vcp_venc.o mtk_vcp_venc_hw.o mtk_vcp_venc_dma.o
++mtk-vcp-venc-y := mtk_vcp_venc.o mtk_vcp_venc_hw.o mtk_vcp_venc_dma.o mtk_vcp_venc_h264.o mtk_vcp_venc_hevc.o mtk_vcp_venc_drv.o
+ obj-$(CONFIG_VIDEO_MEDIATEK_VCP_DEC) += mtk-vcp-vdec.o
+ mtk-vcp-vdec-y := mtk_vcp_vdec.o mtk_vcp_vdec_hw.o mtk_vcp_vdec_drv.o
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc.c b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc.c
+index eadb1a2ea..4d9afbb00 100644
 --- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc.c
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc.c
 @@ -17,8 +17,6 @@
@@ -16,7 +49,7 @@
  #define VCP_VENC_MAX_ALLOCATIONS 128
  #define VCP_VENC_MAX_WORK_BYTES SZ_256M
  #define VCP_VENC_MAX_BUFFER_BYTES SZ_256M
-@@ -40,7 +38,8 @@
+@@ -40,7 +38,8 @@ struct mtk_vcp_venc_inst {
  	struct vcp_venc_dma_pool dma_pool;
  	struct mtk_vcp_venc *enc;
  	u64 cookie;
@@ -26,7 +59,7 @@
  	struct vcp_venc_vsi *vsi;
  	struct completion reply;
  	u8 response[MTK_VCP_IPI_MAX_PAYLOAD] __aligned(8);
-@@ -72,6 +71,13 @@
+@@ -72,6 +71,13 @@ struct mtk_vcp_venc {
  };
  
  /* api_lock held; the IRQ handler never touches DMA attachment records. */
@@ -40,7 +73,7 @@
  static void venc_release_dma(struct mtk_vcp_venc_inst *inst, u64 cookie, bool all)
  {
  	struct vcp_venc_dma_buffer *buffer, *next;
-@@ -104,7 +110,7 @@
+@@ -104,7 +110,7 @@ static void venc_fail(struct mtk_vcp_venc_inst *inst, int error)
  	complete(&inst->reply);
  }
  
@@ -49,7 +82,7 @@
  				 size_t size)
  {
  	struct mtk_vcp_mem mem;
-@@ -114,32 +120,41 @@
+@@ -114,32 +120,41 @@ static void *venc_shared_pointer(struct mtk_vcp_venc_inst *inst, u32 address,
  		return ERR_PTR(-EHOSTDOWN);
  	start = mem.dma & 0x0fffffff;
  	address &= 0x0fffffff;
@@ -100,7 +133,7 @@
  		return -EPROTO;
  	for (i = 0; i < count; i++) {
  		struct vcp_venc_result out = {
-@@ -147,13 +162,15 @@
+@@ -147,13 +162,15 @@ static int venc_collect_buffers(struct mtk_vcp_venc_inst *inst)
  			.frame_cookie = le64_to_cpu(ring->frame[read]),
  			.bytes = le32_to_cpu(ring->bytes[read]),
  			.keyframe = !!le32_to_cpu(ring->keyframe[read]),
@@ -118,7 +151,7 @@
  
  		if (!out.bitstream_cookie && !out.frame_cookie)
  			return -EPROTO;
-@@ -178,8 +195,8 @@
+@@ -178,8 +195,8 @@ static int venc_collect_buffers(struct mtk_vcp_venc_inst *inst)
  	WRITE_ONCE(ring->count, 0);
  	dma_wmb();
  	dev_dbg(inst->enc->dev,
@@ -129,7 +162,7 @@
  	return count;
  }
  
-@@ -193,11 +210,9 @@
+@@ -193,11 +210,9 @@ static int venc_memory_service(struct mtk_vcp_venc_inst *inst,
  
  	if (!allocate) {
  		list_for_each_entry(buf, &inst->allocations, list) {
@@ -143,7 +176,7 @@
  				return -EINVAL;
  			inst->work_bytes -= buf->mem.size;
  			inst->allocation_count--;
-@@ -222,23 +237,21 @@
+@@ -222,23 +237,21 @@ static int venc_memory_service(struct mtk_vcp_venc_inst *inst,
  	if (ret)
  		goto free_record;
  	if (!buf->mem.cpu || buf->mem.size != size || (buf->mem.dma & 0xf) ||
@@ -171,7 +204,7 @@
  	dma_wmb();
  	return 0;
  free_record:
-@@ -250,34 +263,51 @@
+@@ -250,34 +263,51 @@ static int venc_service(struct mtk_vcp_venc_inst *inst, u32 id,
  			const void *data, size_t len)
  {
  	struct mtk_vcp_venc *enc = inst->enc;
@@ -237,7 +270,7 @@
  				break;
  			}
  			if (id == VCP_ENC_POWER_ON && (inst->cores & BIT(core)))
-@@ -290,6 +320,13 @@
+@@ -290,6 +320,13 @@ static int venc_service(struct mtk_vcp_venc_inst *inst, u32 id,
  				else
  					inst->cores &= ~BIT(core);
  			}
@@ -251,7 +284,7 @@
  			break;
  		case VCP_ENC_WAIT_ISR:
  			if (core < 0 || core > 1 || !(inst->cores & BIT(core)))
-@@ -297,19 +334,17 @@
+@@ -297,19 +334,17 @@ static int venc_service(struct mtk_vcp_venc_inst *inst, u32 id,
  			else
  				ret = enc->ops->wait_irq(enc->priv, inst->cookie,
  							core, &irq_status);
@@ -274,7 +307,7 @@
  				 inst->vsi ? le32_to_cpu(READ_ONCE(inst->vsi->free.count)) : 0,
  				 inst->done_count);
  			ret = venc_collect_buffers(inst);
-@@ -319,26 +354,44 @@
+@@ -319,26 +354,44 @@ static int venc_service(struct mtk_vcp_venc_inst *inst, u32 id,
  			}
  			break;
  		case VCP_ENC_CHECK_ID:
@@ -327,7 +360,7 @@
  	/* The service result belongs in the reply status. The firmware decides
  	 * whether it fails the outstanding RPC and reports that in *_DONE.
  	 */
-@@ -359,7 +412,10 @@
+@@ -359,7 +412,10 @@ static void venc_receive(void *priv, const void *data, size_t len)
  		return;
  	}
  	id = get_unaligned_le32(data);
@@ -339,7 +372,7 @@
  	cookie = get_unaligned_le64(data + 8);
  	mutex_lock(&enc->rx_lock);
  	list_for_each_entry(inst, &enc->instances, list) {
-@@ -367,7 +423,18 @@
+@@ -367,7 +423,18 @@ static void venc_receive(void *priv, const void *data, size_t len)
  			continue;
  		if (inst->broken)
  			goto out;
@@ -359,7 +392,7 @@
  			ret = venc_service(inst, id, data, len);
  			if (ret)
  				venc_fail(inst, ret);
-@@ -376,32 +443,51 @@
+@@ -376,32 +443,51 @@ static void venc_receive(void *priv, const void *data, size_t len)
  		if (id == VCP_ENC_TRACE)
  			goto out;
  		if (id != inst->expected || len > sizeof(inst->response)) {
@@ -421,7 +454,7 @@
  		memcpy(inst->response, data, len);
  		inst->response_len = len;
  		inst->error = status ? -EIO : 0;
-@@ -596,27 +682,36 @@
+@@ -596,27 +682,36 @@ EXPORT_SYMBOL_GPL(mtk_vcp_venc_set_codec);
  
  int mtk_vcp_venc_init(struct mtk_vcp_venc_inst *inst)
  {
@@ -465,7 +498,7 @@
  		ret = PTR_ERR(inst->vsi);
  		inst->vsi = NULL;
  		goto bad_ack;
-@@ -627,7 +722,7 @@
+@@ -627,7 +722,7 @@ int mtk_vcp_venc_init(struct mtk_vcp_venc_inst *inst)
  		goto bad_ack;
  	}
  	dev_dbg(inst->enc->dev,
@@ -474,7 +507,7 @@
  		 inst->cookie, inst->firmware_instance, inst->vsi);
  	inst->initialized = true;
  	goto out;
-@@ -648,7 +743,7 @@
+@@ -648,7 +743,7 @@ static int venc_set_param(struct mtk_vcp_venc_inst *inst, u32 id,
  {
  	struct vcp_venc_param_msg msg = {
  		.id = cpu_to_le32(VCP_ENC_SET_PARAM),
@@ -483,7 +516,7 @@
  		.parameter = cpu_to_le32(id), .count = cpu_to_le32(count),
  	};
  	int ret, i;
-@@ -673,13 +768,12 @@
+@@ -673,13 +768,12 @@ static int venc_set_param(struct mtk_vcp_venc_inst *inst, u32 id,
  			return ret;
  	}
  	ret = venc_call(inst, &msg, sizeof(msg), VCP_ENC_SET_PARAM_DONE);
@@ -502,7 +535,7 @@
  		ret = -EPROTO;
  	if (ret == -EPROTO) {
  		mutex_lock(&inst->enc->rx_lock);
-@@ -701,6 +795,52 @@
+@@ -701,6 +795,52 @@ int mtk_vcp_venc_set_param(struct mtk_vcp_venc_inst *inst, u32 id,
  }
  EXPORT_SYMBOL_GPL(mtk_vcp_venc_set_param);
  
@@ -555,7 +588,7 @@
  int mtk_vcp_venc_configure(struct mtk_vcp_venc_inst *inst,
  			   const struct vcp_venc_config *config,
  			   u32 sizeimage[VCP_VENC_PLANES], bool *synchronous)
-@@ -760,6 +900,7 @@
+@@ -760,6 +900,7 @@ int mtk_vcp_venc_configure(struct mtk_vcp_venc_inst *inst,
  		}
  		*synchronous = !!le32_to_cpu(inst->vsi->sync_mode);
  		inst->synchronous = *synchronous;
@@ -563,7 +596,7 @@
  		dev_dbg(inst->enc->dev,
  			 "VENC CONFIG_DONE: cookie=%#llx sync=%u sizeimage=%u/%u/%u/%u/%u/%u/%u/%u\n",
  			 inst->cookie, *synchronous, sizeimage[0], sizeimage[1],
-@@ -777,8 +918,10 @@
+@@ -777,8 +918,10 @@ int mtk_vcp_venc_query(struct mtk_vcp_venc_inst *inst, u32 id, void *output, siz
  {
  	struct mtk_vcp_venc *enc = inst->enc;
  	struct vcp_venc_query_msg msg = {
@@ -576,7 +609,7 @@
  	};
  	struct vcp_venc_query_ack *ack = (void *)inst->response;
  	void *shared;
-@@ -787,23 +930,27 @@
+@@ -787,23 +930,27 @@ int mtk_vcp_venc_query(struct mtk_vcp_venc_inst *inst, u32 id, void *output, siz
  	if (id > 1 || !output || !size)
  		return -EINVAL;
  	mutex_lock(&enc->api_lock);
@@ -615,7 +648,7 @@
  	if (IS_ERR(shared)) {
  		ret = PTR_ERR(shared);
  		goto out;
-@@ -815,11 +962,10 @@
+@@ -815,11 +962,10 @@ int mtk_vcp_venc_query(struct mtk_vcp_venc_inst *inst, u32 id, void *output, siz
  		inst->submitted = false;
  	mutex_unlock(&enc->rx_lock);
  out:
@@ -631,7 +664,7 @@
  	mutex_unlock(&enc->api_lock);
  	return ret;
  }
-@@ -874,13 +1020,14 @@
+@@ -874,13 +1020,14 @@ static int venc_submit(struct mtk_vcp_venc_inst *inst, unsigned int mode,
  {
  	struct vcp_venc_encode_msg msg = {
  		.id = cpu_to_le32(VCP_ENC_ENCODE),
@@ -648,7 +681,7 @@
  	    (!!frame->planes != !!frame->frame_cookie) ||
  	    (!!frame->bitstream_size != !!frame->bitstream_cookie) ||
  	    (mode != 4 && !frame->bitstream_size) ||
-@@ -901,9 +1048,9 @@
+@@ -901,9 +1048,9 @@ static int venc_submit(struct mtk_vcp_venc_inst *inst, unsigned int mode,
  	if (ret)
  		goto unlock_rx;
  	*tracked = true;
@@ -659,7 +692,7 @@
  	/* The firmware snapshots these vendor ABI fields into the completion
  	 * ring.  Our cookies serve as opaque identities because the standalone
  	 * driver has no vendor AP buffer structs for the firmware to dereference;
-@@ -912,17 +1059,24 @@
+@@ -912,17 +1059,24 @@ static int venc_submit(struct mtk_vcp_venc_inst *inst, unsigned int mode,
  	info->venc_bs_va = cpu_to_le64(frame->bitstream_cookie);
  	info->venc_fb_va = cpu_to_le64(frame->frame_cookie);
  	info->timestamp = cpu_to_le64(frame->timestamp);
@@ -687,7 +720,7 @@
  	dev_dbg(inst->enc->dev,
  		 "VENC ENCODE: cookie=%#llx mode=%u planes=%u output=%#llx wire=%#x size=%u bs_cookie=%#llx frame_cookie=%#llx\n",
  		 inst->cookie, mode, frame->planes, (u64)frame->bitstream,
-@@ -935,9 +1089,8 @@
+@@ -935,9 +1089,8 @@ static int venc_submit(struct mtk_vcp_venc_inst *inst, unsigned int mode,
  			 frame->input_size[i], frame->data_offset[i],
  			 inst->input_size[i]);
  	ret = venc_call(inst, &msg, sizeof(msg), VCP_ENC_ENCODE_DONE);
@@ -699,7 +732,7 @@
  		ret = -EPROTO;
  		mutex_lock(&inst->enc->rx_lock);
  		venc_fail(inst, ret);
-@@ -1110,12 +1263,15 @@
+@@ -1110,12 +1263,15 @@ int mtk_vcp_venc_submit_vb2(struct mtk_vcp_venc_inst *inst, unsigned int mode,
  			dst = NULL;
  			goto release;
  		}
@@ -719,7 +752,7 @@
  				(u64)dst->plane[0].address, dst->plane[0].size);
  			ret = -ERANGE;
  			goto release;
-@@ -1207,7 +1363,11 @@
+@@ -1207,7 +1363,11 @@ int mtk_vcp_venc_dequeue(struct mtk_vcp_venc_inst *inst, struct vcp_venc_result
  		inst->done_count--;
  	}
  	mutex_unlock(&inst->enc->rx_lock);
@@ -732,7 +765,7 @@
  		list_for_each_entry(buffer, &inst->dma_buffers, list) {
  			if (buffer->cookie == result->frame_cookie)
  				frame = buffer;
-@@ -1238,18 +1398,17 @@
+@@ -1238,18 +1398,17 @@ EXPORT_SYMBOL_GPL(mtk_vcp_venc_dequeue);
  
  int mtk_vcp_venc_deinit(struct mtk_vcp_venc_inst *inst)
  {
@@ -754,9 +787,11 @@
  		ret = -EPROTO;
  		venc_fail(inst, ret);
  	}
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc.h b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc.h
+index 2589e607e..7ccbd9a90 100644
 --- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc.h
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc.h
-@@ -10,33 +10,26 @@
+@@ -10,33 +10,26 @@ struct vb2_buffer;
  struct vcp_venc_input_layout;
  struct vcp_venc_video_format;
  struct vcp_venc_frame_sizes;
@@ -798,179 +833,11 @@
  };
  
  struct vcp_venc_frame {
---- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hw.c
-+++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hw.c
-@@ -409,6 +409,24 @@
- 	}
- }
- 
-+static bool debug_regs;
-+module_param(debug_regs, bool, 0444);
-+MODULE_PARM_DESC(debug_regs, "dump the VENC register file on power transitions");
-+
-+static void venc_debug_regs(struct venc_hw_core *core)
-+{
-+	unsigned int off, shown = 0;
-+
-+	for (off = 0; off < 0x6000 && shown < 400; off += 4) {
-+		u32 v = readl(core->base + off);
-+
-+		if (!v)
-+			continue;
-+		dev_info(core->hw->dev, "VENC reg %#06x = %#010x\n", off, v);
-+		shown++;
-+	}
-+}
-+
- static int venc_power(void *priv, u64 instance, unsigned int id, bool on)
- {
- 	struct mtk_vcp_venc_hw *hw = priv;
-@@ -432,6 +450,8 @@
- 		ret = venc_rails_on(hw);
- 		if (ret)
- 			goto out;
-+		if (debug_regs)
-+			venc_debug_regs(core);
- 		venc_ack(core, readl(core->base + VENC_IRQ_STATUS));
- 		spin_lock_irqsave(&core->irq_lock, flags);
- 		core->irq_read = 0;
-@@ -449,13 +469,16 @@
- 			ret = -EINVAL;
- 			goto out;
- 		}
--		/* A normal firmware power-off must follow an idle engine. Do not
--		 * interrupt another instance with the shared emergency break control.
-+		/* The firmware owns the engine and asks for power-off only once
-+		 * it has stopped it. The vendor path does not gate this on a
-+		 * status register: BUSY can still read set for a few cycles
-+		 * after the last interrupt, and refusing here aborts a frame
-+		 * the firmware has already encoded. Log it instead.
- 		 */
--		if (readl(core->base + VENC_BUSY)) {
--			ret = -EBUSY;
--			goto out;
--		}
-+		dev_dbg(hw->dev, "VENC POWER_OFF core=%u busy=%#x\n", id,
-+			readl(core->base + VENC_BUSY));
-+		if (debug_regs)
-+			venc_debug_regs(core);
- 		venc_disable_irq(core);
- 		core->owner = 0;
- 		if (!hw->core[0].owner && !hw->core[1].owner)
-@@ -569,7 +592,13 @@
- 	else
- 		level = 0;
- 
--	mtk_dvfsrc_set_dram_floor(MTK_DVFSRC_FLOOR_VENC, level);
-+	/* TODO(opd2407): the mainline DVFSRC driver has no per-client DRAM
-+	 * SW_REQ floor API yet (the vendor one writes DVFSRC_SW_REQ2 =
-+	 * level << 2). Port that before real encoding is enabled; until then
-+	 * the VENC rail vote above still applies and DRAM keeps its default
-+	 * floor. The level is computed so the port is a single call.
-+	 */
-+	(void)level;
- }
- 
- /*
-@@ -851,19 +880,32 @@
- 	bool table;
- 	int i, ret;
- 
--	if (!vcp || !notify || !fwspec || !iommu_get_domain_for_dev(dev))
-+	if (!vcp || !notify || !fwspec || !iommu_get_domain_for_dev(dev)) {
-+		dev_err(dev, "hw_create: vcp=%d notify=%d fwspec=%d domain=%d\n",
-+			!!vcp, !!notify, !!fwspec, !!iommu_get_domain_for_dev(dev));
- 		return ERR_PTR(-EINVAL);
--	/* Both LARBs must route every declared port through normal domain0. */
-+	}
-+	/* Both LARBs must route every declared port through normal domain0.
-+	 * The VENC data path on this SoC is wired to larb8 (the MDP IOMMU);
-+	 * larb7 stays declared because firmware also names its ports, but a
-+	 * device can only be attached to one IOMMU instance.
-+	 */
- 	for (i = 0; i < fwspec->num_ids; i++) {
- 		u32 id = fwspec->ids[i], larb = MTK_M4U_TO_LARB(id);
- 
- 		if (MTK_M4U_TO_TAB(id) || MTK_M4U_TO_DOM(id) || larb < 7 || larb > 8 ||
--		    MTK_M4U_TO_PORT(id) > 30)
-+		    MTK_M4U_TO_PORT(id) > 31) {
-+			dev_err(dev, "hw_create: bad iommu id %#x (larb %u port %u)\n",
-+				id, larb, MTK_M4U_TO_PORT(id));
- 			return ERR_PTR(-EINVAL);
-+		}
- 		ports[larb - 7] |= BIT(MTK_M4U_TO_PORT(id));
- 	}
--	if (ports[0] != GENMASK(30, 0) || ports[1] != GENMASK(30, 0))
-+	if (!ports[0] && !ports[1]) {
-+		dev_err(dev, "hw_create: no VENC larb ports, %u ids\n",
-+			fwspec->num_ids);
- 		return ERR_PTR(-EINVAL);
-+	}
- 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(34));
- 	if (ret)
- 		return ERR_PTR(ret);
-@@ -879,16 +921,22 @@
- 	hw->clocks[0].id = "venc_sel";
- 	hw->clocks[1].id = "venc_c1_sel";
- 	ret = devm_clk_bulk_get(dev, VENC_CORES, hw->clocks);
--	if (ret)
-+	if (ret) {
-+		dev_err(dev, "hw_create: clocks: %d\n", ret);
- 		return ERR_PTR(ret);
-+	}
- 	/* Managed table: the OPPs live exactly as long as this device does. */
- 	ret = devm_pm_opp_of_add_table(dev);
--	if (ret && ret != -ENODEV)
-+	if (ret && ret != -ENODEV) {
-+		dev_err(dev, "hw_create: opp table: %d\n", ret);
- 		return ERR_PTR(ret);
-+	}
- 	table = !ret;
- 	hw->vcore = devm_regulator_get_optional(dev, "dvfsrc-vcore");
--	if (IS_ERR(hw->vcore))
-+	if (IS_ERR(hw->vcore)) {
-+		dev_err(dev, "hw_create: vcore regulator: %pe\n", hw->vcore);
- 		return ERR_CAST(hw->vcore);
-+	}
- 	/* A table and the rail it names are only useful together: the table is
- 	 * what maps a workload to a step, and the rail is what the step is asked
- 	 * of. A device that declares one without the other is misdescribed, and
-@@ -916,14 +964,18 @@
- 		spin_lock_init(&core->irq_lock);
- 		init_waitqueue_head(&core->wait);
- 		core->domain = dev_pm_domain_attach_by_id(dev, i);
--		if (IS_ERR_OR_NULL(core->domain))
-+		if (IS_ERR_OR_NULL(core->domain)) {
-+			dev_err(dev, "hw_create: pm domain %d: %pe\n", i, core->domain);
- 			return ERR_PTR(core->domain ? PTR_ERR(core->domain) : -ENODEV);
-+		}
- 		ret = devm_add_action_or_reset(dev, venc_detach_domain, core->domain);
- 		if (ret)
- 			return ERR_PTR(ret);
- 		node = of_parse_phandle(dev->of_node, "mediatek,larbs", i);
--		if (!node)
-+		if (!node) {
-+			dev_err(dev, "hw_create: no mediatek,larbs[%d]\n", i);
- 			return ERR_PTR(-EINVAL);
-+		}
- 		larb = of_find_device_by_node(node);
- 		of_node_put(node);
- 		if (!larb)
-@@ -935,8 +987,10 @@
- 		if (!device_is_bound(core->larb))
- 			return ERR_PTR(-EPROBE_DEFER);
- 		res = platform_get_resource_byname(pdev, IORESOURCE_MEM, regions[i]);
--		if (!res || resource_size(res) < 0x6000)
-+		if (!res || resource_size(res) < 0x6000) {
-+			dev_err(dev, "hw_create: region %s missing/short\n", regions[i]);
- 			return ERR_PTR(-EINVAL);
-+		}
- 		core->base = devm_ioremap_resource(dev, res);
- 		if (IS_ERR(core->base))
- 			return ERR_PTR(PTR_ERR(core->base));
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_abi.h b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_abi.h
+index 164b42d95..c33a2956e 100644
 --- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_abi.h
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_abi.h
-@@ -22,6 +22,10 @@
+@@ -22,6 +22,10 @@ static_assert(VCP_CODEC_H263_ENCODER == 0x13);
  static_assert(VCP_CODEC_HEIF_ENCODER == 0xf);
  #define VCP_VENC_MAX_CAPS 64
  
@@ -981,7 +848,7 @@
  /* Vendor venc_ipi_msg.h: do not depend on frontend enum ordering. */
  enum vcp_venc_param_id {
  	VCP_VENC_PARAM_FORCE_INTRA = 1,
-@@ -32,6 +36,7 @@
+@@ -32,6 +36,7 @@ enum vcp_venc_param_id {
  	VCP_VENC_PARAM_PREPEND_HEADER = 7,
  	/* Vendor VENC_SET_PARAM_DETECTED_FRAMERATE / OPERATION_RATE. */
  	VCP_VENC_PARAM_DETECTED_FRAMERATE = 11,
@@ -989,7 +856,7 @@
  	VCP_VENC_PARAM_OPERATION_RATE = 14,
  };
  static_assert(VCP_VENC_PARAM_FORCE_INTRA == 1);
-@@ -41,8 +46,12 @@
+@@ -41,8 +46,12 @@ static_assert(VCP_VENC_PARAM_GOP_SIZE == 4);
  static_assert(VCP_VENC_PARAM_INTRA_PERIOD == 5);
  static_assert(VCP_VENC_PARAM_PREPEND_HEADER == 7);
  static_assert(VCP_VENC_PARAM_DETECTED_FRAMERATE == 11);
@@ -1002,7 +869,7 @@
  enum vcp_venc_query_id {
  	VCP_VENC_QUERY_SUPPORTED_FORMATS = 0,
  	VCP_VENC_QUERY_FRAME_SIZES = 1,
-@@ -55,12 +64,14 @@
+@@ -55,12 +64,14 @@ struct vcp_venc_video_format {
  	__le32 fourcc;
  	__le32 type;
  	__le32 num_planes;
@@ -1017,7 +884,7 @@
  	struct v4l2_frmsize_stepwise stepwise;
  };
  
-@@ -76,6 +87,7 @@
+@@ -76,6 +87,7 @@ enum vcp_venc_command {
  	VCP_ENC_DEINIT_DONE,
  	VCP_ENC_QUERY_DONE,
  	VCP_ENC_TRACE,
@@ -1025,7 +892,7 @@
  	VCP_ENC_POWER_ON = 0x3000,
  	VCP_ENC_POWER_OFF,
  	VCP_ENC_PUT_BUFFER,
-@@ -83,16 +95,169 @@
+@@ -83,16 +95,169 @@ enum vcp_venc_command {
  	VCP_ENC_FREE,
  	VCP_ENC_WAIT_ISR,
  	VCP_ENC_CHECK_ID,
@@ -1085,8 +952,8 @@
 +	__le32 qpi;
 +	__le32 qpp;
 +	__le32 qpb;
-+};
-+
+ };
+ 
 +struct vcp_venc_frame_qp_range {
 +	__le32 enable;
 +	__le32 max;
@@ -1174,8 +1041,8 @@
 +	 * matches a 440-byte config.  Zero in these words means "default".
 +	 */
 +	__le32 reserved2[6];
- };
- 
++};
++
 +/* vendor struct ring_input_list. 2064 bytes. */
  struct vcp_venc_ring {
 -	__le64 bitstream[VCP_VENC_BUFFERS], frame[VCP_VENC_BUFFERS];
@@ -1198,7 +1065,7 @@
  	/* Vendor ABI names these AP-side virtual addresses.  They are opaque
  	 * completion identities to this driver; the internal cookie tables keep
  	 * the DMA ownership records separate from the wire format.
-@@ -100,74 +265,192 @@
+@@ -100,74 +265,192 @@ struct vcp_venc_info {
  	__le64 venc_bs_va, venc_fb_va;
  	__le32 fb_num_planes, index;
  	__le64 timestamp;
@@ -1229,10 +1096,8 @@
 +	__le32 general_buf_size;
 +	__le64 frame_addr;
 +	__le32 reserved;
- };
- 
--struct vcp_venc_init_msg { __le32 id, reserved; __le64 instance; };
--struct vcp_venc_cmd_msg { __le32 id, firmware_instance; };
++};
++
 +/* ------------------------------------------------------------------------
 + * AP -> VCU messages.  These carry VENC_MSG_AP_SEND_PREFIX (id, ctx_id,
 + * vcu_inst_addr), where vcu_inst_addr is the VSI address returned by INIT.
@@ -1245,8 +1110,10 @@
 +	__le64 ap_inst;
 +	__le32 status;
 +	__le32 reserved;
-+};
-+
+ };
+ 
+-struct vcp_venc_init_msg { __le32 id, reserved; __le64 instance; };
+-struct vcp_venc_cmd_msg { __le32 id, firmware_instance; };
 +/* vendor struct venc_ap_ipi_msg_deinit. 24 bytes. */
 +struct vcp_venc_deinit_msg {
 +	__le32 id;
@@ -1430,15 +1297,9 @@
 +static_assert(sizeof(struct vcp_venc_frame_sizes) == 40);
  
  #endif
---- a/drivers/media/platform/mediatek/vcodec/vcp/Makefile
-+++ b/drivers/media/platform/mediatek/vcodec/vcp/Makefile
-@@ -1,5 +1,5 @@
- # SPDX-License-Identifier: GPL-2.0-only
- obj-$(CONFIG_VIDEO_MEDIATEK_VCP) += mtk-vcp-venc.o
--mtk-vcp-venc-y := mtk_vcp_venc.o mtk_vcp_venc_hw.o mtk_vcp_venc_dma.o
-+mtk-vcp-venc-y := mtk_vcp_venc.o mtk_vcp_venc_hw.o mtk_vcp_venc_dma.o mtk_vcp_venc_h264.o mtk_vcp_venc_hevc.o mtk_vcp_venc_drv.o
- obj-$(CONFIG_VIDEO_MEDIATEK_VCP_DEC) += mtk-vcp-vdec.o
- mtk-vcp-vdec-y := mtk_vcp_vdec.o mtk_vcp_vdec_hw.o mtk_vcp_vdec_drv.o
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_drv.c b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_drv.c
+new file mode 100644
+index 000000000..4ae534c9d
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_drv.c
 @@ -0,0 +1,1364 @@
@@ -2806,6 +2667,9 @@
 +MODULE_LICENSE("GPL");
 +MODULE_IMPORT_NS("DMA_BUF");
 +MODULE_DESCRIPTION("MediaTek MT6895/MT6897 VCP V4L2 H.264 encoder");
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_h264.c b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_h264.c
+new file mode 100644
+index 000000000..20e77491c
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_h264.c
 @@ -0,0 +1,251 @@
@@ -3060,6 +2924,9 @@
 +	return n;
 +}
 +EXPORT_SYMBOL_GPL(mtk_vcp_venc_h264_header);
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_h264.h b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_h264.h
+new file mode 100644
+index 000000000..3da95e5f0
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_h264.h
 @@ -0,0 +1,24 @@
@@ -3087,6 +2954,9 @@
 +			     u8 *buf, size_t size);
 +
 +#endif /* __MTK_VCP_VENC_H264_H */
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hevc.c b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hevc.c
+new file mode 100644
+index 000000000..09ebc26be
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hevc.c
 @@ -0,0 +1,439 @@
@@ -3529,6 +3399,9 @@
 +
 +	return pos;
 +}
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hevc.h b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hevc.h
+new file mode 100644
+index 000000000..2321ca2be
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hevc.h
 @@ -0,0 +1,29 @@
@@ -3561,3 +3434,175 @@
 +			     u8 *buf, size_t size);
 +
 +#endif /* __MTK_VCP_VENC_HEVC_H */
+diff --git a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hw.c b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hw.c
+index 63f938421..cf8905026 100644
+--- a/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hw.c
++++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_venc_hw.c
+@@ -409,6 +409,24 @@ static void venc_disable_irq(struct venc_hw_core *core)
+ 	}
+ }
+ 
++static bool debug_regs;
++module_param(debug_regs, bool, 0444);
++MODULE_PARM_DESC(debug_regs, "dump the VENC register file on power transitions");
++
++static void venc_debug_regs(struct venc_hw_core *core)
++{
++	unsigned int off, shown = 0;
++
++	for (off = 0; off < 0x6000 && shown < 400; off += 4) {
++		u32 v = readl(core->base + off);
++
++		if (!v)
++			continue;
++		dev_info(core->hw->dev, "VENC reg %#06x = %#010x\n", off, v);
++		shown++;
++	}
++}
++
+ static int venc_power(void *priv, u64 instance, unsigned int id, bool on)
+ {
+ 	struct mtk_vcp_venc_hw *hw = priv;
+@@ -432,6 +450,8 @@ static int venc_power(void *priv, u64 instance, unsigned int id, bool on)
+ 		ret = venc_rails_on(hw);
+ 		if (ret)
+ 			goto out;
++		if (debug_regs)
++			venc_debug_regs(core);
+ 		venc_ack(core, readl(core->base + VENC_IRQ_STATUS));
+ 		spin_lock_irqsave(&core->irq_lock, flags);
+ 		core->irq_read = 0;
+@@ -449,13 +469,16 @@ static int venc_power(void *priv, u64 instance, unsigned int id, bool on)
+ 			ret = -EINVAL;
+ 			goto out;
+ 		}
+-		/* A normal firmware power-off must follow an idle engine. Do not
+-		 * interrupt another instance with the shared emergency break control.
++		/* The firmware owns the engine and asks for power-off only once
++		 * it has stopped it. The vendor path does not gate this on a
++		 * status register: BUSY can still read set for a few cycles
++		 * after the last interrupt, and refusing here aborts a frame
++		 * the firmware has already encoded. Log it instead.
+ 		 */
+-		if (readl(core->base + VENC_BUSY)) {
+-			ret = -EBUSY;
+-			goto out;
+-		}
++		dev_dbg(hw->dev, "VENC POWER_OFF core=%u busy=%#x\n", id,
++			readl(core->base + VENC_BUSY));
++		if (debug_regs)
++			venc_debug_regs(core);
+ 		venc_disable_irq(core);
+ 		core->owner = 0;
+ 		if (!hw->core[0].owner && !hw->core[1].owner)
+@@ -569,7 +592,13 @@ static void venc_set_dram_floor(unsigned long opp_hz)
+ 	else
+ 		level = 0;
+ 
+-	mtk_dvfsrc_set_dram_floor(MTK_DVFSRC_FLOOR_VENC, level);
++	/* TODO(opd2407): the mainline DVFSRC driver has no per-client DRAM
++	 * SW_REQ floor API yet (the vendor one writes DVFSRC_SW_REQ2 =
++	 * level << 2). Port that before real encoding is enabled; until then
++	 * the VENC rail vote above still applies and DRAM keeps its default
++	 * floor. The level is computed so the port is a single call.
++	 */
++	(void)level;
+ }
+ 
+ /*
+@@ -851,19 +880,32 @@ struct mtk_vcp_venc_hw *mtk_vcp_venc_hw_create(struct platform_device *pdev,
+ 	bool table;
+ 	int i, ret;
+ 
+-	if (!vcp || !notify || !fwspec || !iommu_get_domain_for_dev(dev))
++	if (!vcp || !notify || !fwspec || !iommu_get_domain_for_dev(dev)) {
++		dev_err(dev, "hw_create: vcp=%d notify=%d fwspec=%d domain=%d\n",
++			!!vcp, !!notify, !!fwspec, !!iommu_get_domain_for_dev(dev));
+ 		return ERR_PTR(-EINVAL);
+-	/* Both LARBs must route every declared port through normal domain0. */
++	}
++	/* Both LARBs must route every declared port through normal domain0.
++	 * The VENC data path on this SoC is wired to larb8 (the MDP IOMMU);
++	 * larb7 stays declared because firmware also names its ports, but a
++	 * device can only be attached to one IOMMU instance.
++	 */
+ 	for (i = 0; i < fwspec->num_ids; i++) {
+ 		u32 id = fwspec->ids[i], larb = MTK_M4U_TO_LARB(id);
+ 
+ 		if (MTK_M4U_TO_TAB(id) || MTK_M4U_TO_DOM(id) || larb < 7 || larb > 8 ||
+-		    MTK_M4U_TO_PORT(id) > 30)
++		    MTK_M4U_TO_PORT(id) > 31) {
++			dev_err(dev, "hw_create: bad iommu id %#x (larb %u port %u)\n",
++				id, larb, MTK_M4U_TO_PORT(id));
+ 			return ERR_PTR(-EINVAL);
++		}
+ 		ports[larb - 7] |= BIT(MTK_M4U_TO_PORT(id));
+ 	}
+-	if (ports[0] != GENMASK(30, 0) || ports[1] != GENMASK(30, 0))
++	if (!ports[0] && !ports[1]) {
++		dev_err(dev, "hw_create: no VENC larb ports, %u ids\n",
++			fwspec->num_ids);
+ 		return ERR_PTR(-EINVAL);
++	}
+ 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(34));
+ 	if (ret)
+ 		return ERR_PTR(ret);
+@@ -879,16 +921,22 @@ struct mtk_vcp_venc_hw *mtk_vcp_venc_hw_create(struct platform_device *pdev,
+ 	hw->clocks[0].id = "venc_sel";
+ 	hw->clocks[1].id = "venc_c1_sel";
+ 	ret = devm_clk_bulk_get(dev, VENC_CORES, hw->clocks);
+-	if (ret)
++	if (ret) {
++		dev_err(dev, "hw_create: clocks: %d\n", ret);
+ 		return ERR_PTR(ret);
++	}
+ 	/* Managed table: the OPPs live exactly as long as this device does. */
+ 	ret = devm_pm_opp_of_add_table(dev);
+-	if (ret && ret != -ENODEV)
++	if (ret && ret != -ENODEV) {
++		dev_err(dev, "hw_create: opp table: %d\n", ret);
+ 		return ERR_PTR(ret);
++	}
+ 	table = !ret;
+ 	hw->vcore = devm_regulator_get_optional(dev, "dvfsrc-vcore");
+-	if (IS_ERR(hw->vcore))
++	if (IS_ERR(hw->vcore)) {
++		dev_err(dev, "hw_create: vcore regulator: %pe\n", hw->vcore);
+ 		return ERR_CAST(hw->vcore);
++	}
+ 	/* A table and the rail it names are only useful together: the table is
+ 	 * what maps a workload to a step, and the rail is what the step is asked
+ 	 * of. A device that declares one without the other is misdescribed, and
+@@ -916,14 +964,18 @@ struct mtk_vcp_venc_hw *mtk_vcp_venc_hw_create(struct platform_device *pdev,
+ 		spin_lock_init(&core->irq_lock);
+ 		init_waitqueue_head(&core->wait);
+ 		core->domain = dev_pm_domain_attach_by_id(dev, i);
+-		if (IS_ERR_OR_NULL(core->domain))
++		if (IS_ERR_OR_NULL(core->domain)) {
++			dev_err(dev, "hw_create: pm domain %d: %pe\n", i, core->domain);
+ 			return ERR_PTR(core->domain ? PTR_ERR(core->domain) : -ENODEV);
++		}
+ 		ret = devm_add_action_or_reset(dev, venc_detach_domain, core->domain);
+ 		if (ret)
+ 			return ERR_PTR(ret);
+ 		node = of_parse_phandle(dev->of_node, "mediatek,larbs", i);
+-		if (!node)
++		if (!node) {
++			dev_err(dev, "hw_create: no mediatek,larbs[%d]\n", i);
+ 			return ERR_PTR(-EINVAL);
++		}
+ 		larb = of_find_device_by_node(node);
+ 		of_node_put(node);
+ 		if (!larb)
+@@ -935,8 +987,10 @@ struct mtk_vcp_venc_hw *mtk_vcp_venc_hw_create(struct platform_device *pdev,
+ 		if (!device_is_bound(core->larb))
+ 			return ERR_PTR(-EPROBE_DEFER);
+ 		res = platform_get_resource_byname(pdev, IORESOURCE_MEM, regions[i]);
+-		if (!res || resource_size(res) < 0x6000)
++		if (!res || resource_size(res) < 0x6000) {
++			dev_err(dev, "hw_create: region %s missing/short\n", regions[i]);
+ 			return ERR_PTR(-EINVAL);
++		}
+ 		core->base = devm_ioremap_resource(dev, res);
+ 		if (IS_ERR(core->base))
+ 			return ERR_PTR(PTR_ERR(core->base));

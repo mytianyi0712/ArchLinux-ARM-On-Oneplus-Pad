@@ -1,15 +1,22 @@
-# OPD2407 Linux 7.3.4 patch series: 23-dvfsrc-delayed-start
-#
-# Vendor keeps the INIT-time high-OPP lock until late_initcall, after
-# regulator/ICC consumers exist, then releases it with START.  MT6897 had
-# to stay INIT-only because the mainline driver STARTed inside probe with no
-# voters and reset the board.  This adds an opt-in delayed START: the DTS
-# property mediatek,dvfsrc-start-delay-ms schedules START after the display
-# CRTC and VENC consumers have probed.  Without the property the driver keeps
-# the existing INIT-only behaviour.
+From 475c781980bd5a9291f707b391a86ce91d7e4247 Mon Sep 17 00:00:00 2001
+From: OPD2407 Port <opd2407@localhost>
+Date: Fri, 11 Dec 2026 14:10:56 +0800
+Subject: [PATCH 24/25] soc: mediatek: dvfsrc: defer vote start until consumers
+ register
+
+Start DVFS voting from a delayed work so regulators and consumers are in
+place first.
+
+Signed-off-by: OPD2407 Port <opd2407@localhost>
+---
+ drivers/soc/mediatek/mtk-dvfsrc.c | 29 ++++++++++++++++++++++++++++-
+ 1 file changed, 28 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/soc/mediatek/mtk-dvfsrc.c b/drivers/soc/mediatek/mtk-dvfsrc.c
+index 3b375ad7d..55f1071e7 100644
 --- a/drivers/soc/mediatek/mtk-dvfsrc.c
 +++ b/drivers/soc/mediatek/mtk-dvfsrc.c
-@@ -85,6 +85,7 @@
+@@ -85,6 +85,7 @@ struct mtk_dvfsrc {
  	const struct dvfsrc_opp_desc *curr_opps;
  	void __iomem *regs;
  	int dram_type;
@@ -17,7 +24,7 @@
  };
  
  struct dvfsrc_soc_data {
-@@ -661,6 +662,20 @@
+@@ -661,6 +662,20 @@ int mtk_dvfsrc_query_info(const struct device *dev, u32 cmd, int *data)
  }
  EXPORT_SYMBOL(mtk_dvfsrc_query_info);
  
@@ -38,7 +45,7 @@
  static int mtk_dvfsrc_probe(struct platform_device *pdev)
  {
  	struct arm_smccc_res ares;
-@@ -720,7 +735,19 @@
+@@ -720,7 +735,19 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
  	 * to the lowest OPP and can reset the board.
  	 */
  	if (dvfsrc->dvd->no_start) {

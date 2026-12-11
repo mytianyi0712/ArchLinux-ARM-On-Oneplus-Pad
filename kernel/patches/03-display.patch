@@ -1,8 +1,42 @@
-# OPD2407 Linux 7.3.4 patch series: 03-display
-# Generated from the r206 kernel tree (2026-11-28).
+From cd583611ba6638365de7680122d0461e2da03081 Mon Sep 17 00:00:00 2001
+From: OPD2407 Port <opd2407@localhost>
+Date: Fri, 11 Dec 2026 14:10:53 +0800
+Subject: [PATCH 03/25] drm/mediatek: add MT6897 display pipeline
+
+Bring up mediatek-drm for MT6897: OVL, DSC, DSI, PHY and panel drivers,
+including 120 Hz modes and touch/backlight integration.
+
+Signed-off-by: OPD2407 Port <opd2407@localhost>
+---
+ drivers/gpu/drm/mediatek/Kconfig              |    1 +
+ drivers/gpu/drm/mediatek/Makefile             |    1 +
+ drivers/gpu/drm/mediatek/mtk_crtc.c           |  566 ++-
+ drivers/gpu/drm/mediatek/mtk_ddp_comp.c       |   44 +-
+ drivers/gpu/drm/mediatek/mtk_ddp_comp.h       |   19 +
+ drivers/gpu/drm/mediatek/mtk_disp_drv.h       |   10 +
+ drivers/gpu/drm/mediatek/mtk_disp_dsc.c       |  559 +++
+ drivers/gpu/drm/mediatek/mtk_disp_ovl.c       |  199 +-
+ drivers/gpu/drm/mediatek/mtk_drm_drv.c        |  146 +
+ drivers/gpu/drm/mediatek/mtk_drm_drv.h        |   19 +
+ drivers/gpu/drm/mediatek/mtk_dsi.c            | 1037 ++++-
+ drivers/gpu/drm/panel/Kconfig                 |   15 +
+ drivers/gpu/drm/panel/Makefile                |    2 +
+ drivers/gpu/drm/panel/opd-tddi.c              |   86 +
+ drivers/gpu/drm/panel/opd-tddi.h              |   30 +
+ drivers/gpu/drm/panel/opd-touch-p1.c          | 3966 +++++++++++++++++
+ .../drm/panel/panel-novatek-nt36532-main.c    | 1356 ++++++
+ 17 files changed, 7886 insertions(+), 170 deletions(-)
+ create mode 100644 drivers/gpu/drm/mediatek/mtk_disp_dsc.c
+ create mode 100644 drivers/gpu/drm/panel/opd-tddi.c
+ create mode 100644 drivers/gpu/drm/panel/opd-tddi.h
+ create mode 100644 drivers/gpu/drm/panel/opd-touch-p1.c
+ create mode 100644 drivers/gpu/drm/panel/panel-novatek-nt36532-main.c
+
+diff --git a/drivers/gpu/drm/mediatek/Kconfig b/drivers/gpu/drm/mediatek/Kconfig
+index ad8c8b823..eadc9529b 100644
 --- a/drivers/gpu/drm/mediatek/Kconfig
 +++ b/drivers/gpu/drm/mediatek/Kconfig
-@@ -11,6 +11,7 @@
+@@ -11,6 +11,7 @@ config DRM_MEDIATEK
  	select DRM_GEM_DMA_HELPER
  	select DRM_KMS_HELPER
  	select DRM_DISPLAY_HELPER
@@ -10,9 +44,11 @@
  	select DRM_BRIDGE_CONNECTOR
  	select DRM_MIPI_DSI
  	select DRM_PANEL
+diff --git a/drivers/gpu/drm/mediatek/Makefile b/drivers/gpu/drm/mediatek/Makefile
+index 952d29464..03b3470ea 100644
 --- a/drivers/gpu/drm/mediatek/Makefile
 +++ b/drivers/gpu/drm/mediatek/Makefile
-@@ -5,6 +5,7 @@
+@@ -5,6 +5,7 @@ mediatek-drm-y := mtk_crtc.o \
  		  mtk_disp_aal.o \
  		  mtk_disp_ccorr.o \
  		  mtk_disp_color.o \
@@ -20,6 +56,8 @@
  		  mtk_disp_gamma.o \
  		  mtk_disp_merge.o \
  		  mtk_disp_ovl.o \
+diff --git a/drivers/gpu/drm/mediatek/mtk_crtc.c b/drivers/gpu/drm/mediatek/mtk_crtc.c
+index 97e3ff412..523a41230 100644
 --- a/drivers/gpu/drm/mediatek/mtk_crtc.c
 +++ b/drivers/gpu/drm/mediatek/mtk_crtc.c
 @@ -16,12 +16,14 @@
@@ -56,7 +94,7 @@
   * @ddp_comp_nr: number of components in ddp_comp
   * @ddp_comp: array of pointers the mtk_ddp_comp structures used by this crtc
   *
-@@ -61,6 +75,14 @@
+@@ -61,6 +75,14 @@ struct mtk_crtc {
  	struct device			*mmsys_dev;
  	struct device			*dma_dev;
  	struct mtk_mutex		*mutex;
@@ -71,7 +109,7 @@
  	unsigned int			ddp_comp_nr;
  	unsigned int			num_conn_routes;
  	const struct mtk_drm_route	*conn_routes;
-@@ -126,12 +148,47 @@
+@@ -126,12 +148,47 @@ static void mtk_drm_finish_page_flip(struct mtk_crtc *mtk_crtc)
  	spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
  }
  
@@ -119,7 +157,7 @@
  #if IS_REACHABLE(CONFIG_MTK_CMDQ)
  	if (mtk_crtc->cmdq_client.chan) {
  		cmdq_pkt_destroy(&mtk_crtc->cmdq_client, &mtk_crtc->cmdq_handle);
-@@ -338,6 +395,216 @@
+@@ -338,6 +395,216 @@ static void ddp_cmdq_cb(struct mbox_client *cl, void *mssg)
  }
  #endif
  
@@ -336,7 +374,7 @@
  static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
  {
  	struct drm_crtc *crtc = &mtk_crtc->base;
-@@ -352,7 +619,7 @@
+@@ -352,7 +619,7 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
  	if (WARN_ON(!crtc->state))
  		return -EINVAL;
  
@@ -345,7 +383,7 @@
  	height = crtc->state->adjusted_mode.vdisplay;
  	vrefresh = drm_mode_vrefresh(&crtc->state->adjusted_mode);
  
-@@ -377,7 +644,7 @@
+@@ -377,7 +644,7 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
  		return ret;
  	}
  
@@ -354,7 +392,7 @@
  	if (ret < 0) {
  		drm_err(dev, "Failed to enable mutex clock: %d\n", ret);
  		goto err_pm_runtime_put;
-@@ -389,19 +656,33 @@
+@@ -389,19 +656,33 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
  		goto err_mutex_unprepare;
  	}
  
@@ -399,7 +437,7 @@
  
  	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++) {
  		struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[i];
-@@ -410,9 +691,12 @@
+@@ -410,9 +691,12 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
  			mtk_ddp_comp_bgclr_in_on(comp);
  
  		mtk_ddp_comp_config(comp, width, height, vrefresh, bpc, NULL);
@@ -413,7 +451,7 @@
  	/* Initially configure all planes */
  	for (i = 0; i < mtk_crtc->layer_nr; i++) {
  		struct drm_plane *plane = &mtk_crtc->planes[i];
-@@ -426,14 +710,14 @@
+@@ -426,14 +710,14 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
  		plane_state->pending.enable = false;
  		comp = mtk_ddp_comp_for_plane(crtc, plane, &local_layer);
  		if (comp)
@@ -431,7 +469,7 @@
  err_pm_runtime_put:
  	pm_runtime_put(crtc->dev->dev);
  	return ret;
-@@ -452,25 +736,29 @@
+@@ -452,25 +736,29 @@ static void mtk_crtc_ddp_hw_fini(struct mtk_crtc *mtk_crtc)
  			mtk_ddp_comp_bgclr_in_off(mtk_crtc->ddp_comp[i]);
  	}
  
@@ -477,7 +515,7 @@
  
  	pm_runtime_put(drm->dev);
  
-@@ -497,10 +785,15 @@
+@@ -497,10 +785,15 @@ static void mtk_crtc_ddp_config(struct drm_crtc *crtc,
  	 * queue update module registers on vblank.
  	 */
  	if (state->pending_config) {
@@ -497,7 +535,7 @@
  
  		if (!cmdq_handle)
  			state->pending_config = false;
-@@ -519,9 +812,8 @@
+@@ -519,9 +812,8 @@ static void mtk_crtc_ddp_config(struct drm_crtc *crtc,
  			comp = mtk_ddp_comp_for_plane(crtc, plane, &local_layer);
  
  			if (comp)
@@ -509,7 +547,7 @@
  			if (!cmdq_handle)
  				plane_state->pending.config = false;
  		}
-@@ -543,9 +835,8 @@
+@@ -543,9 +835,8 @@ static void mtk_crtc_ddp_config(struct drm_crtc *crtc,
  			comp = mtk_ddp_comp_for_plane(crtc, plane, &local_layer);
  
  			if (comp)
@@ -521,7 +559,7 @@
  			if (!cmdq_handle)
  				plane_state->pending.async_config = false;
  		}
-@@ -555,6 +846,49 @@
+@@ -555,6 +846,49 @@ static void mtk_crtc_ddp_config(struct drm_crtc *crtc,
  	}
  }
  
@@ -571,7 +609,7 @@
  static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank)
  {
  #if IS_REACHABLE(CONFIG_MTK_CMDQ)
-@@ -568,6 +902,12 @@
+@@ -568,6 +902,12 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank)
  
  	mutex_lock(&mtk_crtc->hw_lock);
  
@@ -584,7 +622,7 @@
  	spin_lock_irqsave(&mtk_crtc->config_lock, flags);
  	mtk_crtc->config_updating = true;
  	spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
-@@ -643,12 +983,48 @@
+@@ -643,12 +983,48 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank)
  	mutex_unlock(&mtk_crtc->hw_lock);
  }
  
@@ -633,7 +671,7 @@
  #if IS_REACHABLE(CONFIG_MTK_CMDQ)
  	struct drm_device *dev = mtk_crtc->base.dev;
  	if (!priv->data->shadow_register && !mtk_crtc->cmdq_client.chan)
-@@ -778,23 +1154,23 @@
+@@ -778,23 +1154,23 @@ static void mtk_crtc_atomic_enable(struct drm_crtc *crtc,
  				   struct drm_atomic_commit *state)
  {
  	struct mtk_crtc *mtk_crtc = to_mtk_crtc(crtc);
@@ -663,7 +701,7 @@
  		return;
  	}
  
-@@ -802,11 +1178,32 @@
+@@ -802,11 +1178,32 @@ static void mtk_crtc_atomic_enable(struct drm_crtc *crtc,
  	mtk_crtc->enabled = true;
  }
  
@@ -697,7 +735,7 @@
  	struct drm_device *dev = mtk_crtc->base.dev;
  	int i;
  
-@@ -833,12 +1230,33 @@
+@@ -833,12 +1230,33 @@ static void mtk_crtc_atomic_disable(struct drm_crtc *crtc,
  				   mtk_crtc->cmdq_vblank_cnt == 0,
  				   msecs_to_jiffies(500));
  #endif
@@ -734,7 +772,7 @@
  
  	mtk_crtc->enabled = false;
  }
-@@ -974,6 +1392,8 @@
+@@ -974,6 +1392,8 @@ static int mtk_crtc_init_comp_planes(struct drm_device *drm_dev,
  				&mtk_crtc->planes[mtk_crtc->layer_nr],
  				BIT(pipe),
  				mtk_crtc_plane_type(mtk_crtc->layer_nr, num_planes),
@@ -743,7 +781,7 @@
  				mtk_ddp_comp_supported_rotations(comp),
  				mtk_ddp_comp_get_blend_modes(comp),
  				mtk_ddp_comp_get_formats(comp),
-@@ -1065,6 +1485,33 @@
+@@ -1065,6 +1485,33 @@ int mtk_crtc_create(struct drm_device *drm_dev, const unsigned int *path,
  		return ret;
  	}
  
@@ -777,7 +815,7 @@
  	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++) {
  		unsigned int comp_id = path[i];
  		struct mtk_ddp_comp *comp;
-@@ -1088,6 +1535,10 @@
+@@ -1088,6 +1535,10 @@ int mtk_crtc_create(struct drm_device *drm_dev, const unsigned int *path,
  						&mtk_crtc->base);
  	}
  
@@ -788,7 +826,7 @@
  	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++)
  		num_comp_planes += mtk_crtc_num_comp_planes(mtk_crtc, i);
  
-@@ -1113,6 +1564,15 @@
+@@ -1113,6 +1564,15 @@ int mtk_crtc_create(struct drm_device *drm_dev, const unsigned int *path,
  	if (ret < 0)
  		return ret;
  
@@ -804,6 +842,8 @@
  	if (gamma_lut_size)
  		drm_mode_crtc_set_gamma_size(&mtk_crtc->base, gamma_lut_size);
  	drm_crtc_enable_color_mgmt(&mtk_crtc->base, 0, has_ctm, gamma_lut_size);
+diff --git a/drivers/gpu/drm/mediatek/mtk_ddp_comp.c b/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
+index 9672ea1f9..6892cdbec 100644
 --- a/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
 +++ b/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
 @@ -40,12 +40,6 @@
@@ -819,7 +859,7 @@
  #define DISP_REG_OD_EN				0x0000
  #define DISP_REG_OD_CFG				0x0020
  #define OD_RELAYMODE				BIT(0)
-@@ -187,36 +181,6 @@
+@@ -187,36 +181,6 @@ static void mtk_dither_set(struct device *dev, unsigned int bpc,
  			      DISP_DITHERING, cmdq_pkt);
  }
  
@@ -856,7 +896,7 @@
  static void mtk_od_config(struct device *dev, unsigned int w,
  			  unsigned int h, unsigned int vrefresh,
  			  unsigned int bpc, struct cmdq_pkt *cmdq_pkt)
-@@ -309,9 +273,9 @@
+@@ -309,9 +273,9 @@ static const struct mtk_ddp_comp_funcs ddp_dpi = {
  };
  
  static const struct mtk_ddp_comp_funcs ddp_dsc = {
@@ -869,7 +909,7 @@
  	.start = mtk_dsc_start,
  	.stop = mtk_dsc_stop,
  };
-@@ -357,6 +321,7 @@
+@@ -357,6 +321,7 @@ static const struct mtk_ddp_comp_funcs ddp_ovl = {
  	.unregister_vblank_cb = mtk_ovl_unregister_vblank_cb,
  	.enable_vblank = mtk_ovl_enable_vblank,
  	.disable_vblank = mtk_ovl_disable_vblank,
@@ -877,7 +917,7 @@
  	.supported_rotations = mtk_ovl_supported_rotations,
  	.layer_nr = mtk_ovl_layer_nr,
  	.layer_check = mtk_ovl_layer_check,
-@@ -671,6 +636,7 @@
+@@ -671,6 +636,7 @@ int mtk_ddp_comp_init(struct device *dev, struct device_node *node, struct mtk_d
  	    type == MTK_DISP_BLS ||
  	    type == MTK_DISP_CCORR ||
  	    type == MTK_DISP_COLOR ||
@@ -885,9 +925,11 @@
  	    type == MTK_DISP_GAMMA ||
  	    type == MTK_DISP_MERGE ||
  	    type == MTK_DISP_OVL ||
+diff --git a/drivers/gpu/drm/mediatek/mtk_ddp_comp.h b/drivers/gpu/drm/mediatek/mtk_ddp_comp.h
+index 3f3d43f43..600cdc50b 100644
 --- a/drivers/gpu/drm/mediatek/mtk_ddp_comp.h
 +++ b/drivers/gpu/drm/mediatek/mtk_ddp_comp.h
-@@ -20,6 +20,7 @@
+@@ -20,6 +20,7 @@ struct drm_crtc;
  struct drm_device;
  struct mtk_plane_state;
  struct drm_crtc_state;
@@ -895,7 +937,7 @@
  
  enum mtk_ddp_comp_type {
  	MTK_DISP_AAL,
-@@ -56,6 +57,7 @@
+@@ -56,6 +57,7 @@ struct mtk_ddp_comp_funcs {
  	void (*config)(struct device *dev, unsigned int w,
  		       unsigned int h, unsigned int vrefresh,
  		       unsigned int bpc, struct cmdq_pkt *cmdq_pkt);
@@ -903,7 +945,7 @@
  	void (*start)(struct device *dev);
  	void (*stop)(struct device *dev);
  	void (*register_vblank_cb)(struct device *dev,
-@@ -64,6 +66,7 @@
+@@ -64,6 +66,7 @@ struct mtk_ddp_comp_funcs {
  	void (*unregister_vblank_cb)(struct device *dev);
  	void (*enable_vblank)(struct device *dev);
  	void (*disable_vblank)(struct device *dev);
@@ -911,7 +953,7 @@
  	unsigned int (*supported_rotations)(struct device *dev);
  	unsigned int (*layer_nr)(struct device *dev);
  	int (*layer_check)(struct device *dev,
-@@ -149,6 +152,13 @@
+@@ -149,6 +152,13 @@ static inline void mtk_ddp_comp_config(struct mtk_ddp_comp *comp,
  		comp->funcs->config(comp->dev, w, h, vrefresh, bpc, cmdq_pkt);
  }
  
@@ -925,7 +967,7 @@
  static inline void mtk_ddp_comp_start(struct mtk_ddp_comp *comp)
  {
  	if (comp->funcs && comp->funcs->start)
-@@ -295,6 +305,15 @@
+@@ -295,6 +305,15 @@ size_t mtk_ddp_comp_get_num_formats(struct mtk_ddp_comp *comp)
  	return 0;
  }
  
@@ -941,6 +983,8 @@
  static inline bool mtk_ddp_comp_is_afbc_supported(struct mtk_ddp_comp *comp)
  {
  	if (comp->funcs && comp->funcs->is_afbc_supported)
+diff --git a/drivers/gpu/drm/mediatek/mtk_disp_drv.h b/drivers/gpu/drm/mediatek/mtk_disp_drv.h
+index 679d413bf..1fbcadfb8 100644
 --- a/drivers/gpu/drm/mediatek/mtk_disp_drv.h
 +++ b/drivers/gpu/drm/mediatek/mtk_disp_drv.h
 @@ -6,6 +6,7 @@
@@ -951,7 +995,7 @@
  #include <linux/soc/mediatek/mtk-cmdq.h>
  #include <linux/soc/mediatek/mtk-mmsys.h>
  #include <linux/soc/mediatek/mtk-mutex.h>
-@@ -47,9 +48,17 @@
+@@ -47,9 +48,17 @@ void mtk_dpi_start(struct device *dev);
  void mtk_dpi_stop(struct device *dev);
  unsigned int mtk_dpi_encoder_index(struct device *dev);
  
@@ -969,7 +1013,7 @@
  
  int mtk_gamma_clk_enable(struct device *dev);
  void mtk_gamma_clk_disable(struct device *dev);
-@@ -103,6 +112,7 @@
+@@ -103,6 +112,7 @@ void mtk_ovl_register_vblank_cb(struct device *dev,
  void mtk_ovl_unregister_vblank_cb(struct device *dev);
  void mtk_ovl_enable_vblank(struct device *dev);
  void mtk_ovl_disable_vblank(struct device *dev);
@@ -977,7 +1021,10 @@
  u32 mtk_ovl_get_blend_modes(struct device *dev);
  const u32 *mtk_ovl_get_formats(struct device *dev);
  size_t mtk_ovl_get_num_formats(struct device *dev);
---- a/drivers/gpu/drm/mediatek/mtk_disp_dsc.c
+diff --git a/drivers/gpu/drm/mediatek/mtk_disp_dsc.c b/drivers/gpu/drm/mediatek/mtk_disp_dsc.c
+new file mode 100644
+index 000000000..775dfcd2d
+--- /dev/null
 +++ b/drivers/gpu/drm/mediatek/mtk_disp_dsc.c
 @@ -0,0 +1,559 @@
 +// SPDX-License-Identifier: GPL-2.0-only
@@ -1539,6 +1586,8 @@
 +		.of_match_table = mtk_dsc_driver_dt_match,
 +	},
 +};
+diff --git a/drivers/gpu/drm/mediatek/mtk_disp_ovl.c b/drivers/gpu/drm/mediatek/mtk_disp_ovl.c
+index 97a899e4b..0509df39b 100644
 --- a/drivers/gpu/drm/mediatek/mtk_disp_ovl.c
 +++ b/drivers/gpu/drm/mediatek/mtk_disp_ovl.c
 @@ -24,14 +24,20 @@
@@ -1585,7 +1634,7 @@
  #define DISP_REG_OVL_ADDR_MT2701		0x0040
  #define DISP_REG_OVL_CLRFMT_EXT			0x02d0
  #define OVL_CON_CLRFMT_BIT_DEPTH_MASK(n)		(GENMASK(1, 0) << (4 * (n)))
-@@ -115,6 +137,22 @@
+@@ -115,6 +137,22 @@ static const u32 mt8173_formats[] = {
  	DRM_FORMAT_YUYV,
  };
  
@@ -1608,7 +1657,7 @@
  static const u32 mt8195_formats[] = {
  	DRM_FORMAT_XRGB8888,
  	DRM_FORMAT_ARGB8888,
-@@ -150,6 +188,18 @@
+@@ -150,6 +188,18 @@ struct mtk_disp_ovl_data {
  	const u32 *formats;
  	size_t num_formats;
  	bool supports_clrfmt_ext;
@@ -1627,7 +1676,7 @@
  };
  
  /*
-@@ -160,6 +210,7 @@
+@@ -160,6 +210,7 @@ struct mtk_disp_ovl_data {
  struct mtk_disp_ovl {
  	struct drm_crtc			*crtc;
  	struct clk			*clk;
@@ -1635,7 +1684,7 @@
  	void __iomem			*regs;
  	struct cmdq_client_reg		cmdq_reg;
  	const struct mtk_disp_ovl_data	*data;
-@@ -215,6 +266,43 @@
+@@ -215,6 +266,43 @@ void mtk_ovl_disable_vblank(struct device *dev)
  	writel_relaxed(0x0, ovl->regs + DISP_REG_OVL_INTEN);
  }
  
@@ -1679,12 +1728,13 @@
  u32 mtk_ovl_get_blend_modes(struct device *dev)
  {
  	struct mtk_disp_ovl *ovl = dev_get_drvdata(dev);
-@@ -246,14 +334,28 @@
+@@ -246,14 +334,28 @@ bool mtk_ovl_is_afbc_supported(struct device *dev)
  int mtk_ovl_clk_enable(struct device *dev)
  {
  	struct mtk_disp_ovl *ovl = dev_get_drvdata(dev);
 +	int ret;
-+
+ 
+-	return clk_prepare_enable(ovl->clk);
 +	ret = clk_prepare_enable(ovl->clk);
 +	if (ret)
 +		return ret;
@@ -1694,8 +1744,7 @@
 +		writel(0, ovl->regs + DISP_REG_OVL_INTSTA);
 +		enable_irq(ovl->irq);
 +	}
- 
--	return clk_prepare_enable(ovl->clk);
++
 +	return 0;
  }
  
@@ -1709,7 +1758,7 @@
  	clk_disable_unprepare(ovl->clk);
  }
  
-@@ -266,9 +368,29 @@
+@@ -266,9 +368,29 @@ void mtk_ovl_start(struct device *dev)
  
  		reg = readl(ovl->regs + DISP_REG_OVL_DATAPATH_CON);
  		reg = reg | OVL_LAYER_SMI_ID_EN;
@@ -1739,7 +1788,7 @@
  }
  
  void mtk_ovl_stop(struct device *dev)
-@@ -310,6 +432,36 @@
+@@ -310,6 +432,36 @@ static void mtk_ovl_set_bit_depth(struct device *dev, int idx, u32 format,
  			   OVL_CON_CLRFMT_BIT_DEPTH_MASK(idx));
  }
  
@@ -1776,7 +1825,7 @@
  void mtk_ovl_config(struct device *dev, unsigned int w,
  		    unsigned int h, unsigned int vrefresh,
  		    unsigned int bpc, struct cmdq_pkt *cmdq_pkt)
-@@ -329,6 +481,9 @@
+@@ -329,6 +481,9 @@ void mtk_ovl_config(struct device *dev, unsigned int w,
  
  	mtk_ddp_write(cmdq_pkt, 0x1, &ovl->cmdq_reg, ovl->regs, DISP_REG_OVL_RST);
  	mtk_ddp_write(cmdq_pkt, 0x0, &ovl->cmdq_reg, ovl->regs, DISP_REG_OVL_RST);
@@ -1786,7 +1835,7 @@
  }
  
  unsigned int mtk_ovl_layer_nr(struct device *dev)
-@@ -379,7 +534,9 @@
+@@ -379,7 +534,9 @@ void mtk_ovl_layer_on(struct device *dev, unsigned int idx,
  		      (GMC_THRESHOLD_BITS - ovl->data->gmc_bits);
  	gmc_thrshd_h = GMC_THRESHOLD_HIGH >>
  		      (GMC_THRESHOLD_BITS - ovl->data->gmc_bits);
@@ -1797,7 +1846,7 @@
  		gmc_value = gmc_thrshd_h | gmc_thrshd_h << 16;
  	else
  		gmc_value = gmc_thrshd_l | gmc_thrshd_l << 8 |
-@@ -397,8 +554,14 @@
+@@ -397,8 +554,14 @@ void mtk_ovl_layer_off(struct device *dev, unsigned int idx,
  
  	mtk_ddp_write_mask(cmdq_pkt, 0, &ovl->cmdq_reg, ovl->regs,
  			   DISP_REG_OVL_SRC_CON, BIT(idx));
@@ -1814,7 +1863,7 @@
  }
  
  static unsigned int mtk_ovl_fmt_convert(struct mtk_disp_ovl *ovl,
-@@ -611,6 +774,7 @@
+@@ -611,6 +774,7 @@ static int mtk_disp_ovl_probe(struct platform_device *pdev)
  {
  	struct device *dev = &pdev->dev;
  	struct mtk_disp_ovl *priv;
@@ -1822,7 +1871,7 @@
  	int irq;
  	int ret;
  
-@@ -640,8 +804,12 @@
+@@ -640,8 +804,12 @@ static int mtk_disp_ovl_probe(struct platform_device *pdev)
  	priv->data = of_device_get_match_data(dev);
  	platform_set_drvdata(pdev, priv);
  
@@ -1836,7 +1885,7 @@
  	if (ret < 0)
  		return dev_err_probe(dev, ret, "Failed to request irq %d\n", irq);
  
-@@ -749,9 +917,30 @@
+@@ -749,9 +917,30 @@ static const struct mtk_disp_ovl_data mt8195_ovl_driver_data = {
  	.supports_clrfmt_ext = true,
  };
  
@@ -1867,9 +1916,11 @@
  	{ .compatible = "mediatek,mt8167-disp-ovl",
  	  .data = &mt8167_ovl_driver_data},
  	{ .compatible = "mediatek,mt8173-disp-ovl",
+diff --git a/drivers/gpu/drm/mediatek/mtk_drm_drv.c b/drivers/gpu/drm/mediatek/mtk_drm_drv.c
+index dc8e3e917..09683d070 100644
 --- a/drivers/gpu/drm/mediatek/mtk_drm_drv.c
 +++ b/drivers/gpu/drm/mediatek/mtk_drm_drv.c
-@@ -231,6 +231,36 @@
+@@ -231,6 +231,36 @@ static const unsigned int mt8195_mtk_ddp_ext[] = {
  	DDP_COMPONENT_DP_INTF1,
  };
  
@@ -1906,7 +1957,7 @@
  static const struct mtk_mmsys_driver_data mt2701_mmsys_driver_data = {
  	.main_path = mt2701_mtk_ddp_main,
  	.main_len = ARRAY_SIZE(mt2701_mtk_ddp_main),
-@@ -259,6 +289,15 @@
+@@ -259,6 +289,15 @@ static const struct mtk_mmsys_driver_data mt2712_mmsys_driver_data = {
  	.mmsys_dev_num = 1,
  };
  
@@ -1922,7 +1973,7 @@
  static const struct mtk_mmsys_driver_data mt8167_mmsys_driver_data = {
  	.main_path = mt8167_mtk_ddp_main,
  	.main_len = ARRAY_SIZE(mt8167_mtk_ddp_main),
-@@ -338,6 +377,8 @@
+@@ -338,6 +377,8 @@ static const struct of_device_id mtk_drm_of_ids[] = {
  	  .data = &mt7623_mmsys_driver_data},
  	{ .compatible = "mediatek,mt2712-mmsys",
  	  .data = &mt2712_mmsys_driver_data},
@@ -1931,7 +1982,7 @@
  	{ .compatible = "mediatek,mt8167-mmsys",
  	  .data = &mt8167_mmsys_driver_data},
  	{ .compatible = "mediatek,mt8173-mmsys",
-@@ -619,6 +660,72 @@
+@@ -619,6 +660,72 @@ static int compare_dev(struct device *dev, void *data)
  	return dev == (struct device *)data;
  }
  
@@ -2004,7 +2055,7 @@
  static int mtk_drm_bind(struct device *dev)
  {
  	struct mtk_drm_private *private = dev_get_drvdata(dev);
-@@ -626,11 +733,16 @@
+@@ -626,11 +733,16 @@ static int mtk_drm_bind(struct device *dev)
  	struct drm_device *drm;
  	int ret, i;
  
@@ -2021,7 +2072,7 @@
  		return -EPROBE_DEFER;
  	}
  
-@@ -640,6 +752,7 @@
+@@ -640,6 +752,7 @@ static int mtk_drm_bind(struct device *dev)
  
  	if (!mtk_drm_get_all_drm_priv(dev)) {
  		put_device(private->mutex_dev);
@@ -2029,7 +2080,7 @@
  		return 0;
  	}
  
-@@ -679,6 +792,7 @@
+@@ -679,6 +792,7 @@ static int mtk_drm_bind(struct device *dev)
  		private->all_drm_private[i]->drm = NULL;
  err_put_dev:
  	put_device(private->mutex_dev);
@@ -2037,7 +2088,7 @@
  	return ret;
  }
  
-@@ -692,6 +806,7 @@
+@@ -692,6 +806,7 @@ static void mtk_drm_unbind(struct device *dev)
  		mtk_drm_kms_deinit(private->drm);
  		drm_dev_put(private->drm);
  		put_device(private->mutex_dev);
@@ -2045,7 +2096,7 @@
  	}
  	private->mtk_drm_bound = false;
  	private->drm_master = false;
-@@ -728,6 +843,8 @@
+@@ -728,6 +843,8 @@ static const struct of_device_id mtk_ddp_comp_dt_ids[] = {
  	  .data = (void *)MTK_DISP_DITHER },
  	{ .compatible = "mediatek,mt8183-disp-dither",
  	  .data = (void *)MTK_DISP_DITHER },
@@ -2054,7 +2105,7 @@
  	{ .compatible = "mediatek,mt8195-disp-dsc",
  	  .data = (void *)MTK_DISP_DSC },
  	{ .compatible = "mediatek,mt8167-disp-gamma",
-@@ -744,6 +861,10 @@
+@@ -744,6 +861,10 @@ static const struct of_device_id mtk_ddp_comp_dt_ids[] = {
  	  .data = (void *)MTK_DISP_MUTEX },
  	{ .compatible = "mediatek,mt2712-disp-mutex",
  	  .data = (void *)MTK_DISP_MUTEX },
@@ -2065,7 +2116,7 @@
  	{ .compatible = "mediatek,mt8167-disp-mutex",
  	  .data = (void *)MTK_DISP_MUTEX },
  	{ .compatible = "mediatek,mt8173-disp-mutex",
-@@ -774,6 +895,8 @@
+@@ -774,6 +895,8 @@ static const struct of_device_id mtk_ddp_comp_dt_ids[] = {
  	  .data = (void *)MTK_DISP_OVL },
  	{ .compatible = "mediatek,mt8195-disp-ovl",
  	  .data = (void *)MTK_DISP_OVL },
@@ -2074,7 +2125,7 @@
  	{ .compatible = "mediatek,mt8183-disp-ovl-2l",
  	  .data = (void *)MTK_DISP_OVL_2L },
  	{ .compatible = "mediatek,mt8192-disp-ovl-2l",
-@@ -820,6 +943,8 @@
+@@ -820,6 +943,8 @@ static const struct of_device_id mtk_ddp_comp_dt_ids[] = {
  	  .data = (void *)MTK_DPI },
  	{ .compatible = "mediatek,mt2701-dsi",
  	  .data = (void *)MTK_DSI },
@@ -2083,7 +2134,7 @@
  	{ .compatible = "mediatek,mt8173-dsi",
  	  .data = (void *)MTK_DSI },
  	{ .compatible = "mediatek,mt8183-dsi",
-@@ -1128,6 +1253,14 @@
+@@ -1128,6 +1253,14 @@ static int mtk_drm_probe(struct platform_device *pdev)
  		enum mtk_ddp_comp_type comp_type;
  		int comp_id;
  
@@ -2098,7 +2149,7 @@
  		ret = mtk_drm_of_get_ddp_comp_type(node, &comp_type);
  		if (ret)
  			continue;
-@@ -1142,6 +1275,9 @@
+@@ -1142,6 +1275,9 @@ static int mtk_drm_probe(struct platform_device *pdev)
  			int id;
  
  			id = of_alias_get_id(node, "mutex");
@@ -2108,7 +2159,7 @@
  			if (id < 0 || id == private->data->mmsys_id) {
  				private->mutex_node = of_node_get(node);
  				dev_dbg(dev, "get mutex for mmsys %d", private->data->mmsys_id);
-@@ -1169,6 +1305,7 @@
+@@ -1169,6 +1305,7 @@ static int mtk_drm_probe(struct platform_device *pdev)
  		if (comp_type == MTK_DISP_AAL ||
  		    comp_type == MTK_DISP_CCORR ||
  		    comp_type == MTK_DISP_COLOR ||
@@ -2116,7 +2167,7 @@
  		    comp_type == MTK_DISP_GAMMA ||
  		    comp_type == MTK_DISP_MERGE ||
  		    comp_type == MTK_DISP_OVL ||
-@@ -1215,6 +1352,10 @@
+@@ -1215,6 +1352,10 @@ static int mtk_drm_probe(struct platform_device *pdev)
  	of_node_put(private->mutex_node);
  	for (i = 0; i < DDP_COMPONENT_DRM_ID_MAX; i++)
  		of_node_put(private->comp_node[i]);
@@ -2127,7 +2178,7 @@
  	return ret;
  }
  
-@@ -1234,6 +1375,10 @@
+@@ -1234,6 +1375,10 @@ static void mtk_drm_remove(struct platform_device *pdev)
  	of_node_put(private->mutex_node);
  	for (i = 0; i < DDP_COMPONENT_DRM_ID_MAX; i++)
  		of_node_put(private->comp_node[i]);
@@ -2138,7 +2189,7 @@
  }
  
  static void mtk_drm_shutdown(struct platform_device *pdev)
-@@ -1285,6 +1430,7 @@
+@@ -1285,6 +1430,7 @@ static struct platform_driver * const mtk_drm_drivers[] = {
  	&mtk_disp_aal_driver,
  	&mtk_disp_ccorr_driver,
  	&mtk_disp_color_driver,
@@ -2146,9 +2197,11 @@
  	&mtk_disp_gamma_driver,
  	&mtk_disp_merge_driver,
  	&mtk_disp_ovl_adaptor_driver,
+diff --git a/drivers/gpu/drm/mediatek/mtk_drm_drv.h b/drivers/gpu/drm/mediatek/mtk_drm_drv.h
+index d48da019a..f20d1bb7a 100644
 --- a/drivers/gpu/drm/mediatek/mtk_drm_drv.h
 +++ b/drivers/gpu/drm/mediatek/mtk_drm_drv.h
-@@ -33,9 +33,23 @@
+@@ -33,9 +33,23 @@ struct mtk_drm_route {
  	const unsigned int route_ddp;
  };
  
@@ -2172,7 +2225,7 @@
  	const unsigned int *ext_path;
  	unsigned int ext_len;
  	const unsigned int *third_path;
-@@ -60,6 +74,10 @@
+@@ -60,6 +74,10 @@ struct mtk_drm_private {
  	struct device_node *mutex_node;
  	struct device *mutex_dev;
  	struct device *mmsys_dev;
@@ -2183,7 +2236,7 @@
  	struct device_node *comp_node[DDP_COMPONENT_DRM_ID_MAX];
  	struct mtk_ddp_comp ddp_comp[DDP_COMPONENT_DRM_ID_MAX];
  	struct mtk_mmsys_driver_data *data;
-@@ -71,6 +89,7 @@
+@@ -71,6 +89,7 @@ struct mtk_drm_private {
  extern struct platform_driver mtk_disp_aal_driver;
  extern struct platform_driver mtk_disp_ccorr_driver;
  extern struct platform_driver mtk_disp_color_driver;
@@ -2191,6 +2244,8 @@
  extern struct platform_driver mtk_disp_gamma_driver;
  extern struct platform_driver mtk_disp_merge_driver;
  extern struct platform_driver mtk_disp_ovl_adaptor_driver;
+diff --git a/drivers/gpu/drm/mediatek/mtk_dsi.c b/drivers/gpu/drm/mediatek/mtk_dsi.c
+index 796113933..9311cbd52 100644
 --- a/drivers/gpu/drm/mediatek/mtk_dsi.c
 +++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
 @@ -12,12 +12,15 @@
@@ -2307,7 +2362,7 @@
  
  /* DSI_SHADOW_DEBUG */
  #define FORCE_COMMIT			BIT(0)
-@@ -186,6 +235,24 @@
+@@ -186,6 +235,24 @@ struct mtk_phy_timing {
  
  struct phy;
  
@@ -2332,7 +2387,7 @@
  struct mtk_dsi_driver_data {
  	const u32 reg_cmdq_off;
  	const u32 reg_vm_cmd_off;
-@@ -194,6 +261,22 @@
+@@ -194,6 +261,22 @@ struct mtk_dsi_driver_data {
  	bool has_size_ctl;
  	bool cmdq_long_packet_ctl;
  	bool support_per_frame_lp;
@@ -2355,7 +2410,7 @@
  };
  
  struct mtk_dsi {
-@@ -203,8 +286,14 @@
+@@ -203,8 +286,14 @@ struct mtk_dsi {
  	struct drm_bridge bridge;
  	struct drm_bridge *next_bridge;
  	struct drm_connector *connector;
@@ -2370,7 +2425,7 @@
  	void __iomem *regs;
  
  	struct clk *engine_clk;
-@@ -212,6 +301,8 @@
+@@ -212,6 +301,8 @@ struct mtk_dsi {
  	struct clk *hs_clk;
  
  	u32 data_rate;
@@ -2379,7 +2434,7 @@
  
  	unsigned long mode_flags;
  	enum mipi_dsi_pixel_format format;
-@@ -221,6 +312,9 @@
+@@ -221,6 +312,9 @@ struct mtk_dsi {
  	int refcount;
  	bool enabled;
  	bool lanes_ready;
@@ -2389,7 +2444,7 @@
  	u32 irq_data;
  	wait_queue_head_t irq_wait_queue;
  	const struct mtk_dsi_driver_data *driver_data;
-@@ -243,11 +337,59 @@
+@@ -243,11 +337,59 @@ static void mtk_dsi_mask(struct mtk_dsi *dsi, u32 offset, u32 mask, u32 data)
  	writel((temp & ~mask) | (data & mask), dsi->regs + offset);
  }
  
@@ -2449,7 +2504,7 @@
  
  	timing->lpx = (60 * data_rate_mhz / (8 * 1000)) + 1;
  	timing->da_hs_prepare = (80 * data_rate_mhz + 4 * 1000) / 8000;
-@@ -266,6 +408,7 @@
+@@ -266,6 +408,7 @@ static void mtk_dsi_phy_timconfig(struct mtk_dsi *dsi)
  	timing->clk_hs_zero = timing->clk_hs_trail * 4;
  	timing->clk_hs_exit = 2 * timing->clk_hs_trail;
  
@@ -2457,7 +2512,7 @@
  	timcon0 = FIELD_PREP(LPX, timing->lpx) |
  		  FIELD_PREP(HS_PREP, timing->da_hs_prepare) |
  		  FIELD_PREP(HS_ZERO, timing->da_hs_zero) |
-@@ -276,7 +419,8 @@
+@@ -276,7 +419,8 @@ static void mtk_dsi_phy_timconfig(struct mtk_dsi *dsi)
  		  FIELD_PREP(TA_GET, timing->ta_get) |
  		  FIELD_PREP(DA_HS_EXIT, timing->da_hs_exit);
  
@@ -2467,7 +2522,7 @@
  		  FIELD_PREP(CLK_ZERO, timing->clk_hs_zero) |
  		  FIELD_PREP(CLK_TRAIL, timing->clk_hs_trail);
  
-@@ -312,6 +456,12 @@
+@@ -312,6 +456,12 @@ static void mtk_dsi_reset_dphy(struct mtk_dsi *dsi)
  	mtk_dsi_mask(dsi, DSI_CON_CTRL, DPHY_RESET, 0);
  }
  
@@ -2480,13 +2535,14 @@
  static void mtk_dsi_clk_ulp_mode_enter(struct mtk_dsi *dsi)
  {
  	mtk_dsi_mask(dsi, DSI_PHY_LCCON, LC_HS_TX_EN, 0);
-@@ -393,9 +543,34 @@
+@@ -393,9 +543,34 @@ static void mtk_dsi_rxtx_control(struct mtk_dsi *dsi)
  	writel(regval, dsi->regs + DSI_TXRX_CTRL);
  }
  
 -static void mtk_dsi_ps_control(struct mtk_dsi *dsi, bool config_vact)
 +static void mtk_dsi_ps_control_dsc(struct mtk_dsi *dsi, bool config_vact)
-+{
+ {
+-	u32 dsi_buf_bpp, ps_val, ps_wc, vact_nl;
 +	const struct mtk_dsi_driver_data *data = dsi->driver_data;
 +	const short dsi_buf_bpp = 3;
 +	u32 ps_wc;
@@ -2511,13 +2567,12 @@
 +}
 +
 +static void mtk_dsi_ps_control_uncompressed(struct mtk_dsi *dsi, bool config_vact)
- {
--	u32 dsi_buf_bpp, ps_val, ps_wc, vact_nl;
++{
 +	u32 dsi_buf_bpp, ps_val, ps_wc, size_val, vact_nl;
  
  	if (dsi->format == MIPI_DSI_FMT_RGB565)
  		dsi_buf_bpp = 2;
-@@ -430,6 +605,40 @@
+@@ -430,6 +605,40 @@ static void mtk_dsi_ps_control(struct mtk_dsi *dsi, bool config_vact)
  		writel(ps_wc, dsi->regs + DSI_HSTX_CKL_WC);
  	}
  	writel(ps_val, dsi->regs + DSI_PSCTRL);
@@ -2558,7 +2613,7 @@
  }
  
  static void mtk_dsi_config_vdo_timing_per_frame_lp(struct mtk_dsi *dsi)
-@@ -452,21 +661,30 @@
+@@ -452,21 +661,30 @@ static void mtk_dsi_config_vdo_timing_per_frame_lp(struct mtk_dsi *dsi)
  		dsi_tmp_buf_bpp = 3;
  
  	da_hs_trail = dsi->phy_timing.da_hs_trail;
@@ -2595,7 +2650,7 @@
  		cklp_wc_min_adjust = 4;
  		cklp_wc_max_adjust = 12 + 4 + 4;
  		if (dsi->mode_flags & MIPI_DSI_MODE_VIDEO_BURST) {
-@@ -477,7 +695,10 @@
+@@ -477,7 +695,10 @@ static void mtk_dsi_config_vdo_timing_per_frame_lp(struct mtk_dsi *dsi)
  			v_active_adjust = 22;
  		}
  	}
@@ -2607,7 +2662,7 @@
  	v_active_roundup = (v_active_adjust + horizontal_backporch_byte + ps_wc +
  			   horizontal_frontporch_byte) % dsi->lanes;
  	if (v_active_roundup)
-@@ -490,8 +711,13 @@
+@@ -490,8 +711,13 @@ static void mtk_dsi_config_vdo_timing_per_frame_lp(struct mtk_dsi *dsi)
  	hstx_cklp_wc = FIELD_PREP(HSTX_CKL_WC, (hstx_cklp_wc_min + hstx_cklp_wc_max) / 2);
  	writel(hstx_cklp_wc, dsi->regs + DSI_HSTX_CKL_WC);
  
@@ -2623,7 +2678,7 @@
  	horizontal_frontporch_byte |= FIELD_PREP(HFP_HS_EN, 1) |
  				      FIELD_PREP(HFP_HS_VB_PS_WC, hs_vb_ps_wc);
  
-@@ -500,6 +726,52 @@
+@@ -500,6 +726,52 @@ static void mtk_dsi_config_vdo_timing_per_frame_lp(struct mtk_dsi *dsi)
  	writel(horizontal_frontporch_byte, dsi->regs + DSI_HFP_WC);
  }
  
@@ -2676,7 +2731,7 @@
  static void mtk_dsi_config_vdo_timing_per_line_lp(struct mtk_dsi *dsi)
  {
  	u32 horizontal_sync_active_byte;
-@@ -518,13 +790,19 @@
+@@ -518,13 +790,19 @@ static void mtk_dsi_config_vdo_timing_per_line_lp(struct mtk_dsi *dsi)
  	else
  		dsi_tmp_buf_bpp = 3;
  
@@ -2700,7 +2755,7 @@
  
  	data_phy_cycles = timing->lpx + timing->da_hs_prepare +
  			  timing->da_hs_zero + timing->da_hs_exit + 3;
-@@ -565,26 +843,128 @@
+@@ -565,26 +843,128 @@ static void mtk_dsi_config_vdo_timing_per_line_lp(struct mtk_dsi *dsi)
  	writel(horizontal_frontporch_byte, dsi->regs + DSI_HFP_WC);
  }
  
@@ -2837,7 +2892,7 @@
  }
  
  static void mtk_dsi_start(struct mtk_dsi *dsi)
-@@ -607,6 +987,11 @@
+@@ -607,6 +987,11 @@ static void mtk_dsi_set_interrupt_enable(struct mtk_dsi *dsi)
  {
  	u32 inten = LPRX_RD_RDY_INT_FLAG | CMD_DONE_INT_FLAG | VM_DONE_INT_FLAG;
  
@@ -2849,7 +2904,7 @@
  	writel(inten, dsi->regs + DSI_INTEN);
  }
  
-@@ -691,6 +1076,145 @@
+@@ -691,6 +1076,145 @@ static void mtk_dsi_lane_ready(struct mtk_dsi *dsi)
  	}
  }
  
@@ -2995,7 +3050,7 @@
  static int mtk_dsi_poweron(struct mtk_dsi *dsi)
  {
  	struct device *dev = dsi->host.dev;
-@@ -700,20 +1224,38 @@
+@@ -700,20 +1224,38 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
  	if (++dsi->refcount != 1)
  		return 0;
  
@@ -3038,7 +3093,7 @@
  	}
  
  	phy_power_on(dsi->phy);
-@@ -735,20 +1277,45 @@
+@@ -735,20 +1277,45 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
  	if (dsi->driver_data->has_shadow_ctl)
  		writel(FORCE_COMMIT | BYPASS_SHADOW,
  		       dsi->regs + dsi->driver_data->reg_shadow_dbg_off);
@@ -3085,7 +3140,7 @@
  err_refcount:
  	dsi->refcount--;
  	return ret;
-@@ -756,6 +1323,18 @@
+@@ -756,6 +1323,18 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
  
  static void mtk_dsi_poweroff(struct mtk_dsi *dsi)
  {
@@ -3104,7 +3159,7 @@
  	if (WARN_ON(dsi->refcount == 0))
  		return;
  
-@@ -769,9 +1348,12 @@
+@@ -769,9 +1348,12 @@ static void mtk_dsi_poweroff(struct mtk_dsi *dsi)
  	 * mtk_dsi_start() needs to be called in mtk_output_dsi_enable(),
  	 * after dsi is fully set.
  	 */
@@ -3119,7 +3174,7 @@
  	mtk_dsi_reset_engine(dsi);
  	mtk_dsi_lane0_ulp_mode_enter(dsi);
  	mtk_dsi_clk_ulp_mode_enter(dsi);
-@@ -785,6 +1367,9 @@
+@@ -785,6 +1367,9 @@ static void mtk_dsi_poweroff(struct mtk_dsi *dsi)
  
  	phy_power_off(dsi->phy);
  
@@ -3129,7 +3184,7 @@
  	dsi->lanes_ready = false;
  }
  
-@@ -793,8 +1378,7 @@
+@@ -793,8 +1378,7 @@ static void mtk_output_dsi_enable(struct mtk_dsi *dsi)
  	if (dsi->enabled)
  		return;
  
@@ -3139,7 +3194,7 @@
  
  	dsi->enabled = true;
  }
-@@ -804,6 +1388,14 @@
+@@ -804,6 +1388,14 @@ static void mtk_output_dsi_disable(struct mtk_dsi *dsi)
  	if (!dsi->enabled)
  		return;
  
@@ -3154,7 +3209,7 @@
  	dsi->enabled = false;
  }
  
-@@ -825,6 +1417,17 @@
+@@ -825,6 +1417,17 @@ static void mtk_dsi_bridge_mode_set(struct drm_bridge *bridge,
  	struct mtk_dsi *dsi = bridge_to_dsi(bridge);
  
  	drm_display_mode_to_videomode(adjusted, &dsi->vm);
@@ -3172,7 +3227,7 @@
  }
  
  static void mtk_dsi_bridge_atomic_disable(struct drm_bridge *bridge,
-@@ -832,7 +1435,9 @@
+@@ -832,7 +1435,9 @@ static void mtk_dsi_bridge_atomic_disable(struct drm_bridge *bridge,
  {
  	struct mtk_dsi *dsi = bridge_to_dsi(bridge);
  
@@ -3182,7 +3237,7 @@
  }
  
  static void mtk_dsi_bridge_atomic_enable(struct drm_bridge *bridge,
-@@ -840,10 +1445,10 @@
+@@ -840,10 +1445,10 @@ static void mtk_dsi_bridge_atomic_enable(struct drm_bridge *bridge,
  {
  	struct mtk_dsi *dsi = bridge_to_dsi(bridge);
  
@@ -3197,7 +3252,7 @@
  }
  
  static void mtk_dsi_bridge_atomic_pre_enable(struct drm_bridge *bridge,
-@@ -853,12 +1458,35 @@
+@@ -853,12 +1458,35 @@ static void mtk_dsi_bridge_atomic_pre_enable(struct drm_bridge *bridge,
  	struct drm_device *drm = bridge->dev;
  	int ret;
  
@@ -3236,7 +3291,7 @@
  }
  
  static void mtk_dsi_bridge_atomic_post_disable(struct drm_bridge *bridge,
-@@ -866,7 +1494,17 @@
+@@ -866,7 +1494,17 @@ static void mtk_dsi_bridge_atomic_post_disable(struct drm_bridge *bridge,
  {
  	struct mtk_dsi *dsi = bridge_to_dsi(bridge);
  
@@ -3255,7 +3310,7 @@
  }
  
  static enum drm_mode_status
-@@ -875,14 +1513,45 @@
+@@ -875,14 +1513,45 @@ mtk_dsi_bridge_mode_valid(struct drm_bridge *bridge,
  			  const struct drm_display_mode *mode)
  {
  	struct mtk_dsi *dsi = bridge_to_dsi(bridge);
@@ -3302,7 +3357,7 @@
  
  	return MODE_OK;
  }
-@@ -904,14 +1573,40 @@
+@@ -904,14 +1573,40 @@ void mtk_dsi_ddp_start(struct device *dev)
  {
  	struct mtk_dsi *dsi = dev_get_drvdata(dev);
  
@@ -3343,7 +3398,7 @@
  }
  
  static int mtk_dsi_encoder_init(struct drm_device *drm, struct mtk_dsi *dsi)
-@@ -964,11 +1659,23 @@
+@@ -964,11 +1659,23 @@ static int mtk_dsi_bind(struct device *dev, struct device *master, void *data)
  	struct drm_device *drm = data;
  	struct mtk_dsi *dsi = dev_get_drvdata(dev);
  
@@ -3370,7 +3425,7 @@
  }
  
  static void mtk_dsi_unbind(struct device *dev, struct device *master,
-@@ -976,7 +1683,11 @@
+@@ -976,7 +1683,11 @@ static void mtk_dsi_unbind(struct device *dev, struct device *master,
  {
  	struct mtk_dsi *dsi = dev_get_drvdata(dev);
  
@@ -3383,7 +3438,7 @@
  }
  
  static const struct component_ops mtk_dsi_component_ops = {
-@@ -995,6 +1706,15 @@
+@@ -995,6 +1706,15 @@ static int mtk_dsi_host_attach(struct mipi_dsi_host *host,
  	dsi->lanes = device->lanes;
  	dsi->format = device->format;
  	dsi->mode_flags = device->mode_flags;
@@ -3399,7 +3454,7 @@
  	dsi->next_bridge = devm_drm_of_get_bridge(dev, dev->of_node, 1, 0);
  	if (IS_ERR(dsi->next_bridge)) {
  		ret = PTR_ERR(dsi->next_bridge);
-@@ -1009,10 +1729,13 @@
+@@ -1009,10 +1729,13 @@ static int mtk_dsi_host_attach(struct mipi_dsi_host *host,
  
  	drm_bridge_add(&dsi->bridge);
  
@@ -3414,7 +3469,7 @@
  		return ret;
  	}
  
-@@ -1025,7 +1748,10 @@
+@@ -1025,7 +1748,10 @@ static int mtk_dsi_host_detach(struct mipi_dsi_host *host,
  	struct mtk_dsi *dsi = host_to_dsi(host);
  
  	component_del(host->dev, &mtk_dsi_component_ops);
@@ -3426,7 +3481,7 @@
  	return 0;
  }
  
-@@ -1108,6 +1834,116 @@
+@@ -1108,6 +1834,116 @@ static void mtk_dsi_cmdq(struct mtk_dsi *dsi, const struct mipi_dsi_msg *msg)
  	}
  }
  
@@ -3543,7 +3598,7 @@
  static ssize_t mtk_dsi_host_send_cmd(struct mtk_dsi *dsi,
  				     const struct mipi_dsi_msg *msg, u8 flag)
  {
-@@ -1122,32 +1958,41 @@
+@@ -1122,32 +1958,41 @@ static ssize_t mtk_dsi_host_send_cmd(struct mtk_dsi *dsi,
  		return 0;
  }
  
@@ -3593,7 +3648,7 @@
  	if (ret)
  		goto restore_dsi_mode;
  
-@@ -1185,14 +2030,32 @@
+@@ -1185,14 +2030,32 @@ static ssize_t mtk_dsi_host_transfer(struct mipi_dsi_host *host,
  		 recv_cnt, *((u8 *)(msg->tx_buf)));
  
  restore_dsi_mode:
@@ -3630,7 +3685,7 @@
  static const struct mipi_dsi_host_ops mtk_dsi_ops = {
  	.attach = mtk_dsi_host_attach,
  	.detach = mtk_dsi_host_detach,
-@@ -1203,7 +2066,6 @@
+@@ -1203,7 +2066,6 @@ static int mtk_dsi_probe(struct platform_device *pdev)
  {
  	struct mtk_dsi *dsi;
  	struct device *dev = &pdev->dev;
@@ -3638,7 +3693,7 @@
  	int ret;
  
  	dsi = devm_drm_bridge_alloc(dev, struct mtk_dsi, bridge,
-@@ -1212,6 +2074,8 @@
+@@ -1212,6 +2074,8 @@ static int mtk_dsi_probe(struct platform_device *pdev)
  		return PTR_ERR(dsi);
  
  	dsi->driver_data = of_device_get_match_data(dev);
@@ -3647,7 +3702,7 @@
  
  	dsi->engine_clk = devm_clk_get(dev, "engine");
  	if (IS_ERR(dsi->engine_clk))
-@@ -1236,9 +2100,9 @@
+@@ -1236,9 +2100,9 @@ static int mtk_dsi_probe(struct platform_device *pdev)
  	if (IS_ERR(dsi->phy))
  		return dev_err_probe(dev, PTR_ERR(dsi->phy), "Failed to get MIPI-DPHY\n");
  
@@ -3660,7 +3715,7 @@
  
  	dsi->host.ops = &mtk_dsi_ops;
  	dsi->host.dev = dev;
-@@ -1247,17 +2111,19 @@
+@@ -1247,17 +2111,19 @@ static int mtk_dsi_probe(struct platform_device *pdev)
  
  	platform_set_drvdata(pdev, dsi);
  
@@ -3687,7 +3742,7 @@
  	dsi->bridge.of_node = dev->of_node;
  	dsi->bridge.type = DRM_MODE_CONNECTOR_DSI;
  
-@@ -1310,8 +2176,33 @@
+@@ -1310,8 +2176,33 @@ static const struct mtk_dsi_driver_data mt8188_dsi_driver_data = {
  	.support_per_frame_lp = true,
  };
  
@@ -3721,9 +3776,11 @@
  	{ .compatible = "mediatek,mt8167-dsi", .data = &mt2701_dsi_driver_data },
  	{ .compatible = "mediatek,mt8173-dsi", .data = &mt8173_dsi_driver_data },
  	{ .compatible = "mediatek,mt8183-dsi", .data = &mt8183_dsi_driver_data },
+diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
+index cbdf7b8f7..b924fce12 100644
 --- a/drivers/gpu/drm/panel/Kconfig
 +++ b/drivers/gpu/drm/panel/Kconfig
-@@ -675,6 +675,21 @@
+@@ -675,6 +675,21 @@ config DRM_PANEL_NOVATEK_NT36536
  	  display panels, such as the one found in the LENOVO Legion Y700
  	  Gen4.
  
@@ -3745,9 +3802,11 @@
  config DRM_PANEL_NOVATEK_NT36672A
  	tristate "Novatek NT36672A DSI panel"
  	depends on GPIOLIB
+diff --git a/drivers/gpu/drm/panel/Makefile b/drivers/gpu/drm/panel/Makefile
+index 3b523cf37..167db6939 100644
 --- a/drivers/gpu/drm/panel/Makefile
 +++ b/drivers/gpu/drm/panel/Makefile
-@@ -64,6 +64,8 @@
+@@ -64,6 +64,8 @@ obj-$(CONFIG_DRM_PANEL_NOVATEK_NT35532) += panel-novatek-nt35532.o
  obj-$(CONFIG_DRM_PANEL_NOVATEK_NT35560) += panel-novatek-nt35560.o
  obj-$(CONFIG_DRM_PANEL_NOVATEK_NT35950) += panel-novatek-nt35950.o
  obj-$(CONFIG_DRM_PANEL_NOVATEK_NT36523) += panel-novatek-nt36523.o
@@ -3756,7 +3815,10 @@
  obj-$(CONFIG_DRM_PANEL_NOVATEK_NT36536) += panel-novatek-nt36536.o
  obj-$(CONFIG_DRM_PANEL_NOVATEK_NT36672A) += panel-novatek-nt36672a.o
  obj-$(CONFIG_DRM_PANEL_NOVATEK_NT36672E) += panel-novatek-nt36672e.o
---- a/drivers/gpu/drm/panel/opd-tddi.c
+diff --git a/drivers/gpu/drm/panel/opd-tddi.c b/drivers/gpu/drm/panel/opd-tddi.c
+new file mode 100644
+index 000000000..e1ffc0e71
+--- /dev/null
 +++ b/drivers/gpu/drm/panel/opd-tddi.c
 @@ -0,0 +1,86 @@
 +// SPDX-License-Identifier: GPL-2.0-only
@@ -3845,7 +3907,10 @@
 +MODULE_AUTHOR("OPD2407 bring-up");
 +MODULE_DESCRIPTION("OPD2407 NT36532 TDDI panel + touch");
 +MODULE_LICENSE("GPL");
---- a/drivers/gpu/drm/panel/opd-tddi.h
+diff --git a/drivers/gpu/drm/panel/opd-tddi.h b/drivers/gpu/drm/panel/opd-tddi.h
+new file mode 100644
+index 000000000..488c0c7cb
+--- /dev/null
 +++ b/drivers/gpu/drm/panel/opd-tddi.h
 @@ -0,0 +1,30 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
@@ -3878,6 +3943,9 @@
 +void opd_tddi_touch_stop(void);
 +
 +#endif /* _OPD_TDDI_H */
+diff --git a/drivers/gpu/drm/panel/opd-touch-p1.c b/drivers/gpu/drm/panel/opd-touch-p1.c
+new file mode 100644
+index 000000000..a42a5dcf3
 --- /dev/null
 +++ b/drivers/gpu/drm/panel/opd-touch-p1.c
 @@ -0,0 +1,3966 @@
@@ -7847,6 +7915,9 @@
 +MODULE_AUTHOR("OPD2407 bring-up");
 +MODULE_DESCRIPTION("OPD2407 NT36532: SPI-core firmware download + NVTCapacitive MT-B input (no DT change); P1 adds E3/E4/E5 jump diagnostics");
 +MODULE_LICENSE("GPL");
+diff --git a/drivers/gpu/drm/panel/panel-novatek-nt36532-main.c b/drivers/gpu/drm/panel/panel-novatek-nt36532-main.c
+new file mode 100644
+index 000000000..283b015c9
 --- /dev/null
 +++ b/drivers/gpu/drm/panel/panel-novatek-nt36532-main.c
 @@ -0,0 +1,1356 @@
