@@ -7,17 +7,21 @@
   opdface verify <user>    —— 直接做一次认证，打印结果（调试用）
   opdface status           —— 列出已登记用户
 
-识别链：YuNet 检测 + SFace 128 维特征 + OCEC 睁闭眼分类。活体要求一次
-“先闭后睁”的眨眼；照片/屏幕静止画面无法完成。整个链路只依赖 OpenCV
-（cv2.FaceDetectorYN / cv2.FaceRecognizerSF / dnn），不引入 dlib 绑定。
+识别链：YuNet 检测 + SFace 128 维特征比对。不做活体（2026-12-11 决定：
+眨眼/转头会把认证拉长数秒，抵消“快速解锁”的目的），安全性由 PAM 侧的
+门禁承担——开机首次必须密码、每 72 小时必须重输密码、`sudo` 不挂人脸。
+整个链路只依赖 OpenCV（cv2.FaceDetectorYN / cv2.FaceRecognizerSF），不
+引入 dlib 绑定。
 """
 
 import argparse
 import getpass
 import json
 import os
+import re
 import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -30,18 +34,44 @@ STATE = os.environ.get("OPDFACE_STATE", "/var/lib/opdface")
 SOCKET = os.environ.get("OPDFACE_SOCKET", "/run/opdface/ctl.sock")
 
 
-def _dt_camera_name():
-    """libcamerasrc 的 camera-name 取自内核设备树路径，跟着 DTB 走。
-
-    2026-12-09 起 soc 节点按上游写法叫 /soc（旧 DTB 是 /soc@0），所以按
-    实际存在的那个拼路径，避免镜像与 DTB 版本不同步时前摄直接找不到。
-    """
+def _dt_sensor_node():
+    """前摄在内核设备树里的位置（soc 节点名随 DTB 版本变）。"""
     for path in ("/sys/firmware/devicetree/base/soc",
                  "/sys/firmware/devicetree/base/soc@0"):
         if os.path.isdir(path):
-            return path.replace("/sys/firmware/devicetree", "") + \
+            return path.replace("/sys/firmware/devicetree/base", "") + \
                 "/i2c@11cc1000/camera@21"
-    return "/base/soc/i2c@11cc1000/camera@21"
+    return "/soc/i2c@11cc1000/camera@21"
+
+
+def _libcamera_id(suffix):
+    """按设备树路径后缀问 libcamera 要它实际使用的相机 id。
+
+    libcamera 给平台设备加 `/base` 前缀（`/base/soc/...`），但过去主机
+    侧的 `opd-record` 是手拼的、`opdface` 漏了这个前缀，导致
+    `libcamerasrc camera-name=/soc/...` 永远找不到相机（2026-12-11 定位）。
+    这里直接枚举，前缀怎么变都不会再错。
+    """
+    for tool in ("/usr/bin/cam", "cam"):
+        try:
+            out = subprocess.run([tool, "-l"], capture_output=True,
+                                 text=True, timeout=8).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if "Available cameras" in out:
+            break
+    else:
+        return None
+    for cid in re.findall(r"\((/[^()]*)\)\s*$", out, re.M):
+        if cid.endswith(suffix):
+            return cid
+    return None
+
+
+def _dt_camera_name():
+    """libcamerasrc 的 camera-name 取自内核设备树路径，跟着 DTB 走。"""
+    suffix = _dt_sensor_node()
+    return _libcamera_id(suffix) or "/base" + suffix
 
 
 CAMERA = os.environ.get("OPDFACE_CAMERA") or _dt_camera_name()
@@ -153,6 +183,18 @@ class Camera:
         # driver ioctl, and an unbounded state change would block the PAM
         # request that is waiting for its answer (seen on 2026-12-11: the
         # engine stopped answering for minutes).
+        try:
+            # EOS 先让 libcamera 把在途请求跑完。直接 set_state(NULL) 时
+            # libcamera 0.7.2 会在 PipelineHandler::stop() 里撞上
+            # "queuedRequests_.empty()" 断言并 SIGABRT（2026-12-11 实测，
+            # 崩溃后的残留在流状态还会让下一次开流报 no frame）。
+            bus = self._pipeline.get_bus()
+            self._pipeline.send_event(self._gst.Event.new_eos())
+            bus.timed_pop_filtered(
+                1 * self._gst.SECOND,
+                self._gst.MessageType.EOS | self._gst.MessageType.ERROR)
+        except Exception:
+            pass
         try:
             self._pipeline.set_state(self._gst.State.NULL)
             self._pipeline.get_state(1 * self._gst.SECOND)
