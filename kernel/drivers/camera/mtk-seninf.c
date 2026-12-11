@@ -177,6 +177,9 @@ struct mtk_seninf {
 	struct device *dev;
 	void __iomem *base;
 	void __iomem *ana;
+	/* Mapped window sizes for the debugfs 'reg' file (audit D-01). */
+	u32 len_base;
+	u32 len_ana;
 	struct mtk_seninf_port ports[SENINF_NUM_PORTS];
 	struct clk_bulk_data clks[SENINF_NUM_CLKS];
 	int irq;
@@ -1563,16 +1566,46 @@ static void mtk_seninf_dbg_add(struct mtk_seninf *priv, const char *fmt, ...)
 	priv->dbg_len += n;
 }
 
+/* MAC CSI window inside 'ana-rx', see priv->ports[].mac_csi. */
+#define SENINF_MAC_CSI_OFF	0x15000
+#define SENINF_MAC_CSI_LEN	0x1000
+
+/* Resolve one debug window.  NULL when the space is unknown, unmapped, or
+ * the access would leave the window; *words then holds how many 32-bit
+ * words remain from off to the end of it.
+ */
 static void __iomem *mtk_seninf_dbg_map(struct mtk_seninf *priv, char space,
-					u32 off)
+					u32 off, u32 *words)
 {
-	if (space == 'a' && off < 0x20000)
-		return priv->ana + off;
-	if (space == 'b')
-		return priv->base + off;
-	if (space == 'c')
-		return priv->ports[0].mac_csi + off;
-	return NULL;
+	void __iomem *base = NULL;
+	u32 len = 0;
+
+	switch (space) {
+	case 'a':
+		base = priv->ana;
+		len = priv->len_ana;
+		break;
+	case 'b':
+		base = priv->base;
+		len = priv->len_base;
+		break;
+	case 'c':
+		/* The MAC CSI block sits at +0x15000 inside 'ana-rx'. */
+		if (priv->len_ana > SENINF_MAC_CSI_OFF) {
+			base = priv->ana + SENINF_MAC_CSI_OFF;
+			len = min_t(u32, SENINF_MAC_CSI_LEN,
+				    priv->len_ana - SENINF_MAC_CSI_OFF);
+		}
+		break;
+	}
+
+	if (words)
+		*words = 0;
+	if (!base || !len || off > len - 4)
+		return NULL;
+	if (words)
+		*words = (len - off) / 4;
+	return base + off;
 }
 
 static ssize_t mtk_seninf_reg_write(struct file *file, const char __user *ubuf,
@@ -1581,7 +1614,7 @@ static ssize_t mtk_seninf_reg_write(struct file *file, const char __user *ubuf,
 	struct mtk_seninf *priv = file->private_data;
 	char buf[128], cmd, space;
 	char *p, *tok;
-	u32 off, val, mask, count, i;
+	u32 off, val, mask, count, i, words;
 	void __iomem *addr;
 	int ret;
 
@@ -1620,7 +1653,7 @@ static ssize_t mtk_seninf_reg_write(struct file *file, const char __user *ubuf,
 		return ret;
 	}
 
-	addr = mtk_seninf_dbg_map(priv, space, off);
+	addr = mtk_seninf_dbg_map(priv, space, off, &words);
 	if (!addr) {
 		ret = -EINVAL;
 		goto out;
@@ -1658,6 +1691,8 @@ static ssize_t mtk_seninf_reg_write(struct file *file, const char __user *ubuf,
 	case 'd':
 		if (!p || kstrtou32(skip_spaces(p), 0, &count))
 			goto bad;
+		if (count > words)
+			count = words;
 		if (count > 128)
 			count = 128;
 		for (i = 0; i < count; i++)
@@ -1810,6 +1845,19 @@ static int mtk_seninf_probe(struct platform_device *pdev)
 	priv->ana = devm_platform_ioremap_resource_byname(pdev, "ana-rx");
 	if (IS_ERR(priv->ana))
 		return PTR_ERR(priv->ana);
+
+	/* Window sizes for the 'reg' file (audit D-01). */
+	{
+		struct resource *res;
+
+		res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "base");
+		priv->len_base = res ? (u32)resource_size(res) : 0;
+		res = platform_get_resource_byname(pdev, IORESOURCE_MEM,
+						   "ana-rx");
+		priv->len_ana = res ? (u32)resource_size(res) : 0;
+		dev_info(&pdev->dev, "dbg windows: base %u, ana %u\n",
+			 priv->len_base, priv->len_ana);
+	}
 
 	/*
 	 * Rear camera: CSI port 2 -> SENINF5 -> mux 0 -> cam-mux 8 (CAMSV_B).

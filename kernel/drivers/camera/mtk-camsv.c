@@ -347,6 +347,8 @@ struct mtk_camsv_buf {
 	struct list_head list;
 };
 
+#define MTK_CAMSV_DBG_NSPACE	10	/* debug windows, see mtk_camsv_dbg_space() */
+
 struct mtk_camsv {
 	struct device *dev;
 	void __iomem *base;
@@ -360,6 +362,12 @@ struct mtk_camsv {
 	void __iomem *subcomm;		/* cam sub-common 0, debug only */
 	void __iomem *iommu;		/* disp_iommu, debug only */
 	void __iomem *dispsmi;		/* disp/mdp SMI commons + banks, debug */
+	/* Debug windows and their sizes: the debugfs 'reg' file must refuse
+	 * anything outside them (audit D-01).  A NULL base or a 0 len means
+	 * "not mapped".
+	 */
+	void __iomem *dbg_win[MTK_CAMSV_DBG_NSPACE];
+	u32 dbg_win_len[MTK_CAMSV_DBG_NSPACE];
 	struct clk_bulk_data clks[CAMSV_NUM_CLKS];
 	int irqs[CAMSV_NUM_IRQS];
 	bool irqs_enabled;	/* IRQs unmasked for the current stream */
@@ -1518,6 +1526,15 @@ static struct platform_device *camsv_pdev_by_addr(u32 addr)
 	return pdev;
 }
 
+/* Size of a named DT window of this device; 0 when it is not described. */
+static u32 mtk_camsv_res_len(struct platform_device *pdev, const char *name)
+{
+	struct resource *res;
+
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
+	return res ? (u32)resource_size(res) : 0;
+}
+
 /*
  * Map a physical window that belongs to another device (the SMI larb, the
  * sub-common, the CAMSYS syscon).  Those drivers own their region, so an
@@ -2477,32 +2494,55 @@ static void mtk_camsv_dbg_add(struct mtk_camsv *priv, const char *fmt, ...)
 	priv->dbg_len += n;
 }
 
-static void __iomem *mtk_camsv_dbg_map(struct mtk_camsv *priv, char space,
-				       u32 off)
+/* Index into priv->dbg_win/dbg_win_len; MTK_CAMSV_DBG_NSPACE must stay in
+ * sync with this table and with mtk_camsv_dbg_space().
+ */
+enum {
+	CAMSV_DBG_BASE, CAMSV_DBG_DMA, CAMSV_DBG_SCQ,
+	CAMSV_DBG_INNER_BASE, CAMSV_DBG_INNER_DMA, CAMSV_DBG_INNER_SCQ,
+	CAMSV_DBG_LARB, CAMSV_DBG_SUBCOMM, CAMSV_DBG_IOMMU, CAMSV_DBG_DISPSMI,
+	CAMSV_DBG_NSPACE,
+};
+
+static int mtk_camsv_dbg_space(char space)
 {
 	switch (space) {
-	case 'b':
-		return priv->base + off;
-	case 'd':
-		return priv->dma + off;
-	case 's':
-		return priv->scq + off;
-	case 'i':
-		return priv->inner_base + off;
-	case 'j':
-		return priv->inner_dma + off;
-	case 'k':
-		return priv->inner_scq + off;
-	case 'l':
-		return priv->larb ? priv->larb + off : NULL;
-	case 'm':
-		return priv->subcomm ? priv->subcomm + off : NULL;
-	case 'p':
-		return priv->iommu ? priv->iommu + off : NULL;
-	case 'n':
-		return priv->dispsmi ? priv->dispsmi + off : NULL;
+	case 'b': return CAMSV_DBG_BASE;
+	case 'd': return CAMSV_DBG_DMA;
+	case 's': return CAMSV_DBG_SCQ;
+	case 'i': return CAMSV_DBG_INNER_BASE;
+	case 'j': return CAMSV_DBG_INNER_DMA;
+	case 'k': return CAMSV_DBG_INNER_SCQ;
+	case 'l': return CAMSV_DBG_LARB;
+	case 'm': return CAMSV_DBG_SUBCOMM;
+	case 'p': return CAMSV_DBG_IOMMU;
+	case 'n': return CAMSV_DBG_DISPSMI;
 	}
-	return NULL;
+	return -EINVAL;
+}
+
+/* Resolve one debug window.  Returns NULL when the space is unknown, the
+ * window is unmapped, or the access would leave it; *words then holds how
+ * many 32-bit words remain from off to the end of the window.
+ */
+static void __iomem *mtk_camsv_dbg_map(struct mtk_camsv *priv, char space,
+				       u32 off, u32 *words)
+{
+	void __iomem *base;
+	int idx = mtk_camsv_dbg_space(space);
+	u32 len;
+
+	if (words)
+		*words = 0;
+	if (idx < 0)
+		return NULL;
+	base = priv->dbg_win[idx];
+	len = priv->dbg_win_len[idx];
+	if (!base || !len || off > len - 4)
+		return NULL;
+	if (words)
+		*words = (len - off) / 4;
+	return base + off;
 }
 
 static ssize_t mtk_camsv_reg_write(struct file *file, const char __user *ubuf,
@@ -2511,7 +2551,7 @@ static ssize_t mtk_camsv_reg_write(struct file *file, const char __user *ubuf,
 	struct mtk_camsv *priv = file->private_data;
 	char buf[128], cmd, space;
 	char *p, *tok;
-	u32 off, val, mask, count, i;
+	u32 off, val, mask, count, i, words;
 	void __iomem *addr;
 	int ret;
 
@@ -2548,7 +2588,7 @@ static ssize_t mtk_camsv_reg_write(struct file *file, const char __user *ubuf,
 		return ret;
 	}
 
-	addr = mtk_camsv_dbg_map(priv, space, off);
+	addr = mtk_camsv_dbg_map(priv, space, off, &words);
 	if (!addr) {
 		ret = -EINVAL;
 		goto out;
@@ -2586,6 +2626,8 @@ static ssize_t mtk_camsv_reg_write(struct file *file, const char __user *ubuf,
 	case 'd':
 		if (!p || kstrtou32(skip_spaces(p), 0, &count))
 			goto bad;
+		if (count > words)
+			count = words;
 		if (count > 128)
 			count = 128;
 		for (i = 0; i < count; i++)
@@ -3049,6 +3091,27 @@ static int mtk_camsv_probe(struct platform_device *pdev)
 	 * debug register dump.
 	 */
 	priv->dispsmi = NULL;
+
+	/* Fill the debug window table used by the 'reg' file (audit D-01). */
+	priv->dbg_win[CAMSV_DBG_BASE] = priv->base;
+	priv->dbg_win_len[CAMSV_DBG_BASE] = mtk_camsv_res_len(pdev, "base");
+	priv->dbg_win[CAMSV_DBG_DMA] = priv->dma;
+	priv->dbg_win_len[CAMSV_DBG_DMA] = mtk_camsv_res_len(pdev, "dma");
+	priv->dbg_win[CAMSV_DBG_SCQ] = priv->scq;
+	priv->dbg_win_len[CAMSV_DBG_SCQ] = mtk_camsv_res_len(pdev, "scq");
+	priv->dbg_win[CAMSV_DBG_INNER_BASE] = priv->inner_base;
+	priv->dbg_win_len[CAMSV_DBG_INNER_BASE] = mtk_camsv_res_len(pdev, "inner-base");
+	priv->dbg_win[CAMSV_DBG_INNER_DMA] = priv->inner_dma;
+	priv->dbg_win_len[CAMSV_DBG_INNER_DMA] = mtk_camsv_res_len(pdev, "inner-dma");
+	priv->dbg_win[CAMSV_DBG_INNER_SCQ] = priv->inner_scq;
+	priv->dbg_win_len[CAMSV_DBG_INNER_SCQ] = mtk_camsv_res_len(pdev, "inner-scq");
+	priv->dbg_win[CAMSV_DBG_LARB] = priv->larb;
+	priv->dbg_win_len[CAMSV_DBG_LARB] = priv->larb ? 0x1000 : 0;
+	priv->dbg_win[CAMSV_DBG_SUBCOMM] = priv->subcomm;
+	priv->dbg_win_len[CAMSV_DBG_SUBCOMM] = priv->subcomm ? 0x1000 : 0;
+	priv->dbg_win[CAMSV_DBG_IOMMU] = priv->iommu;
+	priv->dbg_win_len[CAMSV_DBG_IOMMU] = priv->iommu ? 0x1000 : 0;
+	priv->dbg_win[CAMSV_DBG_DISPSMI] = priv->dispsmi;
 
 	if (device_property_read_u32(&pdev->dev, "mediatek,camsv-id",
 				     &priv->camsv_id))
