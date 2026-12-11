@@ -1,12 +1,19 @@
 # 前摄人脸解锁
 
-OPD2407 没有指纹，也没有 TPM。这里用前摄做一套人脸认证，覆盖三个入口：
+OPD2407 没有指纹，也没有 TPM。这里用前摄做一套人脸认证，覆盖两个入口：
 
-> **2026-12-04 状态**：接上 PAM 后实测，前摄刚开流时（camsv `hw step 5: dma_en`、seninf 配好路由之后）出现过一次整机硬复位，发生在 `sudo` 刷脸时。已加 `hi846` 开流防护与 `trace_stream` 阶段日志，并恢复 `/etc/pam.d/{sudo,kde-face,plasmalogin}` 的 `pam_face` 行，边用边观察；若再次复位，ramoops 里会有调用栈（见 `status.md` 的“间歇开流硬复位”）。密码路径始终兜底。
+> **2026-12-11 状态**：安全边界改为“密码为底、人脸为辅”。`sudo` 不再挂人脸（提权必须输密码）；锁屏与登录界面保留人脸，但由模块自行门禁：**开机后第一次解锁必须用密码**，**每 72 小时必须重新输入一次密码**。不引入活体检测——眨眼/转头会把认证拉长数秒，正好抵消“快速解锁”的目的（决定见 `待办-审计-2026-12-11.md` 的 A-02/A-10/A-11）。
+>
+> 同一天上机实测发现前摄当前**不出帧**（CAMSV `Failed to queue buffer: Input/output error`、`still no frame after re-arm`，libcamera `Unable to set format on pad 0/0`），人脸认证因此暂时不可用，密码路径正常。驱动侧问题记在待办 D-17/D-18。
+>
+> 2026-12-04 的整机硬复位（`sudo` 刷脸时 CAMSV `dma_en` 之后）已加 `hi846` 开流防护与 `trace_stream` 阶段日志，之后未再复现。密码路径始终兜底。
 
-- `sudo`（以及任何走 PAM 的提权）；
+覆盖范围：
+
 - KDE 锁屏（kscreenlocker 的 `kde-face`）；
 - 登录界面（plasmalogin）。
+
+`sudo` 与其它提权不再接受人脸：前摄是 RGB、无活体，照片即可骗过，而 sudo 背后是 root。
 
 密钥环暂不在这条链里：`pam_kwallet5` 的实现写死钱包名 `kdewallet`，而这台机器的
 钱包叫 `Default Keyring`，创建时又是空密码（KWallet 自己就会打开），把口令塞进
@@ -71,13 +78,53 @@ sudo opdface set-secret mytianyi
 
 ## PAM 接线
 
-`/etc/pam.d/sudo` 在 `include system-auth` 之前加一行：
+锁屏与登录界面各一行，都是“先人脸、失败落回密码”：
 
 ```text
-auth    sufficient    pam_face.so timeout=6
+# /etc/pam.d/kde-face
+auth       sufficient                  pam_face.so timeout=20 max_age=259200
+auth       include                     system-local-login
+
+# /etc/pam.d/plasmalogin
+auth        sufficient  pam_face.so timeout=15 max_age=259200
+auth        include     system-login
 ```
 
-命中即 sufficient 短路，不再要求密码；没命中、超时或引擎不可用时返回 `PAM_IGNORE`/`PAM_AUTH_ERR`，继续走原来的密码路径，密码永远可用。锁屏的人脸入口是单独的服务 `kde-face`，见下文。
+`sufficient` 只有在模块返回 `PAM_SUCCESS` 时才短路；模块在“门禁不允许”“没登记”“引擎不可用”时返回 `PAM_IGNORE`，于是继续走 `pam_unix`，密码永远可用。
+
+`/etc/pam.d/sudo` 与发行版一致，没有 `pam_face` 行。
+
+## 门禁：开机首次与每 72 小时
+
+门禁状态记录在 `/var/lib/opdface/<user>.auth`（root:root 0600，两行）：
+
+```text
+<boot_id>          # /proc/sys/kernel/random/boot_id，本次启动的标识
+<epoch seconds>    # 最近一次“密码”认证的时间
+```
+
+写入方是 session 阶段的一个小脚本，不是 `pam_face` 自己：
+
+```text
+session optional pam_exec.so quiet /usr/local/sbin/opdface-note-session
+```
+
+为什么要放 session 阶段（`rootfs/overlay/usr/local/sbin/opdface-note-session` 的注释里也写了）：
+
+- session 栈只在认证**已经成功**之后才跑，跑到它就是“密码通过”的证据；
+- `pam_face` 成功时设置 `OPDFACE_METHOD=face`，脚本看到这个变量就什么都不写，所以刷脸**不会**刷新 72 小时计时——否则计时永远不到期，等于没有这条限制；
+- `pam_face` 不能自己刷新计时：它就是“放行者”，自己给自己续期没有意义。
+
+`pam_face` 在认证前读这个文件，按以下顺序判断（`policy_allows()`）：
+
+| 情况 | 结果 | 日志 |
+|---|---|---|
+| 文件不存在 / 不可读 / 属主或权限不对 | 拒绝，落回密码 | `has no password record, failing closed` |
+| `boot_id` 与本次启动不同 | 拒绝，落回密码 | `first unlock of this boot, password required` |
+| 时间戳早于 `max_age`（默认 259200 s） | 拒绝，落回密码 | `password older than N s, password required` |
+| 都通过 | 开摄像头认证 | 命中则 `PAM_SUCCESS`，不命中落回密码 |
+
+`max_age=0` 关闭 72 小时限制，`no_policy` 关闭整条门禁（只用于排障，不要写进 pam.d）。
 
 ### KDE 锁屏的人脸服务
 
@@ -90,9 +137,9 @@ KScreenLocker 6.8 在解锁时会并行拉起三个 PAM 服务：`kde`（密码�
 ### 登录界面
 
 `etc/pam.d/plasmalogin` 在 `auth include system-login` 之前加了一行
-`auth sufficient pam_face.so timeout=10`，所以注销/开机后的登录界面也能刷脸；
-没命中或超时会落回密码，和以前一样。发行版原文件在 `/usr/lib/pam.d/plasmalogin`，
-要撤掉就删掉 `/etc/pam.d/plasmalogin`。
+`auth sufficient pam_face.so timeout=15 max_age=259200`，所以注销/开机后的登录界面也能刷脸；
+没命中、超时或门禁不允许时落回密码。开机后第一次登录必然走密码，因为那之前还没有密码记录。
+发行版原文件在 `/usr/lib/pam.d/plasmalogin`，要撤掉就删掉 `/etc/pam.d/plasmalogin`。
 
 ## fprintd 兼容接口
 
@@ -108,7 +155,9 @@ KScreenLocker 6.8 在解锁时会并行拉起三个 PAM 服务：`kde`（密码�
 
 ## 安全边界
 
-- 这是 RGB 前摄，不是结构光/ToF，也没有活体检测：打印的照片、手机里的照片、对着屏幕播放的本人视频都能骗过它。它只是“免输密码的便利入口”，不能当成强认证；锁屏和 sudo 的 `pam_unix` 兜底必须保留。
+- 这是 RGB 前摄，不是结构光/ToF，也**不做**活体检测（2026-12-11 明确决定）：打印的照片、手机里的照片、对着屏幕播放的本人视频都能骗过它。它只是“免输密码的便利入口”，不能当成强认证。
+- 这个缺口用两条硬约束压住：开机后第一次解锁必须密码（`boot_id` 比对），每 72 小时必须重新输入密码（`max_age`）；`sudo` 不接受人脸。`pam_unix` 兜底必须保留。
+- 认证过程有硬超时：引擎卡死时 `pam_face` 在 `timeout+8` 秒内放弃并落回密码，不会把锁屏卡住；引擎侧还有每个请求的 `SIGALRM` 截止与相机熔断（连续两次开流失败后 60 秒内直接返回“无相机”）。
 - 口令以明文存在 root 0600 文件里，root 被攻破时它和 `/etc/shadow` 一样暴露；这是“无人值守也能解锁钱包”的代价。
 - PAM 栈保留 `pam_unix` 兜底，人脸失败不会把用户锁在门外；`pam_faillock` 的锁定计数目前只统计密码失败。
 - 引擎只在认证请求期间打开摄像头，服务本身不常驻占用设备。

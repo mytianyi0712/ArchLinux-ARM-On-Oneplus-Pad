@@ -202,17 +202,19 @@ systemctl enable --now opd-thermal.service
 
 ## 当前版本基线
 
-- **基线版本**：`r243-dvfsrc-start`（2026-12-06：r238 内核 + DVFSRC/VENC/display ICC DTB + A/B 自动回滚 UEFI FD；内核仍为 `7.3.4`，UEFI FD 为 `10d1b63a…`，BIOS `12/06/2026`）
-- **boot 镜像**：`output/images/boot-r243-dvfsrc-start-a.img` (`3bec60de…`，刷 `boot_a`)、`output/images/boot-r243-dvfsrc-start.img` (`3bec60de…`，刷 `boot_b`；两个变体内容相同，b 槽 FD 不参与启动)
-- **UEFI FD**：`output/images/SILICIUM_UEFI-opd2407-r243-dvfsrc-start.fd` (`10d1b63a…`，2,097,152 B)
-- **内核 Image**：`output/kernel/Image` (`a4db9d22…`，45,591,040 B，两槽相同)
-- **设备树 DTB**：`output/dtb/opd2407-r243-dvfsrc-start.dtb` (`c229f0ee…`，65,495 B)
-- **闪光灯模块**：`output/modules/leds/opd-flash.ko` (`d1f19db2…`，超时 work 死锁已修)
-- **LVTS 模块**：`output/modules/thermal/lvts_thermal.ko` (`fe9dd2d9…`)
-- **回滚基线**：`r240`、`r239`、`r238`、`r237`、`r236`、`r235`、`r224`、`r221`、`r220`
+- **基线版本**：`r251-tcpm-quiet`（2026-12-10：在 r250-dtb-soc 上只换内核，修 tcpm logbuffer 溢出占位符刷日志；DTB 与 r250 逐字节相同；内核 `7.3.4`，UEFI FD 为 r249 `54dad533…`，BIOS 日期 `12/08/2026`）
+- **boot 镜像**：`output/images/boot-r251-tcpm-quiet.img`（`144c6c33…`，设备 a 槽当前内容；b 槽留 `boot-r249-uefi-auditround3.img` = `05e7f912…` 回退）
+- **内核 Image**：`output/kernel/Image`（`7983f722…`，45,591,040 B）
+- **设备树 DTB**：`output/dtb/opd2407-r251-tcpm-quiet.dtb`（`6f587a21…`，65,374 B）
+- **UEFI FD**：`output/images/SILICIUM_UEFI-opd2407-r249-auditround3.fd`（`54dad533…`，2,097,152 B）
+- **Wi-Fi 模块**：`output/modules/wifi/mt7921-common.ko`（`ed697640…`，r252：固件日志转发默认关闭，`mt7921_fwlog` 可运行时打开）
+- **闪光灯模块**：`output/modules/leds/opd-flash.ko`（`d1f19db2…`，超时 work 死锁已修）
+- **回滚基线**：`r250`、`r249`、`r247`、`r246`、`r245`、`r244`、`r243`、`r240`、`r239`、`r238`、`r237`、`r236`、`r235`、`r224`、`r221`、`r220`
 - **审计修复**：显示/触摸、USB-C/PMIC、相机/VDEC、热管理/IOMMU、rootfs 与 WiFi 的 R2/R3 结果见 `审计-代码缺陷.md` §21；r238 闪光灯死锁修复见 §22.10；A/B 自动回滚见 §22.18
 
-`output/SHA256SUMS` 已包含 r243-dvfsrc-start、r242-display-icc、r241-venc-icc、r240-dvfsrc、r239-uefi-ab、r238-flash、r237/r236/r235 与 r224/r221/r220 回滚基线及 VCP/VDEC 产物；`make check` 会校验整份清单、断言 `kernel/Image`/当次 DTB/`lvts_thermal.ko` 都已入清单，并先跑一遍 `check-patches`。
+基线细节与逐项校验值见 [`output/README.md`](output/README.md) 与 [`docs/status.md`](docs/status.md)。
+
+`output/SHA256SUMS` 覆盖全量产物；`make check` 会校验整份清单、断言 `kernel/Image`/当次 DTB/`lvts_thermal.ko` 都已入清单，并先跑一遍 `check-patches`。
 
 发布前还需要一次干净树验证（详见 [`docs/build.md`](docs/build.md) §7）：
 
