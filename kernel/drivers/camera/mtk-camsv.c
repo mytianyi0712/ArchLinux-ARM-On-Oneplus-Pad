@@ -289,18 +289,6 @@ MODULE_PARM_DESC(first_frame_ms, "ms to wait for the first frame before re-armin
 static int buf_skip;
 module_param(buf_skip, int, 0444);
 MODULE_PARM_DESC(buf_skip, "1 = buf_queue returns immediately (feeding-path bisection)");
-/* 1 = step test buffer in physical memory + larb14 port1 IOMMU bypass */
-static int phys_test;
-module_param(phys_test, int, 0444);
-MODULE_PARM_DESC(phys_test, "use a physical step buffer and bypass larb14 port1 IOMMU");
-/*
- * Debug: override the DMA address handed to the step test.  This makes the
- * WDMA write to an arbitrary physical address; it is not writable at runtime
- * and never used outside a deliberate SMMU probe.
- */
-static unsigned long long force_addr;
-module_param(force_addr, ullong, 0444);
-MODULE_PARM_DESC(force_addr, "override the step-test WDMA address (0 = use test_dma)");
 /* Debug: 1 = program FBC0 as 0 instead of enabling the FBC ring */
 static int fbc_off;
 module_param(fbc_off, int, 0444);
@@ -394,7 +382,6 @@ struct mtk_camsv {
 	unsigned int bytesperline;
 	void *test_buf;		/* coherent buffer for the debugfs step test */
 	dma_addr_t test_dma;
-	bool test_phys;		/* test_buf is a physical, IOMMU-bypassed buffer */
 	/* Driver-owned page the WDMA is parked on before the queue is torn
 	 * down, so a frame still in flight cannot land in a buffer that vb2
 	 * frees right after stop_streaming(). */
@@ -2737,28 +2724,14 @@ static ssize_t mtk_camsv_step_write(struct file *file, const char __user *ubuf,
 
 	mutex_lock(&priv->lock);
 	if (!priv->test_buf) {
-		priv->test_phys = !!phys_test;
-		if (priv->test_phys && !priv->dev->parent) {
-			mutex_unlock(&priv->lock);
-			return -ENODEV;
-		}
-		if (priv->test_phys)
-			priv->test_buf = dma_alloc_coherent(priv->dev->parent,
-							    CAMSV_FRAME_SIZE,
-							    &priv->test_dma,
-							    GFP_KERNEL);
-		else
-			priv->test_buf = dma_alloc_coherent(priv->dev,
-							    CAMSV_FRAME_SIZE,
-							    &priv->test_dma,
-							    GFP_KERNEL);
+		priv->test_buf = dma_alloc_coherent(priv->dev, CAMSV_FRAME_SIZE,
+						    &priv->test_dma, GFP_KERNEL);
 		if (!priv->test_buf) {
 			mutex_unlock(&priv->lock);
 			return -ENOMEM;
 		}
-		dev_info(priv->dev, "step test %s buffer: 0x%pad size %u\n",
-			 priv->test_phys ? "PHYS" : "iova", &priv->test_dma,
-			 CAMSV_FRAME_SIZE);
+		dev_info(priv->dev, "step test buffer: 0x%pad size %u\n",
+			 &priv->test_dma, CAMSV_FRAME_SIZE);
 		/* poison so any WDMA write shows up in the dump */
 		memset(priv->test_buf, 0xa5, CAMSV_FRAME_SIZE);
 	}
@@ -2770,23 +2743,8 @@ static ssize_t mtk_camsv_step_write(struct file *file, const char __user *ubuf,
 		return ret;
 	}
 
-	if (priv->test_phys && priv->larb) {
-		u32 v = readl(priv->larb + 0x384);
-
-		writel(v & ~BIT(0), priv->larb + 0x384);
-		wmb();
-		dev_info(priv->dev, "phys_test: larb14 p1 0x%08x -> 0x%08x\n",
-			 v, readl(priv->larb + 0x384));
-	}
-
 	dev_info(priv->dev, "step test %d: start\n", n);
-	if (force_addr) {
-		dev_info(priv->dev, "force_addr: 0x%pad -> 0x%llx\n",
-			 &priv->test_dma, force_addr);
-		ret = mtk_camsv_hw_program(priv, (dma_addr_t)force_addr, n);
-	} else {
-		ret = mtk_camsv_hw_program(priv, priv->test_dma, n);
-	}
+	ret = mtk_camsv_hw_program(priv, priv->test_dma, n);
 	if (ret)
 		dev_err(priv->dev, "step test %d failed: %d\n", n, ret);
 	dev_info(priv->dev, "step test %d: done\n", n);
