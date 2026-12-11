@@ -1,4 +1,3 @@
-d0ed1064d49227ec91954b05cc7eebbd9e0ac77db99eafd3cf09ee36ba234b23  ./README.md
 ff29fea8f0e9282ddbe01f7a3f880534f4b3b7952c4623daee7a9da0b832d6ad  ./arch-initramfs.cpio
 efec29b26694b9548d7bc268342be63fea6f35da1901235cd93feb14a5f36f30  ./dtb/opd2407-r220.dtb
 e2a7410493afb4d4442f4f12af2a3da1d98ba26640d17c0977fdbaf3e4b550c9  ./dtb/opd2407-r221.dtb

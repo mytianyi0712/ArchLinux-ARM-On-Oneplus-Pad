@@ -2,6 +2,10 @@
 output/**
 !output/README.md
 !output/SHA256SUMS
+!output/SHA256SUMS.history
+
+# pam_face selftest binary (make selftest)
+rootfs/src/pam_face/pam_face-selftest
 
 # kernel / firmware build trees
 firmware/mu/

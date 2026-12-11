@@ -44,8 +44,8 @@ tar -xf linux-7.3.4.tar.xz
 3. 将 `CONFIG_INITRAMFS_SOURCE` 指向刚重建的 `build/arch-initramfs.cpio`；
 4. 按 `scripts/patch-order.txt` 的显式顺序打入 `kernel/patches/` 下的全部补丁（当前 01–23，含 `05b`，以清单为准；检测到已应用的补丁会自动跳过，并在内核树写入 `.opd-applied-patches` 戳记，避免二次运行时被后续本地修改干扰）；
 5. 执行 `make ARCH=arm64 LLVM=1 olddefconfig` 并编译 `Image` 与内树模块；
-6. 重新生成设备树：`Image` 复制到 `output/kernel/Image`，DTB 复制到 `output/dtb/opd2407-<RELEASE>.dtb`（`RELEASE` 来自 `scripts/release.txt`，当前 `r243-dvfsrc-start`，可用第二个参数或 `RELEASE=` 覆盖）；
-7. 用 `scripts/update-sums.sh`（或 `make sums`）把本次重建的 `kernel/Image` 与 DTB 写回 `output/SHA256SUMS`。`make check` 只校验不改写，所以过期/被改的产物会直接失败。
+6. 重新生成设备树：`Image` 复制到 `output/kernel/Image`，DTB 复制到 `output/dtb/opd2407-<RELEASE>.dtb`（`RELEASE` 来自 `scripts/release.txt`，当前 `r251-tcpm-quiet`，可用第二个参数或 `RELEASE=` 覆盖；重建旧基线时用 `RELEASE=` 显式传名，不要为此改 `release.txt`——改了会让下一次无参构建覆盖已发布的 DTB 名）；
+7. 用 `scripts/update-sums.sh`（或 `make sums`）把本次重建的 `kernel/Image` 与 DTB 写回 `output/SHA256SUMS`。`make check` 只校验不改写，所以过期/被改的产物会直接失败。清单分两份：`output/SHA256SUMS` 是当前基线，`output/SHA256SUMS.history` 收调试产物与旧基线；两者都会被校验，“产物在盘上但两份清单都没登记”会直接报错。
 
 > **补丁顺序**：不要再用 `for p in kernel/patches/*.patch`。glob 的排序受 locale 影响，在 `zh_CN.UTF-8` 下 `05b-...` 会排在 `05-net-wireless.patch` 之前，而 `05b` 依赖 `05` 用 `/dev/null ->` 新建的 `soc.c/soc.h`，干净树必然失败。唯一事实来源是 `scripts/patch-order.txt`；`make check-patches` 会检查清单与目录一致。`make check-patches TREE=/path/to/clean-7.3.4` 还会在临时 overlay 上按顺序真实回放全部补丁。
 
@@ -184,7 +184,7 @@ python3 patch-dts.py        # 生成 opd2407-frontrear.dts 与 opd2407-frontrear
 # 或在根目录直接执行：make dtb
 ```
 
-`kernel/dts/base/opd2407-r215.dts` 是冻结的基线源文件，`patch-dts.py` 在此基础上以脚本化方式完成前后摄端点配置、CAMSV C（`camsv@1a102000` / larb29）接入、`mdp` IOMMU larb 列表修正（改为 `<0x54 0x55 0x77>`，避免与显示 IOMMU 争抢 larb13/14）、288 MHz 链路频率，以及 3 个 `lvts` 节点、30 个温区与 42 条 cooling-map 的生成。`build-kernel.sh` 会把结果复制为 `output/dtb/opd2407-<RELEASE>.dtb`（`RELEASE` 取自 `scripts/release.txt`，当前 `r243-dvfsrc-start`，或用第二个参数 / `RELEASE=` 指定；`make dtb` 同样使用该变量）。
+`kernel/dts/base/opd2407-r215.dts` 是冻结的基线源文件，`patch-dts.py` 在此基础上以脚本化方式完成前后摄端点配置、CAMSV C（`camsv@1a102000` / larb29）接入、`mdp` IOMMU larb 列表修正（改为 `<0x54 0x55 0x77>`，避免与显示 IOMMU 争抢 larb13/14）、288 MHz 链路频率，以及 3 个 `lvts` 节点、30 个温区与 42 条 cooling-map 的生成。`build-kernel.sh` 会把结果复制为 `output/dtb/opd2407-<RELEASE>.dtb`（`RELEASE` 取自 `scripts/release.txt`，当前 `r251-tcpm-quiet`，或用第二个参数 / `RELEASE=` 指定；`make dtb` 同样使用该变量）。
 
 生成后跑一次校验，再往下走：
 
@@ -226,13 +226,13 @@ initramfs 归档**只能由脚本从 `initramfs/` 生成**，不允许手工改�
 
 ```bash
 ./scripts/pack-boot.sh \
-  --base  output/images/boot-r243-dvfsrc-start.img \
+  --base  output/images/boot-r251-tcpm-quiet.img \
   --image output/kernel/Image \
-  --dtb   output/dtb/opd2407-r243-dvfsrc-start.dtb \
+  --dtb   output/dtb/opd2407-r251-tcpm-quiet.dtb \
   --out   output/images/boot-custom.img
 ```
 
-`base` 决定镜像里保留的 UEFI FD：r243-dvfsrc-start 的两个 boot 变体内容相同，都含新 FD；实际启动的 UEFI FD 来自 a 槽，b 槽里的 FD 不参与启动；更新 UEFI 需写 a 槽（见 `docs/ota.md`）。`pack-boot.sh` 调用 `kernel/dts/mk-boot.py`，将新的 `Image` 与 `DTB` 写入 64 MiB 镜像的固定偏移并更新 `0x700000` 处的 OPDL 描述表，同时校验各区域不会越界：
+`base` 决定镜像里保留的 UEFI FD：r251 的底包内是 r249 FD；实际启动的 UEFI FD 来自 a 槽，b 槽里的 FD 不参与启动；更新 UEFI 需写 a 槽（见 `docs/ota.md`）。`pack-boot.sh` 调用 `kernel/dts/mk-boot.py`，将新的 `Image` 与 `DTB` 写入 64 MiB 镜像的固定偏移并更新 `0x700000` 处的 OPDL 描述表，同时校验各区域不会越界：
 
 ```text
 0x0000000  Android Boot v4 头部 + gzip 压缩的 UEFI FD（从 base 镜像保留）
@@ -276,8 +276,8 @@ python3 -m venv /tmp/venv-mu
 打包完镜像并在设备启动后，可按如下方式核对版本与关键链路：
 
 ```bash
-# 主机侧核对 output/SHA256SUMS（含 r243-dvfsrc-start、r240-dvfsrc、r239-uefi-ab、r238-flash、r237/r236/r235 与 r224/r221/r220 回滚基线及 VCP/VDEC 产物）
-make check                 # sha256sum -c + “重建产物必须已入清单”校验 + check-patches
+# 主机侧核对 output/SHA256SUMS（含 r251、r243-dvfsrc-start、r240-dvfsrc、r239-uefi-ab、r238-flash、r237/r236/r235 与 r224/r221/r220 回滚基线及 VCP/VDEC 产物）
+make check                 # scripts/check-sums.sh --strict + 当前基线三项 --verify + check-patches
 
 # 主机侧确认自建镜像哈希
 sha256sum output/images/boot-custom.img
@@ -289,23 +289,22 @@ dmesg | grep -E '1e810000.iommu: bound|mtk-camsv|larb29'
 cam -l
 ```
 
-当前预编译基线（r243-dvfsrc-start）的 SHA256 校验和：
+当前预编译基线（r251-tcpm-quiet）的 SHA256 校验和：
 
 ```text
-boot-r243-dvfsrc-start.img            3bec60de736f8183409e2dd4d4e2ee9708fdf153d0fca0a5d51b06d371203d67   (boot_b)
-boot-r243-dvfsrc-start-a.img          3bec60de736f8183409e2dd4d4e2ee9708fdf153d0fca0a5d51b06d371203d67   (boot_a)
-SILICIUM_UEFI-opd2407-r243-dvfsrc-start.fd  10d1b63acf815398b36da235071211bb66d2068272f725eb674e2b6142505e7e   (UEFI FD)
-kernel/Image                     a4db9d2264478d49cc8f83b5ab3c926aa5871f1afbc006ae13c9c3ae057a4e62   (45,591,040 B)
-opd2407-r243-dvfsrc-start.dtb         c229f0eef0440fd0a1c3caedadf839ba58c608e514cfa465f4823494027d3c5d   (65,495 B)
+boot-r251-tcpm-quiet.img        144c6c330a3f61f72508761ac9c8c4cc3e623536721dda213bbea5c758c2d731   (a 槽当前)
+SILICIUM_UEFI-opd2407-r249-auditround3.fd  54dad5331f89fd29c304ac887e82212b0aa0c541ea13b107581c5e58621e5614   (UEFI FD)
+kernel/Image                     7983f722b4c18e7710faea2ae9ddfd16b461f17ac1f096eca2fb5668d455056   (45,591,040 B)
+opd2407-r251-tcpm-quiet.dtb      6f587a21c70afd22564b860e94367f2631d42b2163714f969d7c72ef1b3662f1   (65,374 B)
 opd-flash.ko                     d1f19db2bdb28022ff75c972fab0344ac53838da14c5ed981f5b0fcccd6d8c3c
 lvts_thermal.ko                  fe9dd2d965d3af67f11481d002728e20f20d948f308f5455e8a24a543e4a9abc
 boot-r221-thermal.img (回滚)      02298b6f23cbdec9ea618485a2af92cf66e3b973cafdfb1fa1e4e22038435664   (boot_b)
 opd2407-r220.dtb (回滚)           efec29b26694b9548d7bc268342be63fea6f35da1901235cd93feb14a5f36f30
 ```
 
-`output/SHA256SUMS` 已包含 r243-dvfsrc-start、r242-display-icc、r241-venc-icc、r240-dvfsrc、r239-uefi-ab、r238-flash、r237/r236/r235 与 r224/r221/r220 回滚基线及 VCP/VDEC 产物，`make check` 会一起校验。
+`output/SHA256SUMS` 覆盖当前基线与历史产物（r221–r251 回滚基线、实验镜像与 VCP/VDEC），`output/SHA256SUMS.history` 收调试用的 vcp/bench 镜像；`make check` 两份都校验。
 
-> 清单里没有 `images/boot-r222-vcp*.img`、`test/**` 等调试产物；`kernel/Image`、当次 `RELEASE` 的 DTB 与 `lvts_thermal.ko` 现在都在清单中。`build-kernel.sh` 会写回 `kernel/Image` 与 DTB，`make check` 额外断言这三项都在清单中且哈希匹配。
+> `images/boot-r222-vcp*.img`、`dtb/opd244-vdec-opp.dtb`、`test/**` 等调试产物记在 `output/SHA256SUMS.history`（2026-12-11 补齐）；`kernel/Image`、当次 `RELEASE` 的 DTB 与 `lvts_thermal.ko` 在 `SHA256SUMS` 中。`build-kernel.sh` 会写回 `kernel/Image` 与 DTB，`make check` 额外断言这三项都在清单中且哈希匹配。
 
 ### rootfs 覆盖层新增项校验
 

@@ -3,12 +3,12 @@
 # KDIR points at a Linux 7.3.4 source tree.
 KDIR ?= ../linux-7.3.4
 JOBS ?= 12
-# Release tag used to name output/dtb/opd2407-<RELEASE>.dtb (default r221).
+# Release tag used to name output/dtb/opd2407-<RELEASE>.dtb (scripts/release.txt).
 RELEASE ?= $(shell cat scripts/release.txt 2>/dev/null || echo r221)
 # A pristine 7.3.4 tree for `make check-patches TREE=...` (clean-tree replay).
 TREE ?=
 
-.PHONY: help kernel modules initramfs dtb boot sums check check-patches clean-output
+.PHONY: help kernel modules initramfs dtb boot sums check check-patches check-units selftest clean-output
 
 help:
 	@echo "make kernel   KDIR=/path/to/linux-7.3.4 [RELEASE=r221]   build Image + DTB + initramfs"
@@ -17,7 +17,7 @@ help:
 	@echo "make dtb                                                regenerate DTB only"
 	@echo "make boot     BASE=... IMAGE=... DTB=... OUT=...        pack OPDL boot image"
 	@echo "make sums                                               refresh SHA256SUMS for built artifacts"
-	@echo "make check                                              verify output checksums"
+	@echo "make check                                              checksums + units + patch list"
 	@echo "make check-patches [TREE=/path/to/clean-7.3.4]          validate patch series"
 	@echo "make clean-output                                       remove built kernel/modules"
 
@@ -53,12 +53,20 @@ sums:
 # check-patches runs first: a broken series means the shipped sources cannot
 # reproduce these binaries.
 check: check-patches
-	cd output && sha256sum -c SHA256SUMS
+	./scripts/check-sums.sh --strict
+	./scripts/check-units.py -q
 	./scripts/update-sums.sh --verify \
 	    "kernel/Image" "dtb/opd2407-$(RELEASE).dtb" modules/thermal/lvts_thermal.ko
 
 check-patches:
 	./scripts/check-patches.sh $(if $(TREE),--tree "$(TREE)")
+
+check-units:
+	./scripts/check-units.py
+
+# PAM 模块的解析自测：不碰设备，任何主机都能跑
+selftest:
+	$(MAKE) -C rootfs/src/pam_face selftest
 
 clean-output:
 	rm -rf output/kernel output/modules/*/*.ko build
