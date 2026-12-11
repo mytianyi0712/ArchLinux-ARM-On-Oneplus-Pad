@@ -771,7 +771,7 @@ index bc8292232..4ba1b7ed3 100644
 +config VIDEO_MEDIATEK_VCP_DEC
 +	tristate "MediaTek MT6897 VCP stateful decoder"
 +	depends on MTK_VCP && VIDEO_DEV && V4L_MEM2MEM_DRIVERS
-+	depends on MTK_IOMMU && MTK_SMI
++	depends on (MTK_IOMMU || MTK_IOMMU_MT6895) && MTK_SMI
 +	select VIDEOBUF2_VMALLOC
 +	select VIDEOBUF2_DMA_SG
 +	select V4L2_MEM2MEM_DEV

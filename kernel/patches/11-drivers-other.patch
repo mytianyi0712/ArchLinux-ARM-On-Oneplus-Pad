@@ -9793,7 +9793,7 @@ index 5b56b2dcc..9c4202346 100644
 +config MTK_VCP
 +	tristate "MediaTek VCP (video co-processor) support"
 +	depends on ARCH_MEDIATEK || COMPILE_TEST
-+	depends on MTK_IOMMU || COMPILE_TEST
++	depends on MTK_IOMMU || MTK_IOMMU_MT6895 || COMPILE_TEST
 +	help
 +	  Say y here to control the MediaTek VCP, the RISC-V co-processor
 +	  that runs the video codec firmware.  The bootloader owns the
