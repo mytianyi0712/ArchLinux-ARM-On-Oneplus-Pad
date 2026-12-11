@@ -42,12 +42,12 @@ tar -xf linux-7.3.4.tar.xz
 1. 先把 `initramfs/init` 重新打包成 `build/arch-initramfs.cpio`（见 4. 节），并校验归档里的 `init` 与源码 sha256 一致；`build/` 是构建产物目录，已发布基线里的 `output/arch-initramfs.cpio` 不会被改写；
 2. 将 `kernel/config/opd2407-7.3.4.config` 复制为内核目录的 `.config`；
 3. 将 `CONFIG_INITRAMFS_SOURCE` 指向刚重建的 `build/arch-initramfs.cpio`；
-4. 按 `scripts/patch-order.txt` 的显式顺序打入 `kernel/patches/` 下的全部补丁（当前 01–23，含 `05b`，以清单为准；检测到已应用的补丁会自动跳过，并在内核树写入 `.opd-applied-patches` 戳记，避免二次运行时被后续本地修改干扰）；
+4. 按 `scripts/patch-order.txt` 的显式顺序打入 `kernel/patches/` 下的全部补丁（当前 01–23，含 `05b`，以清单为准；检测到已应用的补丁会自动跳过，并在 `build/stamps/<内核树绝对路径哈希>` 记一份幂等戳，避免二次运行时被后续本地修改干扰；戳记不写进内核树，拷贝出去的树不会继承"已打过"的假象）；
 5. 执行 `make ARCH=arm64 LLVM=1 olddefconfig` 并编译 `Image` 与内树模块；
 6. 重新生成设备树：`Image` 复制到 `output/kernel/Image`，DTB 复制到 `output/dtb/opd2407-<RELEASE>.dtb`（`RELEASE` 来自 `scripts/release.txt`，当前 `r251-tcpm-quiet`，可用第二个参数或 `RELEASE=` 覆盖；重建旧基线时用 `RELEASE=` 显式传名，不要为此改 `release.txt`——改了会让下一次无参构建覆盖已发布的 DTB 名）；
 7. 用 `scripts/update-sums.sh`（或 `make sums`）把本次重建的 `kernel/Image` 与 DTB 写回 `output/SHA256SUMS`。`make check` 只校验不改写，所以过期/被改的产物会直接失败。清单分两份：`output/SHA256SUMS` 是当前基线，`output/SHA256SUMS.history` 收调试产物与旧基线；两者都会被校验，“产物在盘上但两份清单都没登记”会直接报错。
 
-> **补丁顺序**：不要再用 `for p in kernel/patches/*.patch`。glob 的排序受 locale 影响，在 `zh_CN.UTF-8` 下 `05b-...` 会排在 `05-net-wireless.patch` 之前，而 `05b` 依赖 `05` 用 `/dev/null ->` 新建的 `soc.c/soc.h`，干净树必然失败。唯一事实来源是 `scripts/patch-order.txt`；`make check-patches` 会检查清单与目录一致。`make check-patches TREE=/path/to/clean-7.3.4` 还会在临时 overlay 上建一个一次性 git 仓库，用 `git am` 按顺序把全系列重放成 25 个 commit，并核对 commit 数与工作区干净。
+> **补丁顺序**：不要再用 `for p in kernel/patches/*.patch`。glob 的排序受 locale 影响，在 `zh_CN.UTF-8` 下 `05b-...` 会排在 `05-net-wireless.patch` 之前，而 `05b` 依赖 `05` 用 `/dev/null ->` 新建的 `soc.c/soc.h`，干净树必然失败。唯一事实来源是 `scripts/patch-order.txt`。补丁建立在更早补丁之上时，行尾用 `# needs: 更早的补丁` 声明；`scripts/check-order-deps.py` 会找出"两个补丁改同一文件却没声明依赖"的情况并报错，把顺序改坏时它直接指出是哪个文件、该补到谁后面。`make check-patches` 会检查清单与目录一致。`make check-patches TREE=/path/to/clean-7.3.4` 还会在临时 overlay 上建一个一次性 git 仓库，用 `git am` 按顺序把全系列重放成 25 个 commit，并核对 commit 数与工作区干净。
 
 ### 可复现构建
 

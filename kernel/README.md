@@ -77,7 +77,7 @@ done < scripts/patch-order.txt
 git -C /path/to/linux-7.3.4 apply -p1 kernel/patches/03-display.patch
 ```
 
-两个脚本分工：`scripts/build-kernel.sh` 按 `patch-order.txt` 逐个 `git apply`（带 `.opd-applied-patches` 幂等戳），`scripts/check-patches.sh` 校验顺序、构建产物、format-patch 形状，并在 `--tree` 下用 `git am` 重放整个系列。
+两个脚本分工：`scripts/build-kernel.sh` 按 `patch-order.txt` 逐个 `git apply`（幂等戳在 `build/stamps/<树路径哈希>`，不写进内核树），`scripts/check-patches.sh` 校验顺序、构建产物、format-patch 形状，并在 `--tree` 下用 `git am` 重放整个系列。
 
 ### 配置说明
 

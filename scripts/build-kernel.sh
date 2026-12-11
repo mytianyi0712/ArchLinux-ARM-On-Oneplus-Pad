@@ -75,9 +75,19 @@ patch_list() {
 # edits (another group's fix, an in-tree rebuild) break it for a patch that is
 # in fact applied, and re-applying then fails halfway.  The stamp makes a
 # second `build-kernel.sh` run on the same tree a no-op.
-STAMP="$KDIR/.opd-applied-patches"
+# The stamp lives outside the kernel tree, keyed by the tree's absolute path
+# (audit C-17): a stamp written inside the tree survives a copy, and then a
+# reverted or partially applied copy would be silently skipped.  A copied tree
+# simply has no stamp and falls back to the reverse dry-run.
+STAMP_DIR="$ROOT/build/stamps"
+mkdir -p "$STAMP_DIR"
+STAMP_KEY="$(cd "$KDIR" && pwd -P | sha256sum | cut -c1-16)"
+STAMP="$STAMP_DIR/$STAMP_KEY"
 stamp_has() { [ -f "$STAMP" ] && grep -qxF "$1" "$STAMP"; }
-stamp_add() { printf '%s\n' "$1" >> "$STAMP"; }
+stamp_add() {
+    [ -f "$STAMP" ] || printf '# %s\n' "$(cd "$KDIR" && pwd -P)" > "$STAMP"
+    printf '%s\n' "$1" >> "$STAMP"
+}
 
 echo "== initramfs =="
 # Always regenerate the embedded archive from initramfs/ so the Image can never

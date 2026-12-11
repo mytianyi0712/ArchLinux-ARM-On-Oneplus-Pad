@@ -56,10 +56,8 @@ else
         diff -u <(printf '%s\n' "$on_disk") <(printf '%s\n' "$in_list") \
             | sed -n '3,$p' | sed 's/^/    /' >&2
     fi
-    lineno() { list | grep -nx "$1" | cut -d: -f1 || true; }
-    a="$(lineno 05-net-wireless.patch)"; b="$(lineno 05b-wifi-calibration-cache.patch)"
-    if [ -n "$a" ] && [ -n "$b" ] && [ "$a" -gt "$b" ]; then
-        bad "05b-wifi-calibration-cache.patch (line $b) is ordered before 05-net-wireless.patch (line $a); 05b needs the soc.c/soc.h that 05 creates"
+    if ! python3 "$ROOT/scripts/check-order-deps.py"; then
+        bad "patch-order.txt dependencies are inconsistent (see above)"
     fi
 fi
 

@@ -52,7 +52,7 @@ index 000000000..f8bc496b6
 +title: MediaTek Functional Clock Controller for MT6897
 +
 +maintainers:
-+  - buntOS contributors <buntos@localhost>
++  - mytianyi0712 <mytianyi0712@users.noreply.github.com>
 +
 +description: |
 +  The clock architecture in MediaTek SoCs is structured like below:
@@ -191,7 +191,7 @@ index 000000000..6a84f67fb
 +title: MediaTek System Clock Controller for MT6897
 +
 +maintainers:
-+  - buntOS contributors <buntos@localhost>
++  - mytianyi0712 <mytianyi0712@users.noreply.github.com>
 +
 +description: |
 +  The clock architecture in MediaTek SoCs is structured like below:
@@ -685,7 +685,7 @@ index 000000000..bb119ae90
 +title: MediaTek MT6897 Pin Controller
 +
 +maintainers:
-+  - buntOS contributors <buntos@localhost>
++  - mytianyi0712 <mytianyi0712@users.noreply.github.com>
 +
 +description:
 +  The MediaTek MT6897 (Dimensity 8300) pin controller is used to control SoC
@@ -942,7 +942,7 @@ index 000000000..ffacaaf6e
 +title: MediaTek MT6368 PMIC Regulators
 +
 +maintainers:
-+  - buntOS contributors <buntos@localhost>
++  - mytianyi0712 <mytianyi0712@users.noreply.github.com>
 +
 +description:
 +  The MT6368 SPMI PMIC provides six BUCK regulators, a BUCK for an RF power
