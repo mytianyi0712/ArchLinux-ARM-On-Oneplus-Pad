@@ -44,7 +44,7 @@ tar -xf linux-7.3.4.tar.xz
 3. 将 `CONFIG_INITRAMFS_SOURCE` 指向刚重建的 `build/arch-initramfs.cpio`；
 4. 按 `scripts/patch-order.txt` 的显式顺序打入 `kernel/patches/` 下的全部补丁（当前 01–23，含 `05b`，以清单为准；检测到已应用的补丁会自动跳过，并在 `build/stamps/<内核树绝对路径哈希>` 记一份幂等戳，避免二次运行时被后续本地修改干扰；戳记不写进内核树，拷贝出去的树不会继承"已打过"的假象）；
 5. 执行 `make ARCH=arm64 LLVM=1 olddefconfig` 并编译 `Image` 与内树模块；
-6. 重新生成设备树：`Image` 复制到 `output/kernel/Image`，DTB 复制到 `output/dtb/opd2407-<RELEASE>.dtb`（`RELEASE` 来自 `scripts/release.txt`，当前 `r251-tcpm-quiet`，可用第二个参数或 `RELEASE=` 覆盖；重建旧基线时用 `RELEASE=` 显式传名，不要为此改 `release.txt`——改了会让下一次无参构建覆盖已发布的 DTB 名）；
+6. 重新生成设备树：`Image` 复制到 `output/kernel/Image`，DTB 复制到 `output/dtb/opd2407-<RELEASE>.dtb`（`RELEASE` 来自 `scripts/release.txt`，当前 `r252-vcp-deps`，可用第二个参数或 `RELEASE=` 覆盖；重建旧基线时用 `RELEASE=` 显式传名，不要为此改 `release.txt`——改了会让下一次无参构建覆盖已发布的 DTB 名）；
 7. 用 `scripts/update-sums.sh`（或 `make sums`）把本次重建的 `kernel/Image` 与 DTB 写回 `output/SHA256SUMS`。`make check` 只校验不改写，所以过期/被改的产物会直接失败。清单分两份：`output/SHA256SUMS` 是当前基线，`output/SHA256SUMS.history` 收调试产物与旧基线；两者都会被校验，“产物在盘上但两份清单都没登记”会直接报错。
 
 > **补丁顺序**：不要再用 `for p in kernel/patches/*.patch`。glob 的排序受 locale 影响，在 `zh_CN.UTF-8` 下 `05b-...` 会排在 `05-net-wireless.patch` 之前，而 `05b` 依赖 `05` 用 `/dev/null ->` 新建的 `soc.c/soc.h`，干净树必然失败。唯一事实来源是 `scripts/patch-order.txt`。补丁建立在更早补丁之上时，行尾用 `# needs: 更早的补丁` 声明；`scripts/check-order-deps.py` 会找出"两个补丁改同一文件却没声明依赖"的情况并报错，把顺序改坏时它直接指出是哪个文件、该补到谁后面。`make check-patches` 会检查清单与目录一致。`make check-patches TREE=/path/to/clean-7.3.4` 还会在临时 overlay 上建一个一次性 git 仓库，用 `git am` 按顺序把全系列重放成 25 个 commit，并核对 commit 数与工作区干净。
@@ -151,12 +151,19 @@ make -C linux-7.3.4 ARCH=arm64 LLVM=1 -j12 Image modules
 
 `CONFIG_MTK_VCP=m` 的三个模块（`mtk_vcp.ko`、`mtk-vcp-vdec.ko`、`mtk-vcp-venc.ko`）属于内树模块，`output/modules/` 里树外那批不含它们。换 `Image` 时只要 `/lib/modules/<release>/` 里还是旧构建的这几个 `.ko`，`17020000.venc` / `16000000.vcodec` 就会停在 `deferred probe pending`，`/dev/video2`、`/dev/video3` 不出现。发布候选必须把 Image 与这些模块作为同一批刷写：
 
+`build-modules.sh` 默认就会产出这份安装包（`--no-install-pkg` 可跳过）：
+
 ```bash
-# 在构建树里装到 staging 目录，再同步到设备
-make -C linux-7.3.4 ARCH=arm64 LLVM=1 INSTALL_MOD_PATH=/tmp/modroot modules_install
-rsync -a --delete /tmp/modroot/lib/modules/7.3.4/ root@<device>:/lib/modules/7.3.4/
-ssh root@<device> depmod 7.3.4
+./scripts/build-modules.sh /path/to/linux-7.3.4
+# -> output/modules/install/modules-<release>.tar
+#    modules_install + INSTALL_MOD_STRIP=1，含 modules.builtin / modules.order
+
+# 设备端整树替换，再 depmod
+tar -xf modules-7.3.4.tar -C /
+depmod 7.3.4
 ```
+
+脚本会核对包里确实有 `modules.builtin`、`modules.order` 与 `mtk_vcp.ko`，缺任何一项就失败——这三种文件正是一次手工 `cp` 最容易漏掉的。
 
 两个容易踩的坑（`f6e1ba6` 修的就是这两个）：
 
@@ -237,7 +244,7 @@ python3 patch-dts.py        # 生成 opd2407-frontrear.dts 与 opd2407-frontrear
 # 或在根目录直接执行：make dtb
 ```
 
-`kernel/dts/base/opd2407-r215.dts` 是冻结的基线源文件，`patch-dts.py` 在此基础上以脚本化方式完成前后摄端点配置、CAMSV C（`camsv@1a102000` / larb29）接入、`mdp` IOMMU larb 列表修正（改为 `<0x54 0x55 0x77>`，避免与显示 IOMMU 争抢 larb13/14）、288 MHz 链路频率，以及 3 个 `lvts` 节点、30 个温区与 42 条 cooling-map 的生成。`build-kernel.sh` 会把结果复制为 `output/dtb/opd2407-<RELEASE>.dtb`（`RELEASE` 取自 `scripts/release.txt`，当前 `r251-tcpm-quiet`，或用第二个参数 / `RELEASE=` 指定；`make dtb` 同样使用该变量）。
+`kernel/dts/base/opd2407-r215.dts` 是冻结的基线源文件，`patch-dts.py` 在此基础上以脚本化方式完成前后摄端点配置、CAMSV C（`camsv@1a102000` / larb29）接入、`mdp` IOMMU larb 列表修正（改为 `<0x54 0x55 0x77>`，避免与显示 IOMMU 争抢 larb13/14）、288 MHz 链路频率，以及 3 个 `lvts` 节点、30 个温区与 42 条 cooling-map 的生成。`build-kernel.sh` 会把结果复制为 `output/dtb/opd2407-<RELEASE>.dtb`（`RELEASE` 取自 `scripts/release.txt`，当前 `r252-vcp-deps`，或用第二个参数 / `RELEASE=` 指定；`make dtb` 同样使用该变量）。
 
 生成后跑一次校验，再往下走：
 
@@ -279,13 +286,13 @@ initramfs 归档**只能由脚本从 `initramfs/` 生成**，不允许手工改�
 
 ```bash
 ./scripts/pack-boot.sh \
-  --base  output/images/boot-r251-tcpm-quiet.img \
+  --base  output/images/boot-r252-vcp-deps.img \
   --image output/kernel/Image \
-  --dtb   output/dtb/opd2407-r251-tcpm-quiet.dtb \
+  --dtb   output/dtb/opd2407-r252-vcp-deps.dtb \
   --out   output/images/boot-custom.img
 ```
 
-`base` 决定镜像里保留的 UEFI FD：r251 的底包内是 r249 FD；实际启动的 UEFI FD 来自 a 槽，b 槽里的 FD 不参与启动；更新 UEFI 需写 a 槽（见 `docs/ota.md`）。`pack-boot.sh` 调用 `kernel/dts/mk-boot.py`，将新的 `Image` 与 `DTB` 写入 64 MiB 镜像的固定偏移并更新 `0x700000` 处的 OPDL 描述表，同时校验各区域不会越界：
+`base` 决定镜像里保留的 UEFI FD：r252 的底包内是 r249 FD；实际启动的 UEFI FD 来自 a 槽，b 槽里的 FD 不参与启动；更新 UEFI 需写 a 槽（见 `docs/ota.md`）。`pack-boot.sh` 调用 `kernel/dts/mk-boot.py`，将新的 `Image` 与 `DTB` 写入 64 MiB 镜像的固定偏移并更新 `0x700000` 处的 OPDL 描述表，同时校验各区域不会越界：
 
 ```text
 0x0000000  Android Boot v4 头部 + gzip 压缩的 UEFI FD（从 base 镜像保留）
@@ -329,7 +336,7 @@ python3 -m venv /tmp/venv-mu
 打包完镜像并在设备启动后，可按如下方式核对版本与关键链路：
 
 ```bash
-# 主机侧核对 output/SHA256SUMS（含 r251、r243-dvfsrc-start、r240-dvfsrc、r239-uefi-ab、r238-flash、r237/r236/r235 与 r224/r221/r220 回滚基线及 VCP/VDEC 产物）
+# 主机侧核对 output/SHA256SUMS（含 r252、r251、r243-dvfsrc-start、r240-dvfsrc、r239-uefi-ab、r238-flash、r237/r236/r235 与 r224/r221/r220 回滚基线及 VCP/VDEC 产物）
 make check                 # scripts/check-sums.sh --strict + 当前基线三项 --verify + check-patches
 
 # 主机侧确认自建镜像哈希
@@ -342,20 +349,21 @@ dmesg | grep -E '1e810000.iommu: bound|mtk-camsv|larb29'
 cam -l
 ```
 
-当前预编译基线（r251-tcpm-quiet）的 SHA256 校验和：
+当前预编译基线（r252-vcp-deps）的 SHA256 校验和：
 
 ```text
-boot-r251-tcpm-quiet.img        144c6c330a3f61f72508761ac9c8c4cc3e623536721dda213bbea5c758c2d731   (a 槽当前)
+boot-r252-vcp-deps.img          2d0c5fb3d4f56d87de1b66b8d79c9cfe6e40963fb92678c97ac13ec5b21570dd   (两槽同用)
 SILICIUM_UEFI-opd2407-r249-auditround3.fd  54dad5331f89fd29c304ac887e82212b0aa0c541ea13b107581c5e58621e5614   (UEFI FD)
-kernel/Image                     7983f722b4c18e7710faea2ae9ddfd16b461f17ac1f096eca2fb5668d455056   (45,591,040 B)
-opd2407-r251-tcpm-quiet.dtb      6f587a21c70afd22564b860e94367f2631d42b2163714f969d7c72ef1b3662f1   (65,374 B)
+kernel/Image                     235a425f37a66cfbb55cc406d7b85f42b64720b61edc9e5f14c506aa728af200   (45,525,504 B)
+opd2407-r252-vcp-deps.dtb        6f587a21c70afd22564b860e94367f2631d42b2163714f969d7c72ef1b3662f1   (65,374 B)
+modules-7.3.4.tar                361cedf27e0f2944f36c43132ee12629e74641857ece747abc5b0a609eff431c   (92,057,600 B，与 Image 同批)
 opd-flash.ko                     d1f19db2bdb28022ff75c972fab0344ac53838da14c5ed981f5b0fcccd6d8c3c
 lvts_thermal.ko                  fe9dd2d965d3af67f11481d002728e20f20d948f308f5455e8a24a543e4a9abc
 boot-r221-thermal.img (回滚)      02298b6f23cbdec9ea618485a2af92cf66e3b973cafdfb1fa1e4e22038435664   (boot_b)
 opd2407-r220.dtb (回滚)           efec29b26694b9548d7bc268342be63fea6f35da1901235cd93feb14a5f36f30
 ```
 
-`output/SHA256SUMS` 覆盖当前基线与历史产物（r221–r251 回滚基线、实验镜像与 VCP/VDEC），`output/SHA256SUMS.history` 收调试用的 vcp/bench 镜像；`make check` 两份都校验。
+`output/SHA256SUMS` 覆盖当前基线与历史产物（r221–r252 回滚基线、实验镜像与 VCP/VDEC），`output/SHA256SUMS.history` 收调试用的 vcp/bench 镜像；`make check` 两份都校验。
 
 > `images/boot-r222-vcp*.img`、`dtb/opd244-vdec-opp.dtb`、`test/**` 等调试产物记在 `output/SHA256SUMS.history`（2026-12-11 补齐）；`kernel/Image`、当次 `RELEASE` 的 DTB 与 `lvts_thermal.ko` 在 `SHA256SUMS` 中。`build-kernel.sh` 会写回 `kernel/Image` 与 DTB，`make check` 额外断言这三项都在清单中且哈希匹配。
 
@@ -385,7 +393,7 @@ kscreen-doctor -o
 make check-patches TREE=/path/to/clean-7.3.4
 
 # 2) 用干净树完整编一遍，再对比产物
-make kernel KDIR=/path/to/clean-7.3.4 RELEASE=r251-tcpm-quiet
+make kernel KDIR=/path/to/clean-7.3.4 RELEASE=r252-vcp-deps
 make modules KDIR=/path/to/clean-7.3.4
 make check
 ```

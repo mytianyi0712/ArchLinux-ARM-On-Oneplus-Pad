@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the out-of-tree OPD2407 modules against a prepared kernel tree.
 #
-# Usage: ./scripts/build-modules.sh /path/to/linux-7.3.4 [--lenient]
+# Usage: ./scripts/build-modules.sh /path/to/linux-7.3.4 [--lenient] [--no-install-pkg]
 #
 # The kernel tree must already be configured for OPD2407 and built through
 # `make modules` (build-kernel.sh does this).  `make modules_prepare` alone is
@@ -30,7 +30,14 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 KDIR="${1:-}"
 LENIENT=0
-[ "${2:-}" = "--lenient" ] && LENIENT=1
+NOPKG=0
+for arg in "${@:2}"; do
+    case "$arg" in
+        --lenient) LENIENT=1 ;;
+        --no-install-pkg) NOPKG=1 ;;
+        *) echo "usage: $0 /path/to/linux-7.3.4 [--lenient] [--no-install-pkg]" >&2; exit 2 ;;
+    esac
+done
 [ "${MODULES_LENIENT:-0}" = 1 ] && LENIENT=1
 
 if [ -z "$KDIR" ] || [ ! -f "$KDIR/Makefile" ]; then
@@ -386,6 +393,36 @@ if [ "$fail" = 0 ]; then
         done < <(declared_ko "$ROOT/kernel/drivers/$d/Makefile")
     done
     [ "${#rels[@]}" -gt 0 ] && "$ROOT/scripts/update-sums.sh" "${rels[@]}" >/dev/null
+fi
+
+# Publish an installable /lib/modules tree (audit D-19).  The Image and the
+# in-tree modules are one release unit: flashing an Image without these leaves
+# VENC/VDEC in -EPROBE_DEFER and /dev/video2,3 missing.  `modules_install`
+# also carries modules.builtin / modules.order, which a hand-copied directory
+# lacks and depmod warns about.
+if [ "$fail" = 0 ] && [ "$NOPKG" = 0 ]; then
+    rel="${KREL:-$(make -s -C "$KDIR" ARCH=arm64 LLVM=1 kernelrelease)}"
+    stage="$ROOT/build/modules-root"
+    rm -rf "$stage"
+    mkdir -p "$stage"
+    echo "== install package (modules_install -> output/modules/install) =="
+    make -C "$KDIR" ARCH=arm64 LLVM=1 INSTALL_MOD_PATH="$stage" \
+        INSTALL_MOD_STRIP=1 modules_install >/dev/null || fail=1
+    pkg="$ROOT/output/modules/install/modules-$rel.tar"
+    if [ "$fail" = 0 ]; then
+        mkdir -p "$(dirname "$pkg")"
+        tar -C "$stage/lib/modules" -cf "$pkg" "$rel" || fail=1
+        for f in modules.builtin modules.order kernel/drivers/remoteproc/mtk_vcp.ko; do
+            tar -tf "$pkg" "$rel/$f" >/dev/null 2>&1 || {
+                echo "error: $pkg lacks $rel/$f" >&2
+                fail=1
+            }
+        done
+    fi
+    if [ "$fail" = 0 ]; then
+        "$ROOT/scripts/update-sums.sh" "modules/install/modules-$rel.tar" >/dev/null \
+            && echo "  $(du -h "$pkg" | cut -f1)\t$pkg (recorded in output/SHA256SUMS)"
+    fi
 fi
 
 [ "$fail" = 0 ] || { echo "build-modules: FAILED" >&2; exit 1; }

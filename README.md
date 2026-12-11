@@ -136,13 +136,13 @@ make modules KDIR=/path/to/linux-7.3.4
 
 ```bash
 ./scripts/pack-boot.sh \
-  --base  output/images/boot-r251-tcpm-quiet.img \
+  --base  output/images/boot-r252-vcp-deps.img \
   --image output/kernel/Image \
-  --dtb   output/dtb/opd2407-r251-tcpm-quiet.dtb \
+  --dtb   output/dtb/opd2407-r252-vcp-deps.dtb \
   --out   output/images/boot-custom.img
 ```
 
-打包只替换 `Image` 与 `DTB`，`base` 镜像中保留的 UEFI FD 原样带入；r251 只有一个 boot 镜像（不再分 `-a` 变体），两槽写同一个文件即可；实际启动的 UEFI FD 仍只来自 a 槽。
+打包只替换 `Image` 与 `DTB`，`base` 镜像中保留的 UEFI FD 原样带入；r252 只有一个 boot 镜像（不再分 `-a` 变体），两槽写同一个文件即可；实际启动的 UEFI FD 仍只来自 a 槽。
 
 64 MiB `boot` 镜像采用如下固定布局：
 
@@ -184,9 +184,9 @@ systemctl enable --now opd-thermal.service
 在确认已完成原厂分区备份、校验过镜像 SHA256，且设备已进入 `fastboot` 模式后执行：
 
 ```bash
-./scripts/flash-boot.sh output/images/boot-r251-tcpm-quiet.img b   # 当前 a 运行
+./scripts/flash-boot.sh output/images/boot-r252-vcp-deps.img b   # 当前 a 运行
 fastboot reboot
-./scripts/flash-boot.sh output/images/boot-r251-tcpm-quiet.img a
+./scripts/flash-boot.sh output/images/boot-r252-vcp-deps.img a
 ```
 
 > **注意**：请勿执行 `fastboot reboot recovery`，也不要在没有串口或 UMS 等应急通道的情况下直接改写 `misc` 分区。具体原因请参见 [`docs/install.md`](docs/install.md)。
@@ -203,10 +203,11 @@ fastboot reboot
 
 ## 当前版本基线
 
-- **基线版本**：`r251-tcpm-quiet`（2026-12-10：在 r250-dtb-soc 上只换内核，修 tcpm logbuffer 溢出占位符刷日志；DTB 与 r250 逐字节相同；内核 `7.3.4`，UEFI FD 为 r249 `54dad533…`，BIOS 日期 `12/08/2026`）
-- **boot 镜像**：`output/images/boot-r251-tcpm-quiet.img`（`144c6c33…`，设备 a 槽当前内容；b 槽留 `boot-r249-uefi-auditround3.img` = `05e7f912…` 回退）
-- **内核 Image**：`output/kernel/Image`（`7983f722…`，45,591,040 B）
-- **设备树 DTB**：`output/dtb/opd2407-r251-tcpm-quiet.dtb`（`6f587a21…`，65,374 B）
+- **基线版本**：`r252-vcp-deps`（2026-12-11：修 `MTK_VCP` 的 Kconfig 依赖只认 `MTK_IOMMU`、以及 `MTK_IOMMU_MT6895=m` 的 `select MTK_SMI` 把 SMI 压成 `=m` 两处问题；`MTK_IOMMU_MT6895` 改内建，VCP 三件套恢复 `=m`；DTB 与 r251 逐字节相同；内核 `7.3.4`，UEFI FD 为 r249 `54dad533…`）
+- **boot 镜像**：`output/images/boot-r252-vcp-deps.img`（`2d0c5fb3…`，两槽同文件；r251 `boot-r251-tcpm-quiet.img` = `144c6c33…` 仍是可用回退）
+- **内核 Image**：`output/kernel/Image`（`235a425f…`，45,525,504 B）
+- **设备树 DTB**：`output/dtb/opd2407-r252-vcp-deps.dtb`（`6f587a21…`，65,374 B，与 r251 逐字节相同）
+- **内树模块安装包**：`output/modules/install/modules-7.3.4.tar`（`361cedf2…`，92,057,600 B，`modules_install` + strip，换 Image 必须同批）
 - **UEFI FD**：`output/images/SILICIUM_UEFI-opd2407-r249-auditround3.fd`（`54dad533…`，2,097,152 B）
 - **Wi-Fi 模块**：`output/modules/wifi/mt7921-common.ko`（`ed697640…`，r252：固件日志转发默认关闭，`mt7921_fwlog` 可运行时打开）
 - **闪光灯模块**：`output/modules/leds/opd-flash.ko`（`d1f19db2…`，超时 work 死锁已修）

@@ -55,10 +55,11 @@ boot_a boot_b vbmeta_a vbmeta_b init_boot_a init_boot_b dtbo_a dtbo_b misc boot_
 当前基线版本的预编译产物位于 `output/images/` 与 `output/dtb/`：
 
 ```text
-output/images/boot-r251-tcpm-quiet.img         # 完整 boot 镜像（64 MiB，内嵌 r249 UEFI FD）
+output/images/boot-r252-vcp-deps.img           # 完整 boot 镜像（64 MiB，内嵌 r249 UEFI FD）
 output/images/SILICIUM_UEFI-opd2407-r249-auditround3.fd   # UEFI FD（2 MiB），与 boot 镜像里的一致
 output/kernel/Image                            # 内核 Image（两槽相同）
-output/dtb/opd2407-r251-tcpm-quiet.dtb         # 设备树 DTB（与 r250 逐字节相同）
+output/dtb/opd2407-r252-vcp-deps.dtb           # 设备树 DTB（与 r251 逐字节相同）
+output/modules/install/modules-7.3.4.tar       # 内树模块安装包（92 MB，换 Image 必须同批）
 output/modules/leds/opd-flash.ko               # PWM 闪光灯（LED flash class + V4L2 flash）
 output/modules/thermal/lvts_thermal.ko         # LVTS 模块（需另装到 /lib/modules/7.3.4/extra/thermal）
 output/modules/sensors/opd-sensors.ko          # BMI3xy IMU + STK37660 ALS（装到 /lib/modules/7.3.4/extra/）
@@ -67,16 +68,17 @@ output/modules/sensors/opd-sensors.ko          # BMI3xy IMU + STK37660 ALS（装
 如需从源码自行构建，请先参考 [`build.md`](build.md)。刷机前核对两个 boot 变体的校验和：
 
 ```bash
-sha256sum output/images/boot-r251-tcpm-quiet.img output/kernel/Image \
-          output/dtb/opd2407-r251-tcpm-quiet.dtb
-# 144c6c330a3f61f72508761ac9c8c4cc3e623536721dda213bbea5c758c2d731  boot-r251-tcpm-quiet.img
-# 7983f722b4c18e7710faea2ae9ddfd16b4617f17ac1f096eca2fb5668d455056  output/kernel/Image
-# 6f587a21c70afd22564b860e94367f2631d42b2163714f969d7c72ef1b3662f1  opd2407-r251-tcpm-quiet.dtb
+sha256sum output/images/boot-r252-vcp-deps.img output/kernel/Image \
+          output/dtb/opd2407-r252-vcp-deps.dtb
+# 2d0c5fb3d4f56d87de1b66b8d79c9cfe6e40963fb92678c97ac13ec5b21570dd  boot-r252-vcp-deps.img
+# 235a425f37a66cfbb55cc406d7b85f42b64720b61edc9e5f14c506aa728af200  output/kernel/Image
+# 6f587a21c70afd22564b860e94367f2631d42b2163714f969d7c72ef1b3662f1  opd2407-r252-vcp-deps.dtb
 ```
 
-> 当前基线是 r251-tcpm-quiet：Image 是 2026-12-11 的源码 + tcpm 日志修复，DTB 与 r250 逐字节相同，UEFI FD 仍是
-> r249-auditround3。r251 只有一个 boot 镜像（不再分 `-a` 变体，`flash-boot.sh` 按槽位写同一文件即可）；实际启动的
-> UEFI FD 来自 a 槽。r250/r249/r248/r247/r246/r245/r244/r243 及更早镜像保留在 `output/images/` 作为回滚。
+> 当前基线是 r252-vcp-deps：只改 Kconfig（`MTK_VCP` 依赖接受 `MTK_IOMMU_MT6895`、后者改内建），DTB 与 r251 逐字节相同，
+> UEFI FD 仍是 r249-auditround3。r252 只有一个 boot 镜像（不再分 `-a` 变体，`flash-boot.sh` 按槽位写同一文件即可）；
+> 实际启动的 UEFI FD 来自 a 槽。换 Image 时 `/lib/modules` 必须同批更新（`modules-7.3.4.tar` 解包 + `depmod`），否则
+> VENC/VDEC 会停在 `deferred probe`。r251/r250/r249 及更早镜像保留在 `output/images/` 作为回滚。
 
 ---
 
@@ -111,9 +113,9 @@ fastboot --disable-verity --disable-verification flash vbmeta_a ~/opd2407-backup
 `flash-boot.sh` 会先读 `fastboot getvar current-slot`，**拒绝改写正在运行的槽**（与设备侧 `opd-ota` 要求 `--force` 同一理由：改写运行中的槽没有 A/B 兜底）——真的需要时设 `OPD_FORCE_ACTIVE=1`。常规做法是「写非活动槽 → 重启进新槽 → 再写另一槽」：
 
 ```bash
-./scripts/flash-boot.sh output/images/boot-r251-tcpm-quiet.img b   # 当前 a 运行
+./scripts/flash-boot.sh output/images/boot-r252-vcp-deps.img b   # 当前 a 运行
 fastboot reboot
-./scripts/flash-boot.sh output/images/boot-r251-tcpm-quiet.img a
+./scripts/flash-boot.sh output/images/boot-r252-vcp-deps.img a
 fastboot reboot
 ```
 

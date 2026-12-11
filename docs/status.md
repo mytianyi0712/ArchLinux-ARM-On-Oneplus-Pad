@@ -1,15 +1,16 @@
 # 硬件支持状态
 
-> **2026-12-10 更新**：设备 a 槽当前运行 `boot-r251-tcpm-quiet.img`（`144c6c33…`）＝ r245 内核
-> 源码 + tcpm 日志修复（Image `7983f722…`）+ **r251 DTB**（`6f587a21…`，65,374 B，与 r250 逐字节相同）
-> + r249 UEFI FD `54dad533…`；b 槽仍是 r249 镜像 `05e7f912…`，可回退。r251 只改 `_tcpm_log()`：
-> logbuffer 写满后不再把 `overflow` 占位符写进内核日志，上机 `dmesg | grep -c 'tcpm: overflow'` = 0。
-> 同日 r252 把 `mt7921` 固件日志转发默认关闭（`mt7921-common.ko` = `ed697640…`）。r250 的 DTB 把 soc
-> 节点从 `/soc@0` 改成上游写法的 `/soc` 并补 40 位 `dma-ranges`，另修 12 项 unit address / reg / cells
-> 错误，上机后背光、两路 camsv、前摄录制均已复验；逐条对照见 `kernel/dts/DTB-结构分析.md`。
+> **2026-12-11 更新**：新基线 `r252-vcp-deps`（Image `235a425f…`，45,525,504 B；DTB `6f587a21…`
+> 与 r251 逐字节相同；boot `2d0c5fb3…`；UEFI FD 仍为 r249 `54dad533…`）。相对 r251 只动 Kconfig：
+> `MTK_VCP` / `VIDEO_MEDIATEK_VCP_DEC` 的依赖改为接受 `MTK_IOMMU_MT6895`（原来只认 `MTK_IOMMU`，
+> 关掉上游 IOMMU 后整串 VCP 配置被 `olddefconfig` 静默丢弃），`MTK_IOMMU_MT6895` 改内建（它 `select
+> MTK_SMI`，取 `=m` 会把 SMI 压成 `=m`，设备没有 `mtk-smi.ko`，`mtk_vcp` 永久 `-EPROBE_DEFER`）。
+> b 槽实测 `/dev/video0-3` 齐全、0 条 deferred probe，1080p/4K 硬解可见区与软解逐字节一致。
+> 换 Image 必须同批更新 `/lib/modules`（`output/modules/install/modules-7.3.4.tar`），否则 VENC/VDEC
+> 不注册。r251 仍是可用回退（`144c6c33…`，保留 `_tcpm_log()` 溢出修复）。
 
-本文档记录当前基线版本（**r251-tcpm-quiet**，2026-12-10：Linux 7.3.4 r245 内核源码 + tcpm 日志修复
-+ r250 结构重建 DTB + r249 UEFI FD；UEFI FD `54dad533…`、BIOS 日期 `12/08/2026`）在 OPD2407 上的
+本文档记录当前基线版本（**r252-vcp-deps**，2026-12-11：Linux 7.3.4 r245 内核源码 + VCP Kconfig 依赖修复
++ r251 DTB（结构同 r250）+ r249 UEFI FD；UEFI FD `54dad533…`、BIOS 日期 `12/08/2026`）在 OPD2407 上的
 各子系统支持情况、核心验证结论以及已知遗留问题。回滚基线 r250/r249/r247/r246/r245/r244 及更早镜像
 仍在 `output/images/`，清单见 `output/README.md` 与 `output/SHA256SUMS`。
 
@@ -52,11 +53,12 @@
 
 | 文件 | SHA256 |
 |---|---|
-| `output/images/boot-r251-tcpm-quiet.img`（a 槽当前，刷 `boot_a`） | `144c6c330a3f61f72508761ac9c8c4cc3e623536721dda213bbea5c758c2d731` |
-| `output/images/boot-r249-uefi-auditround3.img`（b 槽回退） | `05e7f912…`（完整值见 `output/SHA256SUMS`） |
+| `output/images/boot-r252-vcp-deps.img`（两槽同用） | `2d0c5fb3d4f56d87de1b66b8d79c9cfe6e40963fb92678c97ac13ec5b21570dd` |
+| `output/images/boot-r251-tcpm-quiet.img`（回退） | `144c6c330a3f61f72508761ac9c8c4cc3e623536721dda213bbea5c758c2d731` |
 | `output/images/SILICIUM_UEFI-opd2407-r249-auditround3.fd` | `54dad5331f89fd29c304ac887e82212b0aa0c541ea13b107581c5e58621e5614` |
-| `output/kernel/Image` | `7983f722b4c18e7710faea2ae9ddfd16b461f17ac1f096eca2fb5668d455056` |
-| `output/dtb/opd2407-r251-tcpm-quiet.dtb` | `6f587a21c70afd22564b860e94367f2631d42b2163714f969d7c72ef1b3662f1` |
+| `output/kernel/Image` | `235a425f37a66cfbb55cc406d7b85f42b64720b61edc9e5f14c506aa728af200` |
+| `output/dtb/opd2407-r252-vcp-deps.dtb` | `6f587a21c70afd22564b860e94367f2631d42b2163714f969d7c72ef1b3662f1` |
+| `output/modules/install/modules-7.3.4.tar` | `361cedf27e0f2944f36c43132ee12629e74641857ece747abc5b0a609eff431c` |
 | `output/modules/leds/opd-flash.ko` | `d1f19db2bdb28022ff75c972fab0344ac53838da14c5ed981f5b0fcccd6d8c3c` |
 | `output/modules/thermal/lvts_thermal.ko` | `fe9dd2d965d3af67f11481d002728e20f20d948f308f5455e8a24a543e4a9abc` |
 | `output/modules/thermal/opd_lvts_probe.ko` | `2f6710e2ea191da0a1b67e2d2decf1a5ddd375bb54f265ae51724b991548891a` |
