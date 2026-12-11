@@ -79,18 +79,19 @@ fi
 # records the sha256 of a small, stable set into the report so the operator can
 # compare against a known-good image.  Absence is not an error (not every unit
 # installs every file).
+HASHES=$(mktemp "${TMPDIR:-/tmp}/opd-health-hashes.XXXXXX") || HASHES=/dev/null
 {
 	for f in /etc/passwd /etc/shadow /etc/systemd/system/default.target \
 		 /usr/lib/os-release /etc/opd/sched.toml; do
 		[ -e "$f" ] || continue
 		sha256sum "$f" 2>/dev/null
 	done
-} > /tmp/opd-health-hashes.tmp 2>/dev/null || true
-if [ -s /tmp/opd-health-hashes.tmp ]; then
+} > "$HASHES" 2>/dev/null || true
+if [ -s "$HASHES" ]; then
 	log "hash sample:"
-	cat /tmp/opd-health-hashes.tmp >> "$LOG" 2>/dev/null || true
+	cat "$HASHES" >> "$LOG" 2>/dev/null || true
 fi
-rm -f /tmp/opd-health-hashes.tmp
+rm -f "$HASHES"
 
 # ---- 5. stale locks ------------------------------------------------------
 if [ -e /var/lib/pacman/db.lck ]; then

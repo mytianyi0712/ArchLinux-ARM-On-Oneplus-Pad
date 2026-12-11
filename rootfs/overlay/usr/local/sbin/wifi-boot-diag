@@ -48,9 +48,11 @@ dump() {
 		a=$(reg 0xd430c); sleep 0.15; b=$(reg 0xd430c)
 		echo "   q0 dma $a -> $b in 150 ms"
 		echo "-- scan probe"
-		timeout 20 iw dev wlan0 scan > /tmp/wifi-diag-scan 2>&1
-		echo "   rc=$? bss=$(grep -c '^BSS' /tmp/wifi-diag-scan 2>/dev/null)"
-		grep -iE 'busy|failed|error' /tmp/wifi-diag-scan 2>/dev/null | head -3
+		scan=$(mktemp "${TMPDIR:-/tmp}/wifi-diag-scan.XXXXXX") || scan=/dev/null
+		timeout 20 iw dev wlan0 scan > "$scan" 2>&1
+		echo "   rc=$? bss=$(grep -c '^BSS' "$scan" 2>/dev/null)"
+		grep -iE 'busy|failed|error' "$scan" 2>/dev/null | head -3
+		rm -f "$scan"
 		echo "-- dmesg";     dmesg | tail -300 2>&1
 	} >> "$LOG" 2>&1
 }
