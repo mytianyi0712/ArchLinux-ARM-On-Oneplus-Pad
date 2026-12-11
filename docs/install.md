@@ -125,7 +125,7 @@ header size/Image 与 DTB 的页对齐与范围，与固件 `Checkpoint.c` 的�
 `Image` 的 `ARMd` 标记与 PE `0xaa64`、DTB 的 FDT magic 与 64 KiB 上限；任一不符直接拒绝，
 不会写入。槽位必须显式给 `a` 或 `b`；`--both` 只允许用于 r220 单镜像回滚
 （需 `OPD_ROLLBACK=1`），避免把一个槽的 UEFI FD 写到另一个槽。它只写指定的
-`boot_*` 分区，不碰 `misc`、`vbmeta` 与 `userdata`。当前设备的 `misc` 记录 slot=a，实际从 `boot_a` 启动；两槽的 `Image`/`DTB` 一致。
+`boot_*` 分区，不碰 `misc`、`vbmeta` 与 `userdata`。当前设备的 `misc` 记录 slot=b，实际从 `boot_b` 启动（r252 起两槽都是同一份 `boot-r252-vcp-deps.img`）；两槽的 `Image`/`DTB` 一致。
 
 进入系统后，可以通过 Linux 下的分区节点再次读取校验，确认两个槽位写入无误：
 
