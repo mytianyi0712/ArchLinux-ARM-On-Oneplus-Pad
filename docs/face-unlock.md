@@ -4,7 +4,7 @@ OPD2407 没有指纹，也没有 TPM。这里用前摄做一套人脸认证，�
 
 > **2026-12-11 状态**：安全边界改为“密码为底、人脸为辅”。`sudo` 不再挂人脸（提权必须输密码）；锁屏与登录界面保留人脸，但由模块自行门禁：**开机后第一次解锁必须用密码**，**每 72 小时必须重新输入一次密码**。不引入活体检测——眨眼/转头会把认证拉长数秒，正好抵消“快速解锁”的目的（决定见 `待办-审计-2026-12-11.md` 的 A-02/A-10/A-11）。
 >
-> 同一天上机实测发现前摄当前**不出帧**（CAMSV `Failed to queue buffer: Input/output error`、`still no frame after re-arm`，libcamera `Unable to set format on pad 0/0`），人脸认证因此暂时不可用，密码路径正常。驱动侧问题记在待办 D-17/D-18。
+> 同一天定位并修好了“前摄不出帧”：根因是引擎把 libcamera 的相机名拼成 `/soc/i2c@11cc1000/camera@21`（少了 `/base` 前缀），前摄从未被打开；另有关流直接 `set_state(NULL)` 导致 libcamera 0.7.2 撞 `queuedRequests_.empty()` 断言崩溃、崩溃残留让后续开流报 `still no frame`。两处都改了，上机 `opdface verify` 3/3 `match`、PAM 端到端 3.8 s 通过。详见 `status.md` 与 `工作记录.md` §138。
 >
 > 2026-12-04 的整机硬复位（`sudo` 刷脸时 CAMSV `dma_en` 之后）已加 `hi846` 开流防护与 `trace_stream` 阶段日志，之后未再复现。密码路径始终兜底。
 

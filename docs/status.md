@@ -30,7 +30,7 @@
 | 内存与 swap | 可用 | `opd-zram.service` 开机创建 4 GiB（上限 RAM 75%）lz4 zram0、`swapon -p 100`，并设 `vm.swappiness=100`/`page-cluster=0`；实测 `swapon --show` 为 `/dev/zram0 4G PRIO 100`、`Swap 4095 MB`。模块或 `mkswap`/`swapon` 失败只记日志，不影响启动 |
 | CPU 调度与亲和性 | 可用（可选启用） | `opd-sched` 守护进程按 TOML 白名单接管进程；默认 `/etc/opd/sched.toml` 全部规则 `enabled=false`，不改变任何进程 |
 | 手写笔 | 可用 | OnePlus Pencil 支持 BLE 配对、电量上报及侧键通过 `uinput` 映射 |
-| 人脸解锁（前摄） | 部分可用（前摄当前不出帧，见下文） | `opdface` 用 YuNet + SFace 做人脸比对（阈值 0.40，不做活体）；覆盖锁屏 `kde-face` 与登录界面 `plasmalogin`，`sudo` 不再挂人脸；模块自带门禁：开机后首次解锁必须密码、每 72 小时必须重输密码（`/var/lib/opdface/<user>.auth`）。2026-12-11 上机实测：门禁四项判定、密码落回、超时兜底均正常，但 CAMSV 不出帧导致人脸本身不可用（待办 D-17/D-18）。对外提供 fprintd 兼容的 `net.reactivated.Fprint`。 |
+| 人脸解锁（前摄） | 可用（无活体，有门禁） | `opdface` 用 YuNet + SFace 做人脸比对（阈值 0.40，不做活体）；覆盖锁屏 `kde-face` 与登录界面 `plasmalogin`，`sudo` 不挂人脸；模块自带门禁：开机后首次解锁必须密码、每 72 小时必须重输密码（`/var/lib/opdface/<user>.auth`），记录由 session 阶段 `opdface-note-session` 写入、刷脸不刷新。2026-12-11 上机端到端：`opdface verify` 3/3 `match`（0.55/0.57/0.54），PAM `authenticate=0` 3.8 s；此前“前摄不出帧”是引擎侧相机 id 写错，非驱动问题（见下文）。对外提供 fprintd 兼容的 `net.reactivated.Fprint`。 |
 | 摄像头 | 部分可用 | 前后摄均可输出 3264×2448 @ 30 fps 画面并完成自动对焦，适配 libcamera / PipeWire / `plasma-camera`；暂不支持双摄并发 |
 | 传感器（IMU/ALS/霍尔/磁力计） | 可用 | `opd-sensors.ko`：BMI3xy（SCP SPI1）提供加速度/陀螺/温度，STK37660（SCP I2C3）提供环境光与 RGB，MXG4300（SCP I2C0 `0x0c`）提供三轴磁场（IIO `mxg4300`，Gauss）；MHA100KN 霍尔（GPIO 513）上报 `SW_LID`，`opd-powerkey` 负责合盖关背光、开盖亮屏。KWin 需把 `autoRotation` 设为 `Always`、`automaticBrightness` 设为 `true`（`~/.config/kwinoutputconfig.json`） |
 | 闪光灯 | 可用 | `opd-flash.ko` 注册 LED flash class 与 V4L2 flash subdev：torch 24–120 mA、flash 28–1 180 mA，`flash_strobe` 700 ms 超时自动关断；GPIO16 ENF、GPIO120 ENM/PWM。本板 PWM 计数器实际跑在 32.768 kHz，period 取 100 计数（约 331 Hz），避免 1000 计数下 32 Hz 的可见闪烁。2026-12-06 修复超时 work 与 setter/remove 的 `cancel_work_sync()` 死锁（work 改 `mutex_trylock()`，状态读改 `READ_ONCE()`）；`opd-flash.ko` `d1f19db2…` 已上机，100 次 100 ms 超时 + `rmmod` 循环通过 |
@@ -137,7 +137,7 @@ r236 上按失败顺序复验通过（2026-12-04）：坞不带电接入并枚�
 
 PAM 栈保留了 `pam_unix` 兜底：人脸失败、超时或引擎不可用时仍可输入密码。认证有硬超时：`pam_face` 的 socket 读超时为 `timeout+8` 秒，引擎侧每个请求还有 `SIGALRM` 截止（`timeout+6`）与相机熔断（连续两次开流失败后 60 秒内直接返回“无相机”），所以引擎卡死不会把锁屏卡住。上机实测：相机故障时首次请求 5.8 s 返回、第二次 216 ms、之后 10 ms。
 
-前摄当前不出帧（2026-12-11）：dmesg 有 `mtk-camsv ... start: still no frame after re-arm, returning -EIO`，libcamera 报 `Failed to queue buffer: Input/output error` 与 `Unable to set format on pad 0/0`，重绑 `hi846` 与重启服务后仍在；`hi846` probe 另有一条 `External clock freq should be 25000000, not 24000000`。详见 [`face-unlock.md`](face-unlock.md) 与待办 D-17/D-18。
+前摄“不出帧”已定位并修复（2026-12-11），根因在用户态，不在 `mtk-camsv`/`hi846`：① `opdface._dt_camera_name()` 拼出 `/soc/i2c@11cc1000/camera@21`，而 libcamera 给平台设备的相机 id 是 `/base/soc/i2c@11cc1000/camera@21`（`opd-record` 一直是对的），`libcamerasrc camera-name=` 因此报 `Could not find a camera named ...`，人脸链从未真正打开前摄；② 引擎关流直接 `set_state(NULL)`，libcamera 0.7.2 在 `PipelineHandler::stop()` 撞 `assertion "data->queuedRequests_.empty()"` 并 SIGABRT，崩溃残留在流状态会让随后几次开流报 `start: still no frame after re-arm, returning -EIO`（`err irq status 0x00000200` 每帧一次），这才是当时看到的 CAMSV 报错。修法：相机 id 改为枚举 `cam -l` 按设备树后缀匹配；关流先发 EOS 把在途请求排空再 `set_state(NULL)`。复测：`cam -c1` 在 3264×2448 / 1632×1224 / 1280×720 各 10/10 出帧，`gst-launch-1.0 libcamerasrc ... ! fakesink` 正常退出，`opdface verify` 3/3 `match`，临时 PAM 服务 `authenticate=0`（3.8 s）。遗留：`hi846 probe` 的 `External clock freq should be 25000000, not 24000000` 是上游单点告警，厂商 DTS 同为 24 MHz，出帧正常，不修；`Unable to set format on pad 0/0: Invalid argument` 是 libcamera 枚举时试 640×480（4 lane 无该模式）留下的噪声，只打一次。
 
 ### 系统休眠（suspend）与功耗管理
 
