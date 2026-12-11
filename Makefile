@@ -34,6 +34,7 @@ initramfs:
 
 dtb:
 	cd kernel/dts && python3 patch-dts.py
+	python3 scripts/check-dts.py
 	@test -d output/dtb || mkdir -p output/dtb
 	@cp kernel/dts/opd2407-frontrear.dtb output/dtb/opd2407-$(RELEASE).dtb
 	@echo "DTB -> output/dtb/opd2407-$(RELEASE).dtb"

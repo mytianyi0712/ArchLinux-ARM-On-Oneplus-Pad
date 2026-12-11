@@ -9,8 +9,15 @@
 #               the old entry is left alone.
 #   --verify    do not write; instead check that every argument is consistent
 #               with SHA256SUMS.  A path that exists must have a matching entry
-#               (missing or differing is an error); a path that was not built
-#               here is skipped.  Used by `make check` for ad-hoc checks.
+#               (missing or differing is an error).  An absent path is an error
+#               when git tracks it (a published artifact was deleted) and a
+#               skip only when this checkout never had it.  "Had it" is
+#               recorded in output/.built-sums, which every write to this
+#               manifest updates; a fresh clone has no such record (B-05).
+#
+# Writers take an flock on output/.SHA256SUMS.lock: `make -j2 kernel modules`
+# runs two script chains at once, and an unlocked read-modify-write silently
+# dropped the other chain's entries (audit B-05).
 #
 # Why (audit §2.9): build-kernel.sh and pack-boot.sh wrote new artifacts but
 # never touched SHA256SUMS, so `make check` validated yesterday's hashes and a
@@ -31,6 +38,15 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+if [ "$verify" = 0 ]; then
+    # Serialise writers before the read below, not just before the write.
+    if command -v flock >/dev/null 2>&1; then
+        exec 9>"$OUTDIR/.SHA256SUMS.lock"
+        flock 9
+    else
+        echo "warning: flock not found; concurrent runs may lose entries" >&2
+    fi
+fi
 [ -f "$SUMS" ] || { [ "$verify" = 0 ] && : > "$SUMS"; }
 
 tmp="$(mktemp "${TMPDIR:-/tmp}/opd-sums.XXXXXX")"
@@ -47,8 +63,13 @@ for rel in "$@"; do
         got="$(sha256sum "$file" 2>/dev/null | cut -d' ' -f1 || true)"
         line="$(awk -v p="./$rel" '$2 == p' "$tmp")"
         if [ -z "$got" ]; then
-            # Not built on this machine (e.g. only the published baseline is
-            # checked out).  Nothing to compare; the entry may or may not exist.
+            if [ -f "$OUTDIR/.built-sums" ] && grep -qxF "$rel" "$OUTDIR/.built-sums"; then
+                # This checkout recorded building it, so it was deleted.
+                echo "missing artifact: ./$rel (built here before, now gone)" >&2
+                rc=1
+                continue
+            fi
+            # Never built here (a fresh clone without the published baseline).
             echo "skip (not built): ./$rel"
         elif [ -z "$line" ]; then
             echo "missing from SHA256SUMS: ./$rel (built but unlisted)" >&2
@@ -70,6 +91,8 @@ for rel in "$@"; do
     # Drop any previous line for this path, then append the fresh hash.
     awk -v p="./$rel" '$2 != p' "$tmp" > "$tmp.new" && mv "$tmp.new" "$tmp"
     printf '%s  %s\n' "$hash" "./$rel" >> "$tmp"
+    grep -qxF "$rel" "$OUTDIR/.built-sums" 2>/dev/null \
+        || printf '%s\n' "$rel" >> "$OUTDIR/.built-sums"
     echo "$hash  ./$rel"
 done
 

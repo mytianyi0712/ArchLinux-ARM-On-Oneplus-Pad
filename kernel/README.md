@@ -81,7 +81,8 @@ git -C /path/to/linux-7.3.4 apply -p1 kernel/patches/03-display.patch
 
 ### 配置说明
 
-- `CONFIG_INITRAMFS_SOURCE`：由构建脚本自动指向 `output/arch-initramfs.cpio`。
+- `CONFIG_INITRAMFS_SOURCE`：仓库里的 config 留空（不能带本机构建目录），`build-kernel.sh` 每次构建时写入刚生成的 `build/arch-initramfs.cpio` 绝对路径。
+- `CONFIG_CMDLINE`：只给 `console=/loglevel/panic/oops` 兜底，`CONFIG_CMDLINE_FORCE` 已关，`root=` 与板级参数以 UEFI 传入的 DTB `bootargs` 为准。
 - 核心模块选项：`CONFIG_MT7921_SOC=m`、`CONFIG_VIDEO_HI846=m`、`CONFIG_DRM_PANTHOR=m`、`CONFIG_SND_SOC_AW88261=m`。
 - 暂未启用的特性：`CONFIG_ZRAM`（待评估）、`CONFIG_MTK_DVFSRC` 与 `CONFIG_INTERCONNECT_MTK`（后续功耗调优阶段引入）。
 
@@ -162,7 +163,7 @@ cd kernel/dts
 python3 patch-dts.py
 ```
 
-脚本会生成 `opd2407-frontrear.dts` 与 `opd2407-frontrear.dtb`（`build-kernel.sh` 复制为 `output/dtb/opd2407-<RELEASE>.dtb`，当前发布件是 `opd2407-r250-dtb-soc.dtb`、65,374 B）。生成后跑 `scripts/check-dts.py`：它检查 UEFI 的 `0x10000` 尺寸上限、phandle 引用完整性（dtc 查不了源码里手写的数字 phandle）与 reg/unit-address 一致性，理由与逐条修法见 `dts/DTB-结构分析.md`。除前后摄与 IOMMU 修复外，`patch-dts.py` 还生成 3 个 `lvts` provider、30 个温区与 42 条 cooling-map；随后可通过 `mk-boot.py` 或 `./scripts/pack-boot.sh` 打入 64 MiB `boot` 镜像。
+脚本会生成 `opd2407-frontrear.dts` 与 `opd2407-frontrear.dtb`（`build-kernel.sh` 复制为 `output/dtb/opd2407-<RELEASE>.dtb`，当前发布件是 `opd2407-r251-tcpm-quiet.dtb`、65,374 B，与 r250 逐字节相同）。生成后 `make dtb` 与 `build-kernel.sh` 都会自动跑 `scripts/check-dts.py`（失败即构建失败）：它检查 UEFI 的 `0x10000` 尺寸上限、phandle 引用完整性（dtc 查不了源码里手写的数字 phandle）与 reg/unit-address 一致性，理由与逐条修法见 `dts/DTB-结构分析.md`。除前后摄与 IOMMU 修复外，`patch-dts.py` 还生成 3 个 `lvts` provider、30 个温区与 42 条 cooling-map；随后可通过 `mk-boot.py` 或 `./scripts/pack-boot.sh` 打入 64 MiB `boot` 镜像。
 
 ---
 

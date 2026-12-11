@@ -111,7 +111,7 @@
 make kernel KDIR=/path/to/linux-7.3.4
 ```
 
-脚本会先由 `initramfs/` 重建 `build/arch-initramfs.cpio`（并校验归档内 `init` 与源码一致，不改写已发布的 `output/arch-initramfs.cpio`），再复制配置文件、按 `scripts/patch-order.txt` 的显式顺序打入 `kernel/patches/` 下的全部补丁（当前 01–23，含 `05b`；不能用 glob 排序）、编译 `Image` 与内树模块，并重新生成 DTB：`Image` 输出到 `output/kernel/`，DTB 输出到 `output/dtb/opd2407-<RELEASE>.dtb`（`RELEASE` 取自 `scripts/release.txt`，当前 `r243-dvfsrc-start`，可用第二个参数或 `RELEASE=` 指定）。`kernel/Image` 与 DTB 会自动写回 `output/SHA256SUMS`。
+脚本会先由 `initramfs/` 重建 `build/arch-initramfs.cpio`（并校验归档内 `init` 与源码一致，不改写已发布的 `output/arch-initramfs.cpio`），再复制配置文件、按 `scripts/patch-order.txt` 的显式顺序打入 `kernel/patches/` 下的全部补丁（当前 25 个：01–24 加 `05b`；不能用 glob 排序）、编译 `Image` 与内树模块，并重新生成 DTB：`Image` 输出到 `output/kernel/`，DTB 输出到 `output/dtb/opd2407-<RELEASE>.dtb`（`RELEASE` 取自 `scripts/release.txt`，当前 `r251-tcpm-quiet`，可用第二个参数或 `RELEASE=` 指定）。`kernel/Image` 与 DTB 会自动写回 `output/SHA256SUMS`。
 
 发布前建议跑一次干净树验证：
 
@@ -136,13 +136,13 @@ make modules KDIR=/path/to/linux-7.3.4
 
 ```bash
 ./scripts/pack-boot.sh \
-  --base  output/images/boot-r243-dvfsrc-start.img \
+  --base  output/images/boot-r251-tcpm-quiet.img \
   --image output/kernel/Image \
-  --dtb   output/dtb/opd2407-r243-dvfsrc-start.dtb \
+  --dtb   output/dtb/opd2407-r251-tcpm-quiet.dtb \
   --out   output/images/boot-custom.img
 ```
 
-打包只替换 `Image` 与 `DTB`，`base` 镜像中保留的 UEFI FD 原样带入；r243-dvfsrc-start 的两个 boot 变体内容相同，都含新 FD，可直接用 `boot-r243-dvfsrc-start.img` 作为两槽的底包。实际启动的 UEFI FD 仍只来自 a 槽。
+打包只替换 `Image` 与 `DTB`，`base` 镜像中保留的 UEFI FD 原样带入；r251 只有一个 boot 镜像（不再分 `-a` 变体），两槽写同一个文件即可；实际启动的 UEFI FD 仍只来自 a 槽。
 
 64 MiB `boot` 镜像采用如下固定布局：
 
@@ -184,8 +184,9 @@ systemctl enable --now opd-thermal.service
 在确认已完成原厂分区备份、校验过镜像 SHA256，且设备已进入 `fastboot` 模式后执行：
 
 ```bash
-./scripts/flash-boot.sh output/images/boot-r243-dvfsrc-start-a.img  a
-./scripts/flash-boot.sh output/images/boot-r243-dvfsrc-start.img    b
+./scripts/flash-boot.sh output/images/boot-r251-tcpm-quiet.img b   # 当前 a 运行
+fastboot reboot
+./scripts/flash-boot.sh output/images/boot-r251-tcpm-quiet.img a
 ```
 
 > **注意**：请勿执行 `fastboot reboot recovery`，也不要在没有串口或 UMS 等应急通道的情况下直接改写 `misc` 分区。具体原因请参见 [`docs/install.md`](docs/install.md)。

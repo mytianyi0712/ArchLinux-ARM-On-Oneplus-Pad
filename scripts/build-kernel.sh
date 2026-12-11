@@ -39,6 +39,28 @@ fi
 
 grep -q '^VERSION = 7' "$KDIR/Makefile" || echo "warning: expected Linux 7.x source tree" >&2
 
+# Reproducible build (audit B-04).  Everything that ends up inside Image and
+# the modules is derived from these: the UTC stamp kills __DATE__/__TIME__ and
+# the uts release date, the build user/host kill the "user@host" in
+# /proc/version, and -ffile-prefix-map strips the absolute build directory out
+# of __FILE__ and debug info, so two checkouts at different paths produce the
+# same bytes.  Override any of them from the environment when bisecting.
+if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
+    SOURCE_DATE_EPOCH="$(git -C "$ROOT" log -1 --format=%ct 2>/dev/null || true)"
+    # No git (a source export): pin to the config's documented date instead of
+    # "now", otherwise every build differs.
+    SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1765339200}"
+fi
+export SOURCE_DATE_EPOCH
+export KBUILD_BUILD_TIMESTAMP="$(date -u -d "@$SOURCE_DATE_EPOCH" '+%Y-%m-%d %H:%M:%S')"
+export KBUILD_BUILD_USER="${KBUILD_BUILD_USER:-opd2407}"
+export KBUILD_BUILD_HOST="${KBUILD_BUILD_HOST:-opd2407}"
+export KCFLAGS="-ffile-prefix-map=$KDIR=. ${KCFLAGS:-}"
+echo "reproducible build: SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH KBUILD_BUILD_TIMESTAMP=$KBUILD_BUILD_TIMESTAMP"
+if command -v clang >/dev/null 2>&1; then
+    echo "compiler: $(clang --version | head -1)"
+fi
+
 patch_list() {
     # One patch per line, in application order.  The glob this replaced is
     # locale-dependent: under zh_CN.UTF-8 `05b-...` sorts before `05-net-...`,
@@ -106,12 +128,21 @@ make -C "$KDIR" ARCH=arm64 LLVM=1 -j"$jobs" Image modules
 
 mkdir -p "$ROOT/output/kernel"
 cp "$KDIR/arch/arm64/boot/Image" "$ROOT/output/kernel/Image"
+# The OPDL layout puts the DTB at 0x3400000, so Image has 0x2C00000 bytes
+# (44 MiB) before it.  Fail here rather than at pack time (audit B-07).
+img_max=$((0x3400000 - 0x800000))
+img_size=$(stat -c %s "$ROOT/output/kernel/Image")
+if [ "$img_size" -gt "$img_max" ]; then
+    echo "error: Image is $img_size bytes, over the ${img_max}-byte OPDL slot" >&2
+    exit 1
+fi
 echo "Image -> output/kernel/Image"
 sha256sum "$ROOT/output/kernel/Image"
 
 echo "== DTB =="
 if command -v dtc >/dev/null; then
     ( cd "$ROOT/kernel/dts" && python3 patch-dts.py >/dev/null )
+    python3 "$ROOT/scripts/check-dts.py" >/dev/null
     mkdir -p "$ROOT/output/dtb"
     cp "$ROOT/kernel/dts/opd2407-frontrear.dtb" "$ROOT/output/dtb/opd2407-$RELEASE.dtb"
     echo "DTB -> output/dtb/opd2407-$RELEASE.dtb"

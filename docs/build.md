@@ -49,6 +49,28 @@ tar -xf linux-7.3.4.tar.xz
 
 > **补丁顺序**：不要再用 `for p in kernel/patches/*.patch`。glob 的排序受 locale 影响，在 `zh_CN.UTF-8` 下 `05b-...` 会排在 `05-net-wireless.patch` 之前，而 `05b` 依赖 `05` 用 `/dev/null ->` 新建的 `soc.c/soc.h`，干净树必然失败。唯一事实来源是 `scripts/patch-order.txt`；`make check-patches` 会检查清单与目录一致。`make check-patches TREE=/path/to/clean-7.3.4` 还会在临时 overlay 上建一个一次性 git 仓库，用 `git am` 按顺序把全系列重放成 25 个 commit，并核对 commit 数与工作区干净。
 
+### 可复现构建
+
+两次全新构建能否得到逐字节相同的 `Image`，取决于构建脚本给 kbuild 喂了什么。`build-kernel.sh` 与 `build-modules.sh` 都会导出下列变量（`SOURCE_DATE_EPOCH` 取当前提交时间，没有 git 时回退到一个固定值）：
+
+```bash
+export SOURCE_DATE_EPOCH="$(git log -1 --pretty=%ct 2>/dev/null || echo 1765339200)"
+export KBUILD_BUILD_TIMESTAMP="$(date -u -d "@$SOURCE_DATE_EPOCH" '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null)"
+export KBUILD_BUILD_USER=opd2407 KBUILD_BUILD_HOST=opd2407
+export KCFLAGS="-ffile-prefix-map=$KDIR=."
+```
+
+实测（Linux 7.3.4 + 本地 LLVM 工具链）：
+
+| 场景 | 结果 |
+|---|---|
+| 同一路径连续两次全新构建 | `Image` 逐字节相同（`80f931dd…`） |
+| 不同路径两次全新构建 | 只差 4 段共 80 字节，全部位于 GNU build-id note（`lld` 对输入路径取哈希）；其余字节完全相同 |
+
+所以**同机同路径重建得同字节**是能做到且必须保住的；**换路径不能**。要复现别人的 `Image`，除工具链版本外还要用同一个源码路径。发布时记录的是编译机与工具链版本（`clang --version`、`ld.lld --version`），路径这一项写进本节即可。
+
+> 注意 `KBUILD_BUILD_TIMESTAMP` 之前由内核自己取当前时间、且继承调用者的 `KCFLAGS`，导致两次构建必然不同、还会把外部编译参数混进来。
+
 ### 内核补丁系列概览
 
 所有补丁都是 `git format-patch` 邮件（`From` / `Subject: [PATCH nn/25]` / `Signed-off-by`，新文件 `new file mode` + `--- /dev/null`），共 25 个，基于干净的 Linux 7.3.4 源码树可直接用 `git am` 顺序重放。不要用 `patch(1)`：它会对上下文做模糊匹配，基线一偏移就会半途错位地“成功”；`git apply` / `git am` 不做模糊匹配。如果未来需要升级内核大版本，请先按子系统逐个 rebase，不要直接强行套用。
@@ -345,7 +367,7 @@ kscreen-doctor -o
 make check-patches TREE=/path/to/clean-7.3.4
 
 # 2) 用干净树完整编一遍，再对比产物
-make kernel KDIR=/path/to/clean-7.3.4 RELEASE=r243-dvfsrc-start
+make kernel KDIR=/path/to/clean-7.3.4 RELEASE=r251-tcpm-quiet
 make modules KDIR=/path/to/clean-7.3.4
 make check
 ```
