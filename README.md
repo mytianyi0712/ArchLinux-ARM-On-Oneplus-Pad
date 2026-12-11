@@ -207,7 +207,7 @@ fastboot reboot
 - **boot 镜像**：`output/images/boot-r252-vcp-deps.img`（`2d0c5fb3…`，两槽同文件；r251 `boot-r251-tcpm-quiet.img` = `144c6c33…` 仍是可用回退）
 - **内核 Image**：`output/kernel/Image`（`235a425f…`，45,525,504 B）
 - **设备树 DTB**：`output/dtb/opd2407-r252-vcp-deps.dtb`（`6f587a21…`，65,374 B，与 r251 逐字节相同）
-- **内树模块安装包**：`output/modules/install/modules-7.3.4.tar`（`361cedf2…`，92,057,600 B，`modules_install` + strip，换 Image 必须同批）
+- **内树模块安装包**：`output/modules/install/modules-7.3.4.tar`（`a852d539…`，92,057,600 B，`modules_install` + strip，换 Image 必须同批）
 - **UEFI FD**：`output/images/SILICIUM_UEFI-opd2407-r249-auditround3.fd`（`54dad533…`，2,097,152 B）
 - **Wi-Fi 模块**：`output/modules/wifi/mt7921-common.ko`（`ed697640…`，r252：固件日志转发默认关闭，`mt7921_fwlog` 可运行时打开）
 - **闪光灯模块**：`output/modules/leds/opd-flash.ko`（`d1f19db2…`，超时 work 死锁已修）

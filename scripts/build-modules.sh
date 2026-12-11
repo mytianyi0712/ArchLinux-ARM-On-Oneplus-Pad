@@ -411,10 +411,14 @@ if [ "$fail" = 0 ] && [ "$NOPKG" = 0 ]; then
     pkg="$ROOT/output/modules/install/modules-$rel.tar"
     if [ "$fail" = 0 ]; then
         mkdir -p "$(dirname "$pkg")"
-        tar -C "$stage/lib/modules" -cf "$pkg" "$rel" || fail=1
+        # Archive members are lib/modules/<release>/... so the package can be
+        # unpacked at / directly (tar -xf pkg -C /).
+        tar -C "$stage" --mtime="@$SOURCE_DATE_EPOCH" --sort=name \
+            --owner=0 --group=0 --numeric-owner \
+            -cf "$pkg" "lib/modules/$rel" || fail=1
         for f in modules.builtin modules.order kernel/drivers/remoteproc/mtk_vcp.ko; do
-            tar -tf "$pkg" "$rel/$f" >/dev/null 2>&1 || {
-                echo "error: $pkg lacks $rel/$f" >&2
+            tar -tf "$pkg" "lib/modules/$rel/$f" >/dev/null 2>&1 || {
+                echo "error: $pkg lacks lib/modules/$rel/$f" >&2
                 fail=1
             }
         done

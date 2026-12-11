@@ -113,7 +113,7 @@ e3bfba7c14c90b96f55d0bdc5fc5568085e779e6278311dfbec28408460e3db7  ./modules/gpu/
 711f9d14f0703c8786fb7dd3d30cbfe0f47fa938278ec045dec2d87dc63a7052  ./modules/gpu/gpu-sched.ko
 296f3f75c8f56cdfb150fce559258ed8fbde94b3c86fc28de4102d719a2006db  ./modules/gpu/opd_gpu_pwr.ko
 1c97dd01213b13cb35cf783287ca77e82b6684535fa6a66b575e25bce8b818d0  ./modules/gpu/panthor.ko
-361cedf27e0f2944f36c43132ee12629e74641857ece747abc5b0a609eff431c  ./modules/install/modules-7.3.4.tar
+a852d53991231ba9713abd5318a63ecf35a3b44d1e32d3cc0621209107a10903  ./modules/install/modules-7.3.4.tar
 496d43302e0bb557bc3464fd06c5c646e07ceb3dc1d1d325b18e98ffcb87ba32  ./modules/leds/opd-flash.ko
 bfc17fe07d3c950745127f86852cfad84463c2fc4966a0bddd62b66501dc6a2a  ./modules/sensors/opd-sensors.ko
 13ee8c8dbdfe6735f940551336e6692dffb74dab4c780a84c6e19c43f88596b9  ./modules/thermal/lvts_thermal.ko

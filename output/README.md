@@ -15,7 +15,7 @@
 | boot 镜像（两槽同用） | `images/boot-r252-vcp-deps.img`（64 MiB） | `2d0c5fb3d4f56d87de1b66b8d79c9cfe6e40963fb92678c97ac13ec5b21570dd` |
 | 内核 Image | `kernel/Image`（45,525,504 B） | `235a425f37a66cfbb55cc406d7b85f42b64720b61edc9e5f14c506aa728af200` |
 | DTB | `dtb/opd2407-r252-vcp-deps.dtb`（65,374 B，与 r251 逐字节相同） | `6f587a21c70afd22564b860e94367f2631d42b2163714f969d7c72ef1b3662f1` |
-| 内树模块安装包（与 Image 同批） | `modules/install/modules-7.3.4.tar`（92 MB，`modules_install` + strip） | `361cedf27e0f2944f36c43132ee12629e74641857ece747abc5b0a609eff431c` |
+| 内树模块安装包（与 Image 同批） | `modules/install/modules-7.3.4.tar`（92 MB，`modules_install` + strip） | `a852d53991231ba9713abd5318a63ecf35a3b44d1e32d3cc0621209107a10903` |
 | UEFI FD（两槽实际来自 a 槽） | `images/SILICIUM_UEFI-opd2407-r249-auditround3.fd`（2 MiB） | `54dad5331f89fd29c304ac887e82212b0aa0c541ea13b107581c5e58621e5614` |
 | 回退镜像 | `images/boot-r251-tcpm-quiet.img` | `144c6c330a3f61f72508761ac9c8c4cc3e623536721dda213bbea5c758c2d731` |
 

@@ -58,7 +58,7 @@
 | `output/images/SILICIUM_UEFI-opd2407-r249-auditround3.fd` | `54dad5331f89fd29c304ac887e82212b0aa0c541ea13b107581c5e58621e5614` |
 | `output/kernel/Image` | `235a425f37a66cfbb55cc406d7b85f42b64720b61edc9e5f14c506aa728af200` |
 | `output/dtb/opd2407-r252-vcp-deps.dtb` | `6f587a21c70afd22564b860e94367f2631d42b2163714f969d7c72ef1b3662f1` |
-| `output/modules/install/modules-7.3.4.tar` | `361cedf27e0f2944f36c43132ee12629e74641857ece747abc5b0a609eff431c` |
+| `output/modules/install/modules-7.3.4.tar` | `a852d53991231ba9713abd5318a63ecf35a3b44d1e32d3cc0621209107a10903` |
 | `output/modules/leds/opd-flash.ko` | `d1f19db2bdb28022ff75c972fab0344ac53838da14c5ed981f5b0fcccd6d8c3c` |
 | `output/modules/thermal/lvts_thermal.ko` | `fe9dd2d965d3af67f11481d002728e20f20d948f308f5455e8a24a543e4a9abc` |
 | `output/modules/thermal/opd_lvts_probe.ko` | `2f6710e2ea191da0a1b67e2d2decf1a5ddd375bb54f265ae51724b991548891a` |

@@ -158,7 +158,7 @@ make -C linux-7.3.4 ARCH=arm64 LLVM=1 -j12 Image modules
 # -> output/modules/install/modules-<release>.tar
 #    modules_install + INSTALL_MOD_STRIP=1，含 modules.builtin / modules.order
 
-# 设备端整树替换，再 depmod
+# 包内成员是 lib/modules/7.3.4/…，直接解到 /，再 depmod
 tar -xf modules-7.3.4.tar -C /
 depmod 7.3.4
 ```
@@ -356,7 +356,7 @@ boot-r252-vcp-deps.img          2d0c5fb3d4f56d87de1b66b8d79c9cfe6e40963fb92678c9
 SILICIUM_UEFI-opd2407-r249-auditround3.fd  54dad5331f89fd29c304ac887e82212b0aa0c541ea13b107581c5e58621e5614   (UEFI FD)
 kernel/Image                     235a425f37a66cfbb55cc406d7b85f42b64720b61edc9e5f14c506aa728af200   (45,525,504 B)
 opd2407-r252-vcp-deps.dtb        6f587a21c70afd22564b860e94367f2631d42b2163714f969d7c72ef1b3662f1   (65,374 B)
-modules-7.3.4.tar                361cedf27e0f2944f36c43132ee12629e74641857ece747abc5b0a609eff431c   (92,057,600 B，与 Image 同批)
+modules-7.3.4.tar                a852d53991231ba9713abd5318a63ecf35a3b44d1e32d3cc0621209107a10903   (92,057,600 B，与 Image 同批)
 opd-flash.ko                     d1f19db2bdb28022ff75c972fab0344ac53838da14c5ed981f5b0fcccd6d8c3c
 lvts_thermal.ko                  fe9dd2d965d3af67f11481d002728e20f20d948f308f5455e8a24a543e4a9abc
 boot-r221-thermal.img (回滚)      02298b6f23cbdec9ea618485a2af92cf66e3b973cafdfb1fa1e4e22038435664   (boot_b)
