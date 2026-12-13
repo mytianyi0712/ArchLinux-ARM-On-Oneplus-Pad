@@ -64,6 +64,7 @@
 #include <linux/workqueue.h>
 
 #include "opd-mt6375-zcv.h"
+#include "opd-mt6375.h"
 
 /* ------------------------------------------------------------------ */
 /* bank 1 registers (8-bit offsets on slave 0x34)                     */
@@ -370,6 +371,16 @@ MODULE_PARM_DESC(usbsw_auto_clear,
 /* driver state                                                       */
 /* ------------------------------------------------------------------ */
 
+/* One primary charger on OPD2407. Votes outlive a platform rebind.
+ * Writers hold primary_lock then chip->lock. OTG and refresh already
+ * hold chip->lock when consulting the fast-charge vote.
+ */
+static DEFINE_MUTEX(mt6375_primary_lock);
+static struct mt6375_chg *mt6375_primary;
+static bool suspend_chg;
+static bool fastchg_suspended;
+static bool restore_chg;
+
 struct mt6375_chg {
 	struct device *dev;
 	struct regmap *reg;
@@ -406,6 +417,7 @@ struct mt6375_chg {
 	u8 otg_param_cc;
 	bool applied_chg;	/* charger enabled at least once */
 	u8 applied_type;	/* usb type the AICR was last set for */
+	bool chg_suspended;	/* CHG_EN cleared on purpose (pump owns the battery) */
 	bool tcpc_ok;		/* TCPC answered with the expected VID/PID */
 
 	/* last snapshot */
@@ -1562,9 +1574,11 @@ static int mt6375_program_charger(struct mt6375_chg *chip)
 	ret = mt6375_update_bits(chip, MT6375_REG_WDT, BIT(3), 0);
 	if (ret)
 		return ret;
-	/* BUCK_EN | CHG_EN */
+	/* BUCK_EN | CHG_EN.  BUCK_EN stays on while suspended so VSYS keeps
+	 * being fed from VBUS; only the battery path is closed.
+	 */
 	ret = mt6375_update_bits(chip, MT6375_REG_TOP1, BIT(0) | BIT(1),
-				 BIT(0) | BIT(1));
+				 chip->chg_suspended ? BIT(1) : (BIT(0) | BIT(1)));
 	if (ret)
 		return ret;
 
@@ -1937,6 +1951,8 @@ static int __mt6375_otg_set(struct mt6375_chg *chip, bool on)
 		return 0;
 	if (on && chip->otg_on)
 		return 0;
+	if (on && fastchg_suspended)
+		return -EBUSY;
 
 	if (on) {
 		ret = mt6375_read8(chip, MT6375_REG_PWR_RDY, &pwr);
@@ -2275,11 +2291,11 @@ static int mt6375_usbsw_apply(struct mt6375_chg *chip, bool clear,
 	if (ret)
 		return ret;
 
-	/* Read the hardware back instead of trusting the software cache. */
-	if (mt6375_usbsw_read(chip, after))
-		*after = clear ? (*before & ~MTK_USBPHYACR6_BC11)
-			       : (*before | MTK_USBPHYACR6_BC11);
-	return 0;
+	/* A successful PHY call alone does not establish D+/D- ownership. */
+	ret = mt6375_usbsw_read(chip, after);
+	if (ret)
+		return ret;
+	return clear == !(*after & MTK_USBPHYACR6_BC11) ? 0 : -EIO;
 }
 
 static ssize_t usbsw_clear_show(struct device *dev,
@@ -2312,6 +2328,9 @@ static ssize_t usbsw_clear_store(struct device *dev,
 	if (ret)
 		return ret;
 
+	guard(mutex)(&chip->lock);
+	if (!clear && fastchg_suspended)
+		return -EBUSY;
 	mutex_lock(&chip->usbsw_lock);
 	ret = mt6375_usbsw_apply(chip, clear, &before, &after);
 	if (!ret)
@@ -2344,8 +2363,8 @@ static void mt6375_usbsw_auto(struct mt6375_chg *chip)
 }
 
 /* Move D+/D- only when the hardware owner actually differs. */
-static void mt6375_usbsw_set(struct mt6375_chg *chip, bool clear,
-			     const char *why)
+static int mt6375_usbsw_set(struct mt6375_chg *chip, bool clear,
+			    const char *why)
 {
 	u32 before = 0, after = 0;
 	int ret;
@@ -2355,11 +2374,12 @@ static void mt6375_usbsw_set(struct mt6375_chg *chip, bool clear,
 	 * value is not trustworthy.  Read the register and let reality decide
 	 * whether a transition is needed.
 	 */
-	if (mt6375_usbsw_read(chip, &before))
-		return;
+	ret = mt6375_usbsw_read(chip, &before);
+	if (ret)
+		return ret;
 	chip->usbsw_cleared = !(before & MTK_USBPHYACR6_BC11);
 	if (clear == chip->usbsw_cleared)
-		return;
+		return 0;
 
 	mutex_lock(&chip->usbsw_lock);
 	ret = mt6375_usbsw_apply(chip, clear, &before, &after);
@@ -2368,11 +2388,12 @@ static void mt6375_usbsw_set(struct mt6375_chg *chip, bool clear,
 	mutex_unlock(&chip->usbsw_lock);
 
 	if (ret)
-		return;
+		return ret;
 
 	dev_info(chip->dev,
 		 "usbsw: %s owns D+/D- (0x%08x -> 0x%08x) %s\n",
 		 clear ? "SoC" : "MT6375", before, after, why);
+	return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2394,7 +2415,14 @@ static void mt6375_usbsw_set(struct mt6375_chg *chip, bool clear,
 /*    to the SoC only after a non-charger result settled.             */
 /* ------------------------------------------------------------------ */
 
-/* caller holds chip->lock */
+/* Avoid taking D+/D- for BC1.2 on an already boosted rail. A poll's
+ * cached VBUS can lag the grant, so also gate detection on pump ownership.
+ */
+static bool mt6375_vbus_boosted(struct mt6375_chg *chip)
+{
+	return chip->vbus_mv > 6000;
+}
+
 static void mt6375_bc12_start(struct mt6375_chg *chip, const char *why)
 {
 	u8 irq = 0;
@@ -3188,13 +3216,16 @@ static int mt6375_refresh(struct mt6375_chg *chip)
 	 * charger, so a slow partner is never frozen into the type that
 	 * happened to be latched at a timer deadline.
 	 */
-	if (!dry_run && chip->bc12_pending &&
+	if (!dry_run && !fastchg_suspended && chip->bc12_pending &&
 	    time_after_eq(jiffies, chip->bc12_pending)) {
 		chip->bc12_pending = 0;
 		if (chip->vbus && !chip->otg_on && mt6375_port_is_sink()) {
 			if (mt6375_pd_contract(chip))
 				dev_info(chip->dev,
 					 "bc12: skipped, PD contract active; D+/D- stay on SoC\n");
+			else if (mt6375_vbus_boosted(chip))
+				/* The cached ADC can still show the previous grant. */
+				chip->bc12_pending = jiffies + msecs_to_jiffies(MT6375_PD_WAIT_MS);
 			else
 				mt6375_bc12_start(chip,
 						  "VBUS attach: BC1.2 owns D+/D-");
@@ -3207,14 +3238,15 @@ static int mt6375_refresh(struct mt6375_chg *chip)
 	 * is a data partner, not a charger to detect.
 	 */
 	if (!dry_run && chip->bc12_active && chip->vbus && !chip->otg_on &&
-	    mt6375_pd_contract(chip)) {
+	    (mt6375_pd_contract(chip) || mt6375_vbus_boosted(chip))) {
 		mt6375_update_bits(chip, MT6375_REG_BC12_FUNC,
 				   MT6375_BC12_EN, 0);
 		chip->bc12_active = false;
 		mt6375_usbsw_set(chip, true,
-				 "PD contract: abort BC1.2, SoC owns D+/D-");
+				 "fast-charge: abort BC1.2, SoC owns D+/D-");
 		dev_info(chip->dev,
-			 "bc12: aborted by PD contract; D+/D- back to SoC\n");
+			 "bc12: aborted (PD contract or VBUS boosted %dmV); D+/D- back to SoC\n",
+			 chip->vbus_mv);
 	}
 
 	if (!dry_run && chip->bc12_active) {
@@ -3314,7 +3346,7 @@ static int mt6375_refresh(struct mt6375_chg *chip)
 			 */
 			mt6375_program_charger(chip);
 			chip->applied_type = type;
-		} else if (!chip->pd_aicr_ma && chip->bc12_settled &&
+		} else if (!fastchg_suspended && !chip->pd_aicr_ma && chip->bc12_settled &&
 			   type != chip->applied_type) {
 			int ma = mt6375_type_is_dcp(type) ? aicr_dcp : aicr_sdp;
 
@@ -3328,7 +3360,7 @@ static int mt6375_refresh(struct mt6375_chg *chip)
 	 * a 9 V/2 A contract is active, and the BC1.2 block above would keep
 	 * re-imposing the 1 A limit.
 	 */
-	if (!dry_run && chip->vbus && !chip->otg_on)
+	if (!dry_run && !fastchg_suspended && chip->vbus && !chip->otg_on)
 		mt6375_follow_pd(chip);
 
 	/*
@@ -3437,6 +3469,107 @@ static struct thermal_zone_device_ops mt6375_charger_tzd_ops = {
 /* probe / remove                                                      */
 /* ------------------------------------------------------------------ */
 
+/* Pause an unfinished BC1.2 window before handing off the battery.
+ * Keep a pending detection for the next poll after the pump is released.
+ */
+static int mt6375_pause_bc12(struct mt6375_chg *chip)
+{
+	u8 func;
+	int ret;
+
+	ret = mt6375_read8(chip, MT6375_REG_BC12_FUNC, &func);
+	if (ret)
+		return ret;
+	if (func & MT6375_BC12_EN) {
+		ret = mt6375_write8(chip, MT6375_REG_BC12_FUNC, func & ~MT6375_BC12_EN);
+		if (ret)
+			return ret;
+	}
+	if (chip->bc12_active || (func & MT6375_BC12_EN)) {
+		chip->bc12_active = false;
+		chip->bc12_pending = jiffies + msecs_to_jiffies(MT6375_PD_WAIT_MS);
+	}
+	/* A previous attempt may have disabled detection but failed to
+	 * release the PHY. Check the switch again on every acquisition.
+	 */
+	return mt6375_usbsw_set(chip, true, "fast-charge handoff");
+}
+
+static int mt6375_set_suspend_state(bool fastchg_owner, bool on)
+{
+	struct mt6375_chg *chip;
+	bool new_manual, new_fastchg, new_effective;
+	u8 top, target;
+	int ret = 0;
+
+	mutex_lock(&mt6375_primary_lock);
+	chip = mt6375_primary;
+	if (!chip) {
+		ret = -ENODEV;
+		goto out_unlock_primary;
+	}
+	if (dry_run) {
+		ret = -EINVAL;
+		goto out_unlock_primary;
+	}
+
+	new_manual = fastchg_owner ? suspend_chg : on;
+	new_fastchg = fastchg_owner ? on : fastchg_suspended;
+	new_effective = new_manual || new_fastchg;
+
+	mutex_lock(&chip->lock);
+	if (chip->otg_on || (fastchg_owner && on &&
+			     (!chip->vbus || !mt6375_port_is_sink() ||
+			      chip->pd_aicr_ma || mt6375_pd_contract(chip)))) {
+		ret = -EBUSY;
+		goto out_unlock_chip;
+	}
+	ret = mt6375_read8(chip, MT6375_REG_TOP1, &top);
+	if (ret)
+		goto out_unlock_chip;
+	if (top & BIT(2)) {
+		ret = -EBUSY;
+		goto out_unlock_chip;
+	}
+	if (new_fastchg && !fastchg_suspended) {
+		ret = mt6375_pause_bc12(chip);
+		if (ret)
+			goto out_unlock_chip;
+	}
+
+	/* Save CHG_EN once, even if the other owner joins or leaves later.
+	 * Preserve BUCK_EN and never turn on a previously disabled charger.
+	 */
+	if (!chip->chg_suspended && new_effective)
+		restore_chg = !!(top & BIT(0));
+	target = top;
+	if (new_effective)
+		target &= ~BIT(0);
+	else if (chip->chg_suspended && restore_chg)
+		target |= BIT(0);
+	if (target != top) {
+		ret = mt6375_write8(chip, MT6375_REG_TOP1, target);
+		if (ret)
+			goto out_unlock_chip;
+	}
+	suspend_chg = new_manual;
+	fastchg_suspended = new_fastchg;
+	chip->chg_suspended = new_effective;
+	dev_info(chip->dev, "charger: CHG_EN=%d (manual=%d fastchg=%d)\n",
+		 !!(target & BIT(0)), new_manual, new_fastchg);
+out_unlock_chip:
+	mutex_unlock(&chip->lock);
+out_unlock_primary:
+	mutex_unlock(&mt6375_primary_lock);
+	return ret;
+}
+
+int opd_mt6375_set_fastchg_suspended(bool suspend)
+{
+	return mt6375_set_suspend_state(true, suspend);
+}
+EXPORT_SYMBOL_GPL(opd_mt6375_set_fastchg_suspended);
+
 static int mt6375_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -3455,6 +3588,9 @@ static int mt6375_probe(struct platform_device *pdev)
 	batt_temp_c = clamp(batt_temp_c, -20, 60);
 
 	chip->dev = dev;
+	mutex_lock(&mt6375_primary_lock);
+	chip->chg_suspended = suspend_chg || fastchg_suspended;
+	mutex_unlock(&mt6375_primary_lock);
 	mutex_init(&chip->lock);
 	mutex_init(&chip->dump_lock);
 	mutex_init(&chip->usbsw_lock);
@@ -3624,8 +3760,8 @@ static int mt6375_probe(struct platform_device *pdev)
 		 * With VBUS already up, open a real detection window instead
 		 * of a bare BC12_EN=1 (which cannot restart a stale run).
 		 */
-		if (chip->vbus && mt6375_port_is_sink() &&
-		    !mt6375_pd_contract(chip))
+		if (!fastchg_suspended && chip->vbus && mt6375_port_is_sink() &&
+		    !mt6375_pd_contract(chip) && !mt6375_vbus_boosted(chip))
 			mt6375_bc12_start(chip, "probe: BC1.2 owns D+/D-");
 		else
 			mt6375_update_bits(chip, MT6375_REG_BC12_FUNC,
@@ -3656,6 +3792,9 @@ static int mt6375_probe(struct platform_device *pdev)
 	schedule_delayed_work(&chip->poll_work,
 			      msecs_to_jiffies(chip->bc12_active ? 100 :
 					       max(poll_ms, 100)));
+	mutex_lock(&mt6375_primary_lock);
+	mt6375_primary = chip;
+	mutex_unlock(&mt6375_primary_lock);
 	return 0;
 }
 
@@ -3663,6 +3802,10 @@ static void mt6375_remove(struct platform_device *pdev)
 {
 	struct mt6375_chg *chip = platform_get_drvdata(pdev);
 
+	mutex_lock(&mt6375_primary_lock);
+	if (mt6375_primary == chip)
+		mt6375_primary = NULL;
+	mutex_unlock(&mt6375_primary_lock);
 	cancel_delayed_work_sync(&chip->poll_work);
 
 	if (chip->chg_tzd) {
@@ -3671,14 +3814,38 @@ static void mt6375_remove(struct platform_device *pdev)
 	}
 
 	mutex_lock(&chip->lock);
-	if (chip->otg_on) {
+	if (chip->otg_on)
 		mt6375_otg_disable(chip);
-	}
-	/* never leave the charge watchdog armed */
+	/* Keep CHG_EN suspended across unbind if the external pump may
+	 * still be running. Only disarm the main charger's watchdog.
+	 */
 	if (!dry_run)
 		mt6375_update_bits(chip, MT6375_REG_WDT, BIT(3), 0);
 	mutex_unlock(&chip->lock);
 }
+
+/* The parameter represents the manual vote only. The pump has its own
+ * vote, released after SC8547A has successfully disabled conversion.
+ */
+static int mt6375_suspend_set(const char *val, const struct kernel_param *kp)
+{
+	int on, ret;
+
+	(void)kp;
+	ret = kstrtoint(val, 0, &on);
+	if (ret)
+		return ret;
+
+	return mt6375_set_suspend_state(false, !!on);
+}
+
+static const struct kernel_param_ops mt6375_suspend_ops = {
+	.set = mt6375_suspend_set,
+	.get = param_get_bool,
+};
+module_param_cb(suspend_chg, &mt6375_suspend_ops, &suspend_chg, 0644);
+MODULE_PARM_DESC(suspend_chg,
+		 "Manual CHG_EN suspend vote, independent of the automatic pump vote");
 
 static const struct of_device_id mt6375_of_match[] = {
 	{ .compatible = "mediatek,mt6375-charger" },

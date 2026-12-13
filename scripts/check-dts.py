@@ -33,6 +33,15 @@ DTS_DIR = HERE.parent / "kernel" / "dts"
 DEFAULT_DTS = DTS_DIR / "opd2407-frontrear.dts"
 DEFAULT_LIMIT = 0x10000
 
+# What the bootloader actually survives is tighter than DEFAULT_LIMIT.
+# Measured 2026-12-11: 65,374 B boots, 65,410 B does not (left half of the
+# panel garbled, right half black, no shell).  The only difference was 36
+# bytes of interrupt-parent/interrupts on the charge-pump node, and UEFI hands
+# the kernel a tree ~206 B larger than the one in the image (65,374 -> 65,580
+# live), so the room left for edits is ~20 B, not the 162 B the 0x10000 figure
+# suggests.  Treat anything above the known-good size as a boot risk.
+SAFE_LIMIT = 65376
+
 # Warnings dtc proves from the source alone.  The phandle-shaped ones
 # (clocks_property, iommus_property, ...) are excluded on purpose: they fire on
 # every numeric phandle and say nothing about the tree.  See the report.
@@ -229,6 +238,11 @@ def main():
     if fdt.total > args.limit:
         fail.append("DTB is %d B, over the UEFI checkpoint limit of %d"
                     % (fdt.total, args.limit))
+    if fdt.total > SAFE_LIMIT:
+        fail.append("DTB is %d B, above the largest size that booted "
+                    "(SAFE_LIMIT %d B); free bytes elsewhere or describe the "
+                    "node from the driver instead of the tree"
+                    % (fdt.total, SAFE_LIMIT))
 
     # 2. phandles
     bad, ph = check_phandles(fdt)
