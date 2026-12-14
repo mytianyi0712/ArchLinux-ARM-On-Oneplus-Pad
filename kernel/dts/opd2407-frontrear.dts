@@ -1565,8 +1565,7 @@
 			ranges;
 			dr_mode = "otg";
 			usb-role-switch;
-			role-switch-default-mode = "host";
-			status = "okay";
+			role-switch-default-mode = "peripheral";
 
 			port {
 

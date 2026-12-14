@@ -343,6 +343,10 @@ struct opd_sc8547 {
 	u8 boost_restarts;	/* watchdog restarts on this attachment */
 	bool chg_arm_pending;	/* REG_07=0x80 written, latch not yet judged */
 	bool vooc_parked;	/* adapter parked the rail, main charger owns it */
+	unsigned long vooc_park_ts;	/* jiffies when the rail was parked */
+	bool vooc_retiring;	/* high-SOC exit staged, current already lowered */
+	bool vooc_retired;	/* retired for this attach, no re-handshake */
+	unsigned long vooc_retire_ts;	/* stage-1 entry of the high-SOC exit */
 	u16 vooc_vbus_peak;	/* highest rail seen while demanding a step */
 	unsigned long vooc_vbus_peak_ts;	/* when it last rose by 40 mV */
 	bool cp_seq_done;	/* vendor cp_enable() pre-programming done */
@@ -572,33 +576,6 @@ static int opd_sc8547_send_handshake(struct opd_sc8547 *sc)
 	return opd_sc8547_write_byte(sc, SC8547_REG_2B, 0x81);
 }
 
-static int opd_sc8547_set_sstimeout_ucp(struct opd_sc8547 *sc, bool enable)
-{
-	u8 reg_data;
-	int ret;
-
-	ret = opd_sc8547_read_byte(sc, SC8547_REG_05, &reg_data);
-	if (ret)
-		return ret;
-	if (enable) {
-		ret = opd_sc8547_update_bits(sc, SC8547_REG_05,
-					     SC8547_IBUS_UCP_DIS_MASK, 0);
-		ret |= opd_sc8547_update_bits(sc, SC8547_REG_08,
-					      SC8547_SS_TIMEOUT_SET_MASK,
-					      SC8547_SS_TIMEOUT_81920MS <<
-					      SC8547_SS_TIMEOUT_SET_SHIFT);
-	} else {
-		ret = opd_sc8547_update_bits(sc, SC8547_REG_05,
-					     SC8547_IBUS_UCP_DIS_MASK,
-					     SC8547_IBUS_UCP_DIS_MASK);
-		ret |= opd_sc8547_update_bits(sc, SC8547_REG_08,
-					      SC8547_SS_TIMEOUT_SET_MASK,
-					      SC8547_SS_TIMEOUT_DISABLE <<
-					      SC8547_SS_TIMEOUT_SET_SHIFT);
-	}
-	return ret;
-}
-
 /* ------------------------------------------------------------------ */
 /* telemetry                                                           */
 /* ------------------------------------------------------------------ */
@@ -625,6 +602,22 @@ static int opd_sc8547_update_data(struct opd_sc8547 *sc)
 	ret = opd_sc8547_read_byte(sc, SC8547_REG_0F, &data);
 	if (ret < 0)
 		return ret;
+	/*
+	 * REG_0F is read-to-clear, so a protection that trips between two polls
+	 * would otherwise be gone before anyone looked.  Log every new non-zero
+	 * value: that is the only place the chip says which of its own protections
+	 * fired (VOUT_OVP / VBAT_OVP / IBAT_OCP / VBUS_OVP / IBUS_OCP / UCP).
+	 */
+	if (data && data != sc->int_flag)
+		dev_info_ratelimited(&sc->client->dev,
+				      "vooc: int_flag 0x%02x (vout_ovp=%d vbat_ovp=%d ibat_ocp=%d vbus_ovp=%d ibus_ocp=%d ibus_ucp=%d vbus=%dmV vbat=%dmV ichg=%dmA chg_en=%d)\n",
+				      data, !!(data & SC8547_VOUT_OVP_FLAG_MASK),
+				      !!(data & SC8547_VBAT_OVP_FLAG_MASK),
+				      !!(data & SC8547_IBAT_OCP_FLAG_MASK),
+				      !!(data & SC8547_VBUS_OVP_FLAG_MASK),
+				      !!(data & SC8547_IBUS_OCP_FLAG_MASK),
+				      !!(data & SC8547_IBUS_UCP_FALL_FLAG_MASK),
+				      sc->cp_vbus, sc->cp_vbat, sc->cp_ichg, sc->chg_en);
 	sc->int_flag = data;
 
 	/* Never re-read the read-to-clear REG_2E here. A cached enable is
@@ -754,7 +747,15 @@ static int opd_sc8547_reset_voocphy(struct opd_sc8547 *sc)
 	opd_sc8547_write_word(sc, SC8547_REG_31, 0x0);
 	opd_sc8547_write_byte(sc, SC8547_REG_10, 0x02);	/* mask insert irq */
 	opd_sc8547_write_byte(sc, SC8547A_ADDR_OTG_EN, 0x04);
-	opd_sc8547_set_sstimeout_ucp(sc, true);
+	/*
+	 * The vendor's sc8547a set_sstimeout_ucp_enable() is a no-op on this
+	 * board: it returns -EINVAL unless chip->fcl_support, and the stock
+	 * OPD2407 DTB carries no oplus,fcl_support property (of_property_read_bool
+	 * in oplus_gauge_fcl_curves_init), so fcl.support is false.  Stock
+	 * therefore never writes REG_08 and leaves UCP at the REG_05 table value
+	 * (enabled, 5 ms fall deglitch).  Match that: do not program an 81.92 s
+	 * soft-start timeout the vendor never asks for here.
+	 */
 	return 0;
 }
 
@@ -992,11 +993,28 @@ static void opd_sc8547_set_dpdm_route(struct opd_sc8547 *sc, bool to_cp)
 #define VOOC_VBUS_NORMAL			1
 #define VOOC_VBUS_HIGH			2
 #define VOOC_VBUS_LOW_MARGIN		100
-#define VOOC_VBUS_HIGH_MARGIN_DEF	600
+#define VOOC_VBUS_HIGH_MARGIN_DEF	200
 /* Below this the pump is enabled but moving no charge (0.1 A). */
 #define VOOC_CHG_MIN_MA		100
 /* Report a parked rail while allowing the adapter's live session to recover. */
 #define VOOC_IDLE_WARN_MS		3000
+/*
+ * Un-parking needs proof the adapter is driving again.  Handing the battery
+ * back to MT6375 lifts cp_ichg above VOOC_CHG_MIN_MA by itself, which used to
+ * clear vooc_parked in the very next poll and re-arm the 5 s stall timer that
+ * then tore the session down (measured 2026-12-14: "holding session" ->
+ * "RX timeout" 40 ms apart).  A frame received after the park is that proof;
+ * current alone is not.  The previous test compared the *age* of the last
+ * frame against a 1 s window, so a rail parked in silence (last frame long
+ * past) un-parked on the very next poll and took the same stall 6-17 ms
+ * after "holding session" (measured 2026-12-14, limit 2.8 A run).  Compare
+ * arrival times instead: vooc_last_frame_ts must be >= vooc_park_ts.
+ */
+/* The staged high-SOC exit asks for the minimum current, then waits this long
+ * for the adapter to bring the rail down before the pump is switched off.
+ */
+#define VOOC_RETIRE_SETTLE_MS		600
+#define VOOC_EXIT_SOC_HYST		3
 /* Answer NORMAL if the rail has not risen for this long while we said LOW. */
 #define VOOC_VBUS_PEAK_HOLD_MS		3000
 /*
@@ -1068,14 +1086,18 @@ MODULE_PARM_DESC(opd_vooc_vbus_target_mv,
  * i.e. 330mV of diff.  With the 200mV edge that reads HIGH, the adapter backs
  * out of SVOOC altogether (measured 9.14V -> 4.4V in one step), so the pump is
  * never allowed to start even though the rail is inside its conversion
- * window.  The default stays on the vendor value; raise it to accept the
- * overshoot.  The 2:1 pump tolerates up to ~9.3V, beyond that its 4.65V output
- * hits VBAT_OVP and the chip clears CHG_EN by itself.
+ * window.  That overshoot was measured against the *steered* reference,
+ * which the detect no longer uses (see opd_sc8547_vooc_vbus_status());
+ * against the raw battery the vendor 200 mV edge is the equilibrium the
+ * adapter itself regulates to, so the default is back to 200.  Raise it at
+ * runtime only to accept a target-mode overshoot.  The 2:1 pump tolerates
+ * up to ~9.3V, beyond that its 4.65V output hits VBAT_OVP and the chip
+ * clears CHG_EN by itself.
  */
 static int opd_vooc_vbus_high_margin = VOOC_VBUS_HIGH_MARGIN_DEF;
 module_param(opd_vooc_vbus_high_margin, int, 0644);
 MODULE_PARM_DESC(opd_vooc_vbus_high_margin,
-		 "mV above 2*steered vbatt that still counts as NORMAL (vendor 200)");
+		 "mV above 2*vbatt that still counts as NORMAL (vendor 200)");
 
 /* The adapter regulates VBUS ~= 2*reported_vbatt + 100mV. */
 /*
@@ -1152,6 +1174,18 @@ static int opd_vooc_batt_soc = 80;
 module_param(opd_vooc_batt_soc, int, 0644);
 MODULE_PARM_DESC(opd_vooc_batt_soc,
 		 "battery SOC %% for the VOOC20 GET_BATT_VOL high-SOC path");
+
+/* Coordinated high-SOC exit.  The adapter gives the boost up on its own once
+ * the battery is nearly full (measured 2026-12-14: it dropped the rail to
+ * ~2xVBAT with 20mA at 94-95% SOC, then tore the link down to 0V, which the
+ * USB controller reports as a detach and re-enumerates).  Leaving the session
+ * before that happens turns an adapter-side teardown into an orderly handover
+ * to the main charger.  0 disables the exit.
+ */
+static int opd_vooc_exit_soc = 93;
+module_param(opd_vooc_exit_soc, int, 0644);
+MODULE_PARM_DESC(opd_vooc_exit_soc,
+		 "retire the SVOOC session at this battery SOC %% (0 = never)");
 
 /* Force the IS_VUBS_OK answer: -1 = vendor diff logic, 0 = LOW, 1 = NORMAL,
  * 2 = HIGH.  Default is the vendor diff logic: pinning it to NORMAL (the old
@@ -1385,6 +1419,25 @@ static bool opd_vooc_tx_convert = true;
 module_param(opd_vooc_tx_convert, bool, 0644);
 MODULE_PARM_DESC(opd_vooc_tx_convert, "1 = mirror the TX word before REG_2C (vendor), 0 = write it as built");
 
+/* A/B probe for the move-head abort (2026-12-14): every steady-state
+ * collapse in the traces follows a move-head GET_BATT_VOL frame, and the
+ * reply we send is arithmetically identical to the vendor conversion.
+ * 0 = vendor behavior (move conversion), 1 = answer move frames with the
+ * normal conversion, 2 = do not answer move frames at all.
+ * Measured 2026-12-14 on the SC8547/OPD2407 pair: with mode 1 the adapter
+ * continued across move frames (rx=0x41 -> reply -> rx=0x82 52 ms later)
+ * and the session stayed up past 78 s at 9.18 V/2.76 A, where vendor
+ * conversion died 12-30 s after every grant (0/51 move GET_BATT_VOL frames
+ * survived in the 3 h klog).  The adapter evidently reads the reply in the
+ * same shifted alignment it sent the frame in, so the extra move reversal
+ * double-shifts it.  Mode 1 is therefore the default; 0 remains as a
+ * rollback to the vendor arithmetic.
+ */
+static int opd_vooc_move_mode = 1;
+module_param(opd_vooc_move_mode, int, 0644);
+MODULE_PARM_DESC(opd_vooc_move_mode,
+		 "0 = vendor move conversion, 1 = normal conversion on move frames, 2 = skip move replies");
+
 #define VOOC_TRACE(sc, fmt, ...) \
 	do { \
 		if (opd_vooc_trace) \
@@ -1457,8 +1510,17 @@ static int opd_sc8547_vooc_send_tx(struct opd_sc8547 *sc, u8 phase_cmd,
 	int ret;
 
 	sc->vooc_send_ts = ktime_get();
+	if (sc->vooc_move_head && opd_vooc_move_mode == 2) {
+		dev_info(&sc->client->dev,
+			 "vooc: move_mode=2, skipping reply to move frame cmd=0x%02x raw=%02x/%02x\n",
+			 phase_cmd, raw0, raw1);
+		sc->vooc_move_head = false;
+		if (wire_tx0)
+			*wire_tx0 = raw0;
+		return 0;
+	}
 	if (opd_vooc_tx_convert) {
-		if (sc->vooc_move_head)
+		if (sc->vooc_move_head && opd_vooc_move_mode != 1)
 			opd_sc8547_vooc_convert_tx_move(sc);
 		else
 			opd_sc8547_vooc_convert_tx(sc);
@@ -1573,6 +1635,15 @@ static void opd_sc8547_vooc_cur_tick(struct opd_sc8547 *sc)
 		return;
 	}
 
+	/* Staged high-SOC exit: hold the minimum request and let the adapter pull
+	 * the rail down.  Climbing here would keep it pinned at 2*VBAT and make
+	 * the handover violent.
+	 */
+	if (sc->vooc_retiring || sc->vooc_retired) {
+		sc->cur_req = VOOC_CUR_MIN;
+		return;
+	}
+
 	if (!sc->cur_loop_active) {
 		sc->cur_loop_active = true;
 		sc->cur_req = min_t(u8, VOOC_CUR_START, ceiling);
@@ -1648,13 +1719,24 @@ static u8 opd_sc8547_vooc_vbus_status(struct opd_sc8547 *sc)
 	s32 vbat_ref = (s32)sc->cp_vbat;
 	bool x2 = sc->vooc_adapter_type == ADAPTER_TYPE_SVOOC;
 
-	/* The adapter regulates VBUS to 2*(vbatt we report) + ~100mV, so the
-	 * verdict has to use that same steering reference; comparing against
-	 * the raw battery ADC makes every steered rail read HIGH and the
-	 * adapter backs straight off again.  Only the SVOOC path doubles, so
-	 * only it needs the steered reference.
+	/*
+	 * Vendor detect (oplus_voocphy_vbus_vbatt_detect(),
+	 * oplus_ap_voocphy.c:2470-2484) compares the rail against the *gauge*
+	 * battery voltage, unsteered: LOW below 2*gauge+100 mV, HIGH above
+	 * 2*gauge+200 mV.  The adapter regulates to 2*reported+~100 mV where
+	 * reported is the rail-derived estimate (GET_BATT_VOL), so at vendor
+	 * equilibrium diff sits in [100,200] and NORMAL is reached naturally.
+	 *
+	 * Comparing against the steered reference (+120 mV) instead shifted
+	 * diff by -240 mV: the rail sat in the LOW branch at a healthy
+	 * equilibrium, the peak-hold anti-windup below then fabricated NORMAL,
+	 * and the adapter stepped the rail *down* towards 2*reported+100 with
+	 * the new estimate, collapsing ichg to ~0.5 A at ~zero headroom and
+	 * finally to the 18 mA parked rail (measured 2026-12-14: NORMAL at
+	 * 8707 mV -> 8385 mV/530 mA within a second).  Use the raw cp_vbat;
+	 * only the explicit VBUS-target mode compares against its setpoint.
 	 */
-	if (x2)
+	if (x2 && opd_vooc_vbus_target_mv > 0)
 		vbat_ref = opd_vooc_steer_vbat(sc);
 
 	if (x2)
@@ -1699,16 +1781,15 @@ static u8 opd_sc8547_vooc_vbus_status(struct opd_sc8547 *sc)
 		if (diff < opd_vooc_vbus_low_deadband) {
 			sc->vooc_vbatt_err_count = 0;
 			/*
-			 * Anti-windup.  The adapter regulates to 2*reported+100 mV
-			 * while the steer adds 120 mV, so a steered rail sits on
-			 * the LOW edge by construction; near the top of its range
-			 * the adapter cannot deliver the next step and answers the
-			 * endless LOW by dropping the session, measured 2026-12-13
-			 * as a 5 V dive every 30-60 s while the pump was carrying
-			 * 2 A.  Once the rail has stopped rising, keep the session
-			 * instead of demanding a step that does not exist.  The
-			 * no-current case above is handled before this and keeps
-			 * asking.
+			 * Anti-windup.  With the unsteered reference this only fires
+			 * when the adapter is at its own ceiling (diff pinned <100 mV
+			 * and the rail no longer rising): keep answering LOW there
+			 * and the adapter eventually gives up and dives to 5 V
+			 * (measured 2026-12-13 under the old steered reference, where
+			 * it also fired at healthy equilibrium -- see above).  At a
+			 * genuine ceiling a NORMAL merely confirms the rail the
+			 * adapter is already holding at its maximum.  The no-current
+			 * case above is handled before this and keeps asking.
 			 */
 			if (sc->chg_en && sc->cp_ichg >= VOOC_CHG_MIN_MA) {
 				if ((s32)sc->cp_vbus > (s32)sc->vooc_vbus_peak + 40) {
@@ -1808,6 +1889,13 @@ static void opd_sc8547_vooc_clear_session(struct opd_sc8547 *sc)
 	sc->cur_steps = 0;
 	sc->chg_arm_pending = false;
 	sc->vooc_parked = false;
+	sc->vooc_park_ts = jiffies;
+	sc->vooc_retiring = false;
+	/* vooc_retired deliberately survives this and every later clear: it is
+	 * what keeps the boost off for the rest of the current attach after the
+	 * high-SOC exit.  Only a detach or an explicit debugfs start drops it.
+	 */
+	sc->vooc_retire_ts = jiffies;
 	sc->vooc_vbus_peak = 0;
 	sc->vooc_vbus_peak_ts = 0;
 	sc->chg_fail_count = 0;
@@ -2758,6 +2846,12 @@ static void opd_sc8547_vooc_handle_frame(struct opd_sc8547 *sc, u8 rx)
 		dev_info(&sc->client->dev,
 			 "vooc: adapter re-probe rx=0x%02x mid-session, restarting handshake\n",
 			 rx);
+		/* Not after the high-SOC exit: this adapter re-probes by itself
+		 * while the main charger owns the port, and answering it would hand
+		 * the DPDM straight back to the pump we just retired.
+		 */
+		if (sc->vooc_retired)
+			return;
 		if (opd_sc8547_vooc_reset_state(sc))
 			return;
 	}
@@ -3029,7 +3123,7 @@ static void opd_sc8547_vooc_handle_frame(struct opd_sc8547 *sc, u8 rx)
 			   sc->chg_arm_pending, sc->cp_vbus,
 			   sc->chg_fail_count, sc->chg_en_ts);
 	if (opd_vooc_auto_chg_en && !sc->chg_en && !sc->chg_arm_pending &&
-	    !sc->vooc_parked &&
+	    !sc->vooc_parked && !sc->vooc_retired &&
 	    sc->cp_vbus >= VOOC_CHG_EN_MIN_MV && sc->cp_vbus <= VOOC_CHG_EN_MAX_MV &&
 	    (!sc->chg_en_ts ||
 	     time_after_eq(jiffies, sc->chg_en_ts +
@@ -3153,6 +3247,8 @@ static int opd_sc8547_vooc_stop(struct opd_sc8547 *sc)
 /* The power supply core invokes this blocking notifier from changed_work.
  * Drain the old session on a detach even if a new attach follows at once.
  */
+static int opd_sc8547_vooc_read_soc(struct opd_sc8547 *sc);
+
 static int opd_sc8547_vbus_notify(struct notifier_block *nb,
 				  unsigned long event, void *ptr)
 {
@@ -3173,6 +3269,30 @@ static int opd_sc8547_vbus_notify(struct notifier_block *nb,
 	if (!sc->vbus_online) {
 		opd_sc8547_vooc_stop(sc);
 	} else if (!sc->vooc_negotiating) {
+		/* The high-SOC exit is not cleared by the attach edge alone: our
+		 * own handover switches DPDM and the tcpm re-negotiates the port,
+		 * so ONLINE blinks without anyone touching the cable, and a replug
+		 * at 95% only leads the adapter to abandon the rail again a few
+		 * seconds later.  It clears when the battery has come back down
+		 * below the exit threshold, which is the first moment SVOOC is
+		 * worth negotiating again.  The main charger tops the pack off in
+		 * the meantime at 5 V, which is all a nearly full cell takes.
+		 */
+		if (sc->vooc_retired) {
+			int soc;
+
+			if (!opd_sc8547_vooc_read_soc(sc) &&
+			    (soc = sc->vooc_soc) > 0 &&
+			    soc < opd_vooc_exit_soc - VOOC_EXIT_SOC_HYST) {
+				dev_info(&sc->client->dev,
+					 "vooc: SOC back down to %d%%, high-SOC exit cleared\n",
+					 soc);
+				sc->vooc_retired = false;
+				sc->vooc_retiring = false;
+			} else {
+				return NOTIFY_OK;
+			}
+		}
 		sc->vbus_attach_count++;
 		/* Let the attach edge settle before pulsing the PHY. */
 		sc->vooc_restart_pending = true;
@@ -3250,9 +3370,102 @@ fail:
 	return ret;
 }
 
+/* Battery SOC as the power core reports it.  Every policy decision that
+ * depends on SOC (the current ceiling, the high-SOC exit) has to use the same
+ * number the vendor's charger votes with, not the stale copy that only gets
+ * refreshed every tenth poll.
+ */
+static int opd_sc8547_vooc_read_soc(struct opd_sc8547 *sc)
+{
+	union power_supply_propval val = { 0 };
+
+	if (!sc->vooc_batt_psy)
+		sc->vooc_batt_psy = power_supply_get_by_name("mt6375-battery");
+	if (!sc->vooc_batt_psy)
+		return -ENODEV;
+	if (power_supply_get_property(sc->vooc_batt_psy,
+				      POWER_SUPPLY_PROP_CAPACITY, &val))
+		return -EIO;
+	sc->vooc_soc = val.intval;
+	return 0;
+}
+
+/*
+ * Coordinated high-SOC exit.
+ *
+ * The adapter gives up the boost on its own once the battery is nearly full:
+ * measured 2026-12-14 it dropped the rail to ~2xVBAT with 20mA at 94-95% SOC
+ * and then pulled VBUS to 0, which the USB controller reports as a detach and
+ * re-enumerates.  Our side had no SOC policy, so the poll work kept the
+ * session armed at a rail the adapter had already abandoned; the RX budget
+ * collapsed to 5 s and the session was restarted, re-handed the DPDM to the
+ * SoC and re-enumerated USB again - every few tens of seconds.
+ *
+ * Leaving first turns that teardown into one orderly handover: lower the
+ * request so the adapter brings the rail down gently, then switch the pump
+ * off, release the main charger and give the port back exactly once.  The
+ * retired flag keeps every restart path (re-probe, stall, arm gate, attach)
+ * from re-arming the boost for the rest of this plug-in.
+ */
+static void opd_sc8547_vooc_retire_tick(struct opd_sc8547 *sc)
+{
+	int soc;
+
+	if (opd_vooc_exit_soc <= 0 || sc->vooc_retired)
+		return;
+	if (sc->vooc_grant_type != ADAPTER_TYPE_SVOOC)
+		return;
+	/* The cached copy only refreshes every tenth data update, which at a 1 ms
+	 * poll is fast enough but at 20 ms is not; read it here, rate limited so
+	 * the power supply mutex is not taken at poll rate.
+	 */
+	if (!sc->vooc_retire_ts ||
+	    time_after_eq(jiffies, sc->vooc_retire_ts + msecs_to_jiffies(1000)) ||
+	    !sc->vooc_retiring)
+		opd_sc8547_vooc_read_soc(sc);
+	soc = sc->vooc_soc;
+
+	if (soc <= 0 || soc < opd_vooc_exit_soc)
+		return;
+
+	if (!sc->vooc_retiring) {
+		sc->vooc_retiring = true;
+		sc->vooc_retire_ts = jiffies;
+		/* The rail is ours to bring down now, so the parked detector must
+		 * not race us for it and release the main charger mid-slope.
+		 */
+		sc->vooc_parked = false;
+		sc->vooc_idle_ts = 0;
+		sc->cur_req = VOOC_CUR_MIN;
+		sc->vooc_need_change_current = 1;
+		dev_info(&sc->client->dev,
+			 "vooc: SOC %d%% >= exit threshold %d%%, lowering the request to %dmA before handover\n",
+			 soc, opd_vooc_exit_soc, VOOC_CUR_MIN * 100);
+		return;
+	}
+
+	if (time_before(jiffies, sc->vooc_retire_ts +
+			msecs_to_jiffies(VOOC_RETIRE_SETTLE_MS)))
+		return;
+
+	sc->vooc_retired = true;
+	sc->vooc_retiring = false;
+	dev_info(&sc->client->dev,
+		 "vooc: retiring SVOOC at %d%% SOC (vbus=%dmV ichg=%dmA), main charger takes the port\n",
+		 soc, sc->cp_vbus, sc->cp_ichg);
+	opd_sc8547_vooc_stop(sc);
+}
+
 static void opd_sc8547_vooc_restart_session(struct opd_sc8547 *sc)
 {
-	int ret = opd_sc8547_vooc_start(sc);
+	int ret;
+
+	/* A retired attach must not be re-armed: that is the whole point of the
+	 * high-SOC exit, and the stall paths would undo it every few seconds.
+	 */
+	if (sc->vooc_retired)
+		return;
+	ret = opd_sc8547_vooc_start(sc);
 
 	if (ret) {
 		dev_err_ratelimited(&sc->client->dev, "vooc: restart failed: %d\n", ret);
@@ -3356,6 +3569,9 @@ static void opd_sc8547_vooc_poll(struct work_struct *work)
 	opd_sc8547_vooc_health_tick(sc);
 	if (!sc->vooc_negotiating)
 		return;
+	opd_sc8547_vooc_retire_tick(sc);
+	if (!sc->vooc_negotiating)
+		return;
 	/*
 	 * Parked rail: the pump is enabled and still "switching" but moves no
 	 * charge, and the adapter has stopped asking anything.  Nothing raises
@@ -3383,8 +3599,9 @@ static void opd_sc8547_vooc_poll(struct work_struct *work)
 			if (sc->vooc_idle_events < 0xffff)
 				sc->vooc_idle_events++;
 			dev_warn_ratelimited(&sc->client->dev,
-				 "vooc: pump enabled but no charge current (vbus=%dmV vbat=%dmV ibus=%dmA), holding session\n",
-				 sc->cp_vbus, sc->cp_vbat, sc->cp_ichg);
+				 "vooc: pump enabled but no charge current (vbus=%dmV vbat=%dmV ibus=%dmA int_flag=0x%02x reg06=0x%02x), holding session\n",
+				 sc->cp_vbus, sc->cp_vbat, sc->cp_ichg,
+				 sc->int_flag, sc->cp_status);
 			/*
 			 * Holding the rail with the main charger suspended is worse than
 			 * restarting: measured 2026-12-13 the parked rail sat at 7.6 V with
@@ -3396,6 +3613,7 @@ static void opd_sc8547_vooc_poll(struct work_struct *work)
 			 */
 			if (!sc->vooc_parked) {
 				sc->vooc_parked = true;
+				sc->vooc_park_ts = jiffies;
 				opd_sc8547_set_chg_enable(sc, false);
 				sc->chg_en = false;
 				opd_sc8547_vooc_set_main_suspend(sc, false);
@@ -3403,14 +3621,14 @@ static void opd_sc8547_vooc_poll(struct work_struct *work)
 		}
 	} else {
 		sc->vooc_idle_ts = 0;
-		if (sc->cp_ichg >= VOOC_CHG_MIN_MA)
-			sc->vooc_parked = false;
-		/* The adapter raised the rail again: let the arm gate retry the
-		 * pump instead of keeping the main charger for the rest of the
-		 * session.
+		/*
+		 * Only a frame that arrived after we parked means the adapter took
+		 * the rail back.  The main charger we just released also pushes
+		 * cp_ichg past VOOC_CHG_MIN_MA and the rail above 2*VBAT, which used
+		 * to un-park us here and hand the 5 s stall timer straight back.
 		 */
-		else if (sc->vooc_parked &&
-			 (s32)sc->cp_vbus >= 2 * (s32)sc->cp_vbat + 300)
+		if (sc->vooc_parked &&
+		    time_after_eq(sc->vooc_last_frame_ts, sc->vooc_park_ts))
 			sc->vooc_parked = false;
 	}
 	/* Silence alone is not a fault while the pump keeps converting: the
@@ -3425,6 +3643,7 @@ static void opd_sc8547_vooc_poll(struct work_struct *work)
 	 * must not restart the session every 5 s (measured 2026-12-13).
 	 */
 	if (sc->vooc_grant_type == ADAPTER_TYPE_SVOOC && !sc->vooc_parked &&
+	    !sc->vooc_retired &&
 	    time_after_eq(jiffies, sc->vooc_switch_ts +
 			  msecs_to_jiffies(VOOC_SWITCH_TIMEOUT_MS)))
 		stalled = sc->vooc_main_suspended ? "pump not switching" : "pump idle";
@@ -3434,7 +3653,11 @@ static void opd_sc8547_vooc_poll(struct work_struct *work)
 	 * even though the pump still converts, because the adapter is then the
 	 * part nobody can vouch for.
 	 */
-	else if (sc->cp_vbus >= 6000 &&
+	/* A parked rail is an intentional adapter-idle state. Do not turn
+	 * its silence into a pump restart; health checks still run above, and
+	 * a new frame or USB detach drives the next state transition.
+	 */
+	else if (!sc->vooc_parked && !sc->vooc_retired && sc->cp_vbus >= 6000 &&
 		 time_after_eq(jiffies, sc->vooc_last_frame_ts +
 			       msecs_to_jiffies(sc->chg_en ? VOOC_RX_HEALTHY_MS :
 						VOOC_RX_TIMEOUT_MS)))
@@ -3450,7 +3673,7 @@ static void opd_sc8547_vooc_poll(struct work_struct *work)
 	 * 5025mV phase=0x04 model=0x6c`, then the whole curve was replayed four
 	 * times in two seconds) and kept the adapter from ever offering more.
 	 */
-	else if (!sc->chg_en && !sc->vooc_parked &&
+	else if (!sc->chg_en && !sc->vooc_parked && !sc->vooc_retired &&
 		 sc->vooc_grant_type != ADAPTER_TYPE_VOOC30 &&
 		 sc->vooc_grant_type != ADAPTER_TYPE_VOOC20 &&
 		 time_after_eq(jiffies, sc->vooc_progress_ts + msecs_to_jiffies(5000))) {
@@ -3789,6 +4012,9 @@ static int opd_sc8547_dbg_vooc_show(struct seq_file *s, void *v)
 	seq_printf(s, "grant_type=%u main_suspended=%d stop_pending=%d restarts=%u\n",
 		   sc->vooc_grant_type, sc->vooc_main_suspended,
 		   sc->vooc_stop_pending, sc->boost_restarts);
+	seq_printf(s, "soc=%d%% exit_soc=%d retire retiring=%d retired=%d parked=%d\n",
+		   sc->vooc_soc, opd_vooc_exit_soc, sc->vooc_retiring,
+		   sc->vooc_retired, sc->vooc_parked);
 	seq_printf(s, "cur loop=%d req=%u steps=%u vbus_max=%dmV ichg=%dmA\n",
 		   sc->cur_loop_active, sc->cur_req, sc->cur_steps,
 		   sc->cur_vbus_max, sc->cp_ichg);

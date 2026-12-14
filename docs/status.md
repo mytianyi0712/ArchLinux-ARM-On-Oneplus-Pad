@@ -37,7 +37,7 @@
 | 闪光灯 | 可用 | `opd-flash.ko` 注册 LED flash class 与 V4L2 flash subdev：torch 24–120 mA、flash 28–1 180 mA，`flash_strobe` 700 ms 超时自动关断；GPIO16 ENF、GPIO120 ENM/PWM。本板 PWM 计数器实际跑在 32.768 kHz，period 取 100 计数（约 331 Hz），避免 1000 计数下 32 Hz 的可见闪烁。2026-12-06 修复超时 work 与 setter/remove 的 `cancel_work_sync()` 死锁（work 改 `mutex_trylock()`，状态读改 `READ_ONCE()`）；`opd-flash.ko` `d1f19db2…` 已上机，100 次 100 ms 超时 + `rmmod` 循环通过 |
 | 振动 / NFC | 无硬件 | 本机生效 overlay（e01-id1）无 haptic/NFC 节点；`mt6368_vibr` 用作后摄 AF 电源，手机变体的 AW86927/SN220T 不适用 |
 | USB-C 扩展坞 | 可用 | `source + host` 与 `sink + host` 两种角色下键鼠、读卡器、NVMe 均正常；先插坞再插供电时由 `opd-dock-role` 主动请求 PR_Swap 完成切换。早期“接 PD 电源后 USB 2.0 失效”经 `e5527f2` 修复并复验 |
-| 充电 | 部分可用 | 原厂 5 V、直插 9 V PD 与经扩展坞 9 V PD 均实测通过；SuperVOOC 自动握手并可稳定灌流：72–78 % SOC 段 8.9–9.05 V / 2.4–2.95 A（约 26 W），83–87 % 段 8.95 V / 2.0 A（约 18 W）。适配器约每 45–60 s 自行复位到 5 V 再重升（驱动 `restarts=0`，未参与），约 27 % 回包未被芯片确认。官方 Android 15 OTA 项目 24922 的 DTBO、热控配置已离线解析，现场 OCP/overlay 与断连根因待核，见 `../../supervooc-状态.md` §12.11–§12.13 及 `../../官方OTA-SuperVOOC取证-2026-12-13.md` |
+| 充电 | 部分可用 | 原厂 5 V、直插 9 V PD 与经扩展坞 9 V PD 均实测通过；SuperVOOC 自动握手并可稳定灌流：72–78 % SOC 段 8.9–9.05 V / 2.4–2.95 A（约 26 W），83–87 % 段 8.95 V / 2.0 A（约 18 W）。**周期性掉压根因已定稿（2026-12-14）**：适配器在高 SOC 自行收摊，我方无退场逻辑而把收尾放大成 USB 重枚举；P0 协调退场（`opd_vooc_exit_soc` 默认 93）已上机验收，退场后交主充、60 s 内 0 次掉压。残留：中段间歇收摊、约 27 % 回包未被芯片确认。官方 Android 15 OTA 项目 24922 的 DTBO、热控配置已离线解析，现场 OCP/overlay 待核，见 `../../supervooc-状态.md` §12.11–§12.15 及 `../../官方OTA-SuperVOOC取证-2026-12-13.md` |
 | 电量计 | 可用 | 采用原厂 ZCV 查表、IR 内阻补偿与库仑计数，电量读数与电压匹配 |
 | 关机 | 可用 | 通过 PSCI 实现完整掉电；若关机时仍插着充电线，PMIC 会按充电逻辑重新拉起开机 |
 | 系统休眠（suspend） | 可用 | s2idle：睡眠前解绑 gadget UDC、halt VCP，唤醒后重载 TCM 重新放核；超过 3 分钟的睡眠依赖 `WatchdogSec=0` drop-in，否则 systemd 会在唤醒瞬间杀掉 logind/journald |
@@ -175,7 +175,7 @@ H.264 硬件解码已可被常用软件直接调用：VCP 固件冷启动后发�
 
 早期 `tcpm.c` 有一条板级 quirk `usb_partner_5v`（带 USB_COMM 位的数据设备压 5 V），依据是 bring-up 时 9 V 会掉坞的下游 5 V 电。2026-12-04 复测后该依据不成立（9 V 下 hub、鼠标、读卡器、NVMe 全部在线），r236 起默认关闭，保留 `usb_partner_5v=1` 作为旧坞回退开关。
 
-SuperVOOC 私有协议已实现：`opd-sc8547a.c` 走 DPDM 帧协议驱动 SC8547A 电荷泵，`opd-mt6375.c` 提供快充接管期间的暂停/恢复投票。2026-12-13 自动进入 SVOOC 后可稳定灌流（8.9–9.05 V / 2.4–2.95 A；83 % 以上 8.95 V / 2.0 A），同时修复 allow 位序、`0xa8` 首帧误判、停放电压轨、`disable_pump` 提前返回导致主充永久挂起，以及默认死区把适配器稳压点判成 LOW 的问题。适配器仍约每 45–60 s 自行复位一次，回包约 27 % 未被芯片确认。开机自动接管由 `rootfs/overlay/etc/modprobe.d/opd-sc8547a.conf` 打开。官方 Android 15 OTA 已给出项目 24922 的 SC8547A DTBO 参数和 SVOOC 温控表，但实际 overlay、OCP 寄存器值与掉电因果仍需现场日志核对，见 `../../supervooc-状态.md` §12.11–§12.13 和 `../../官方OTA-SuperVOOC取证-2026-12-13.md`。
+SuperVOOC 私有协议已实现：`opd-sc8547a.c` 走 DPDM 帧协议驱动 SC8547A 电荷泵，`opd-mt6375.c` 提供快充接管期间的暂停/恢复投票。2026-12-13 自动进入 SVOOC 后可稳定灌流（8.9–9.05 V / 2.4–2.95 A；83 % 以上 8.95 V / 2.0 A），同时修复 allow 位序、`0xa8` 首帧误判、停放电压轨、`disable_pump` 提前返回导致主充永久挂起，以及默认死区把适配器稳压点判成 LOW 的问题。2026-12-14 定稿周期性掉压根因（适配器高 SOC 收摊 + 我方无退场逻辑），实现 P0 协调退场（`opd_vooc_exit_soc` 默认 93，含三条 stalled 判据的 `!vooc_retired` 保护）并上机验收：退场后交主充，60 s 内 0 次掉压。残留中段间歇收摊与约 27 % 回包未确认。开机自动接管由 `rootfs/overlay/etc/modprobe.d/opd-sc8547a.conf` 打开。官方 Android 15 OTA 已给出项目 24922 的 SC8547A DTBO 参数和 SVOOC 温控表，但实际 overlay、OCP 寄存器值仍需现场日志核对，见 `../../supervooc-状态.md` §12.11–§12.15 和 `../../官方OTA-SuperVOOC取证-2026-12-13.md`。
 
 ---
 
