@@ -17,7 +17,7 @@ snapshot() {
 		echo "---- $(date -Is) boot $(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
 		echo "-- rfkill"; rfkill list bluetooth 2>&1
 		echo "-- modules"; lsmod | grep -E '^(btmtk|bluetooth)' || true
-		echo "-- hci"; timeout 5 hciconfig -a hci0 2>&1 | sed -n '1,9p'
+		echo "-- hci"; timeout 5 bluetoothctl show 2>&1 | head -9
 		echo "-- show"; timeout 8 "$BC" show 2>&1 | grep -E 'Controller|Powered|Discovering|Address' || true
 		echo "-- dmesg"; dmesg | grep -iE 'hci0|btmtk' | tail -12
 	} >>"$LOG" 2>&1
@@ -30,8 +30,8 @@ controller_state() {
 	[ -d /sys/class/bluetooth/hci0 ] || { echo missing; return; }
 	blocked && { echo blocked; return; }
 
-	addr=$(timeout 5 hciconfig hci0 2>/dev/null |
-		sed -n 's/.*BD Address: \([0-9A-Fa-f:]*\).*/\1/p' | head -n 1)
+	addr=$(timeout 5 bluetoothctl show 2>/dev/null |
+		sed -n 's/.*Controller \([0-9A-Fa-f:]*\).*/\1/p' | head -n 1)
 	[ -n "$addr" ] || { echo broken; return; }
 	[ "$addr" = "00:00:00:00:00:00" ] && { echo broken; return; }
 
@@ -94,7 +94,7 @@ fix() {
 	check && { log "recovered at step 2"; return 0; }
 
 	log "step 3: HCI reset"
-	hciconfig hci0 reset >>"$LOG" 2>&1
+	timeout 5 bluetoothctl power on >>"$LOG" 2>&1 || true
 	systemctl restart bluetooth >>"$LOG" 2>&1
 	sleep 4
 	check && { log "recovered at step 3"; return 0; }

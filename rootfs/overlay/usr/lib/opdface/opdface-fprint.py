@@ -126,10 +126,39 @@ class Device:
     def __init__(self, conn):
         self.conn = conn
         self.claimed = None       # 已 Claim 的用户名
+        self.claimed_sender = None  # 独占 Claim 的 D-Bus 唯一连接名
+        self.claimed_uid = None
+        self.claim_serial = 0
         self.verifying = False
         self.enrolling = False
         self.finger_needed = False
         self.stop_event = threading.Event()
+
+    def drop_claim(self, reason=None):
+        """撤销当前 Claim，并让正在运行的异步认证结果失效。"""
+        had = self.claimed is not None or self.claimed_sender is not None
+        self.stop_event.set()
+        self.claim_serial += 1
+        self.claimed = None
+        self.claimed_sender = None
+        self.claimed_uid = None
+        if had and reason:
+            sys.stderr.write("opdface-fprint: dropped claim: %s\n" % reason)
+            sys.stderr.flush()
+
+    def require_claim(self, sender, invocation):
+        if not self.claimed:
+            invocation.return_dbus_error(
+                "net.reactivated.Fprint.Error.NoEnrolledPrints", "先 Claim"
+            )
+            return False
+        if sender != self.claimed_sender:
+            invocation.return_dbus_error(
+                "net.reactivated.Fprint.Error.PermissionDenied",
+                "Claim 已属于其他 D-Bus 连接",
+            )
+            return False
+        return True
 
     # ---- properties -----------------------------------------------------
     def get_property(self, iface, prop):
@@ -180,14 +209,14 @@ class Device:
     def emit_enroll_status(self, result, done):
         self.emit("EnrollStatus", result, done)
 
-    def run_enroll(self):
-        user = self.claimed
+    def run_enroll(self, user, serial):
         self.set_finger_needed(True)
         result = engine_call(
             {"cmd": "enroll", "user": user, "timeout": 5.0}, timeout=5.0
         )
         self.set_finger_needed(False)
-        if self.stop_event.is_set():
+        if (self.stop_event.is_set() or serial != self.claim_serial
+                or self.claimed != user):
             self.enrolling = False
             return
         if result.get("ok"):
@@ -197,11 +226,11 @@ class Device:
             self.emit_enroll_status("enroll-failed", True)
         self.enrolling = False
 
-    def run_verify(self):
-        user = self.claimed
+    def run_verify(self, user, serial):
         self.emit("VerifyFingerSelected", "any")
         result = engine_verify(user)
-        if self.stop_event.is_set():
+        if (self.stop_event.is_set() or serial != self.claim_serial
+                or self.claimed != user):
             self.verifying = False
             return
         if result.get("ok"):
@@ -246,43 +275,48 @@ class Device:
                         "只能 Claim 自己",
                     )
                     return
-                if self.verifying:
+                if self.claimed or self.verifying or self.enrolling:
                     invocation.return_dbus_error(
                         "net.reactivated.Fprint.Error.AlreadyInUse",
-                        "验证进行中",
+                        "设备已被占用",
                     )
                     return
+                self.claim_serial += 1
                 self.claimed = user
+                self.claimed_sender = sender
+                self.claimed_uid = uid
+                self.stop_event.clear()
                 invocation.return_value(None)
             elif method == "Release":
-                self.claimed = None
+                if not self.require_claim(sender, invocation):
+                    return
+                self.drop_claim()
                 invocation.return_value(None)
             elif method == "VerifyStart":
-                if not self.claimed:
-                    invocation.return_dbus_error(
-                        "net.reactivated.Fprint.Error.NoEnrolledPrints",
-                        "先 Claim 再 VerifyStart",
-                    )
+                if not self.require_claim(sender, invocation):
                     return
-                if self.verifying:
+                if self.verifying or self.enrolling:
                     invocation.return_dbus_error(
                         "net.reactivated.Fprint.Error.AlreadyInUse",
-                        "验证已在进行",
+                        "设备正忙",
                     )
                     return
+                user = self.claimed
+                serial = self.claim_serial
                 self.verifying = True
                 self.stop_event.clear()
-                threading.Thread(target=self.run_verify, daemon=True).start()
+                threading.Thread(
+                    target=self.run_verify, args=(user, serial), daemon=True
+                ).start()
                 invocation.return_value(None)
             elif method == "VerifyStop":
+                if not self.require_claim(sender, invocation):
+                    return
                 self.stop_event.set()
+                self.claim_serial += 1
                 invocation.return_value(None)
             elif method == "EnrollStart":
-                if not self.claimed:
-                    invocation.return_dbus_error(
-                        "net.reactivated.Fprint.Error.NoEnrolledPrints",
-                        "先 Claim 再 EnrollStart",
-                    )
+                if not self.require_claim(sender, invocation):
                     return
                 if self.enrolling or self.verifying:
                     invocation.return_dbus_error(
@@ -290,29 +324,39 @@ class Device:
                         "设备正忙",
                     )
                     return
+                user = self.claimed
+                serial = self.claim_serial
                 self.enrolling = True
                 self.stop_event.clear()
-                threading.Thread(target=self.run_enroll, daemon=True).start()
+                threading.Thread(
+                    target=self.run_enroll, args=(user, serial), daemon=True
+                ).start()
                 invocation.return_value(None)
             elif method == "EnrollStop":
+                if not self.require_claim(sender, invocation):
+                    return
                 self.stop_event.set()
+                self.claim_serial += 1
                 invocation.return_value(None)
             elif method == "ListEnrolledFingers":
                 (user,) = params.unpack()
-                user = user or self._name_of_uid(self._caller_uid(conn, sender))
+                uid = self._caller_uid(conn, sender)
+                user = user or self._name_of_uid(uid)
+                if uid != 0 and uid != self._uid_of(user):
+                    invocation.return_dbus_error(
+                        "net.reactivated.Fprint.Error.PermissionDenied",
+                        "只能查询自己的人脸登记",
+                    )
+                    return
                 invocation.return_value(
                     GLib.Variant("(as)", (["any"] if state_of(user) else [],))
                 )
             elif method in ("DeleteEnrolledFingers", "DeleteEnrolledFingers2",
                             "DeleteEnrolledFinger"):
                 # 本引擎只有一个前摄模板，删除即移除登记
-                user = self.claimed
-                if not user:
-                    invocation.return_dbus_error(
-                        "net.reactivated.Fprint.Error.NoEnrolledPrints",
-                        "未 Claim",
-                    )
+                if not self.require_claim(sender, invocation):
                     return
+                user = self.claimed
                 for suffix in (".json", ".secret"):
                     path = os.path.join("/var/lib/opdface", user + suffix)
                     try:
@@ -370,6 +414,20 @@ def main():
     node_dev = Gio.DBusNodeInfo.new_for_xml(DEVICE_XML)
     conn = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
     device = Device(conn)
+
+    def on_name_owner_changed(conn, sender_name, path, iface, signal_name, params):
+        try:
+            name, _old, new = params.unpack()
+        except Exception:
+            return
+        if not new and device.claimed_sender and name == device.claimed_sender:
+            device.drop_claim("client disconnected")
+
+    conn.signal_subscribe(
+        "org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged",
+        "/org/freedesktop/DBus", None, Gio.DBusSignalFlags.NONE,
+        on_name_owner_changed,
+    )
 
     def on_call(conn, sender, path, iface, method, params, invocation):
         device.call(conn, sender, path, iface, method, params, invocation)

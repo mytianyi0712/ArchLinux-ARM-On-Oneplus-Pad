@@ -315,6 +315,15 @@ static struct dev_pm_domain opd_gpu_pm_domain = {
 /* GPU device whose power domain we replaced, kept for detach on unload. */
 static struct device *opd_gpu_dev;
 
+static void opd_gpu_detach_pm_domain(void)
+{
+	if (!opd_gpu_dev)
+		return;
+	dev_pm_domain_set(opd_gpu_dev, NULL);
+	put_device(opd_gpu_dev);
+	opd_gpu_dev = NULL;
+}
+
 static void opd_gpu_attach_pm_domain(void)
 {
 	struct device_node *np;
@@ -331,12 +340,12 @@ static void opd_gpu_attach_pm_domain(void)
 	if (device_is_bound(&gpu->dev)) {
 		dev_warn(&gpu->dev,
 			 "already bound; MFG power domain not attached\n");
-	} else {
-		dev_pm_domain_set(&gpu->dev, &opd_gpu_pm_domain);
-		get_device(&gpu->dev);
-		opd_gpu_dev = &gpu->dev;
+		put_device(&gpu->dev);
+		return;
 	}
-
+	dev_pm_domain_set(&gpu->dev, &opd_gpu_pm_domain);
+	get_device(&gpu->dev);
+	opd_gpu_dev = &gpu->dev;
 	dev_info(&gpu->dev, "MFG power domain attached (GPUEB power control)\n");
 	put_device(&gpu->dev);
 }
@@ -857,11 +866,7 @@ static int __init opd_gpu_pwr_init(void)
 	if (ret) {
 		pr_err("opd-gpu-pwr: cannot register MFG clock driver: %d\n",
 		       ret);
-		if (opd_gpu_dev) {
-			dev_pm_domain_set(opd_gpu_dev, NULL);
-			put_device(opd_gpu_dev);
-			opd_gpu_dev = NULL;
-		}
+		opd_gpu_detach_pm_domain();
 		return ret;
 	}
 
@@ -870,6 +875,7 @@ static int __init opd_gpu_pwr_init(void)
 		pr_err("opd-gpu-pwr: cannot register GPUEB power driver: %d\n",
 		       ret);
 		platform_driver_unregister(&opd_mfg_driver);
+		opd_gpu_detach_pm_domain();
 		return ret;
 	}
 
@@ -883,11 +889,7 @@ static int __init opd_gpu_pwr_init(void)
 static void __exit opd_gpu_pwr_exit(void)
 {
 	/* Undo opd_gpu_attach_pm_domain(): leave the device's own domain. */
-	if (opd_gpu_dev) {
-		dev_pm_domain_set(opd_gpu_dev, NULL);
-		put_device(opd_gpu_dev);
-		opd_gpu_dev = NULL;
-	}
+	opd_gpu_detach_pm_domain();
 
 	debugfs_remove_recursive(opd_debugfs_dir);
 	opd_debugfs_dir = NULL;

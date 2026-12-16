@@ -291,6 +291,20 @@ rescue_shell() {
   # Marker for userspace/opd-ttygs0-shell.sh and for the next boot.
   mkdir -p /run 2>/dev/null
   : > /run/opd-rescue 2>/dev/null
+  # Rescue can be entered immediately (for example OPD_ROOT_TRIES=0), well
+  # before the USB controller has published its UDC.  Bind the ACM gadget here
+  # as well as in the normal path, otherwise the rescue shell runs only on the
+  # panel and the host never sees ttyGS0.
+  if [ -n "$G" ] && [ -d /sys/kernel/config/usb_gadget ]; then
+    ri=0
+    while [ "$ri" -lt 30 ]; do
+      R=$(gadget_bind 2>/dev/null)
+      [ "$R" = bound ] && { say "GADGET: rescue acm bound to $(cat "$G/UDC")"; break; }
+      ri=$((ri + 1))
+      sleep 1
+    done
+    [ "$R" = bound ] || say "GADGET: rescue acm not bound ($R)"
+  fi
   # A shell on the panel console, and one on the gadget serial when a host
   # attaches, so either in-band path works.  Both loops are bounded by the same
   # deadline so PID1 can never sit here forever if the panel shell dies.

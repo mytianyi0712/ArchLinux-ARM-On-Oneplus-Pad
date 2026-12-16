@@ -3,6 +3,13 @@
 #
 # Usage: ./scripts/build-modules.sh /path/to/linux-7.3.4 [--lenient] [--no-install-pkg]
 #
+# The package is a single clean /lib/modules/<release> tree: in-tree modules
+# from modules_install plus every declared out-of-tree module under extra/.
+# An unsuffixed kernel release (e.g. 7.3.4) is refused because it would reuse
+# the old r252 directory and can let stale modules shadow the new package
+# (release audit RC-15).  Set OPD_ALLOW_UNSUFFIXED_RELEASE=1 only for a
+# deliberate legacy experiment.
+#
 # The kernel tree must already be configured for OPD2407 and built through
 # `make modules` (build-kernel.sh does this).  `make modules_prepare` alone is
 # not enough: it does not write the in-tree module symbol versions that
@@ -78,7 +85,15 @@ export KBUILD_BUILD_HOST="${KBUILD_BUILD_HOST:-opd2407}"
 export KCFLAGS="-ffile-prefix-map=$KDIR=. ${KCFLAGS:-}"
 
 KREL="$(make -s -C "$KDIR" ARCH=arm64 kernelrelease 2>/dev/null || true)"
+KVER="$(make -s -C "$KDIR" ARCH=arm64 kernelversion 2>/dev/null || true)"
 [ -n "$KREL" ] && echo "kernel release: $KREL"
+if [ -n "$KREL" ] && [ "$KREL" = "$KVER" ] &&
+   [ "${OPD_ALLOW_UNSUFFIXED_RELEASE:-0}" != 1 ]; then
+    echo "error: refusing to package unsuffixed kernel release '$KREL';" \
+         "rebuild with build-kernel.sh and RELEASE=<tag> so modules install" \
+         "under a unique /lib/modules/$KREL-<tag> directory" >&2
+    exit 1
+fi
 
 check_mod() {
     # $1 = .ko path, $2 = expected module name (file stem)
@@ -314,6 +329,7 @@ if grep -q '^CONFIG_DRM_MEDIATEK=m' "$KDIR/.config"; then
     echo "== display (in-tree mediatek-drm) =="
     rm -f "$KDIR/drivers/gpu/drm/mediatek/mediatek-drm.ko"
     make -C "$KDIR" M="$KDIR/drivers/gpu/drm/mediatek" ARCH=arm64 LLVM=1 -j"$jobs" modules
+    mkdir -p "$ROOT/output/modules/display"
     if check_mod "$KDIR/drivers/gpu/drm/mediatek/mediatek-drm.ko" mediatek-drm.ko; then
         cp "$KDIR/drivers/gpu/drm/mediatek/mediatek-drm.ko" \
             "$ROOT/output/modules/display/"
@@ -408,6 +424,54 @@ if [ "$fail" = 0 ] && [ "$NOPKG" = 0 ]; then
     echo "== install package (modules_install -> output/modules/install) =="
     make -C "$KDIR" ARCH=arm64 LLVM=1 INSTALL_MOD_PATH="$stage" \
         INSTALL_MOD_STRIP=1 modules_install >/dev/null || fail=1
+    # modules_install creates build/source symlinks back to the host kernel
+    # tree.  They are host-specific, unnecessary at runtime, and would make a
+    # "clean" install package depend on (and potentially expose) the builder.
+    rm -f "$stage/lib/modules/$rel/build" "$stage/lib/modules/$rel/source"
+
+    # Put every declared out-of-tree module into the same clean tree.  Do not
+    # copy from output/modules/*/*.ko: stale published directories can contain
+    # legacy duplicates (audit RC-15).  Strip debug info like modules_install
+    # does for in-tree modules.
+    if [ "$fail" = 0 ]; then
+        strip_tool=""
+        if command -v llvm-strip >/dev/null 2>&1; then
+            strip_tool="llvm-strip"
+        elif command -v aarch64-linux-gnu-strip >/dev/null 2>&1; then
+            strip_tool="aarch64-linux-gnu-strip"
+        else
+            echo "error: no llvm-strip or aarch64-linux-gnu-strip to package out-of-tree modules" >&2
+            fail=1
+        fi
+        for d in "${MODULE_DIRS[@]}"; do
+            src="$ROOT/kernel/drivers/$d"
+            [ -f "$src/Makefile" ] || continue
+            while IFS= read -r ko; do
+                [ -n "$ko" ] || continue
+                if [ ! -f "$src/$ko" ]; then
+                    echo "error: declared out-of-tree module missing: $src/$ko" >&2
+                    fail=1
+                    continue
+                fi
+                dest="$stage/lib/modules/$rel/extra/${OUTDIR[$d]}/$ko"
+                mkdir -p "$(dirname "$dest")"
+                cp "$src/$ko" "$dest"
+                if [ -n "$strip_tool" ]; then
+                    "$strip_tool" --strip-debug "$dest" || fail=1
+                fi
+            done < <(declared_ko "$src/Makefile")
+        done
+    fi
+
+    if [ "$fail" = 0 ]; then
+        # Rebuild the release's module index *inside the package* after adding
+        # the out-of-tree modules.  modules_install + depmod runs before they
+        # exist, so without this the tar's modules.dep/modules.alias do not
+        # mention extra/* and modprobe <name> cannot resolve them on the device
+        # (the gate would still pass only because it runs depmod itself).
+        depmod -b "$stage" "$rel" || fail=1
+    fi
+
     pkg="$ROOT/output/modules/install/modules-$rel.tar"
     if [ "$fail" = 0 ]; then
         mkdir -p "$(dirname "$pkg")"
@@ -422,6 +486,13 @@ if [ "$fail" = 0 ] && [ "$NOPKG" = 0 ]; then
                 fail=1
             }
         done
+    fi
+    if [ "$fail" = 0 ]; then
+        gate_args=(--package "$pkg" --release "$rel" --work-dir "$ROOT/build")
+        if [ -n "${OPD_BASELINE_MODULES_TAR:-}" ]; then
+            gate_args+=(--baseline-tar "$OPD_BASELINE_MODULES_TAR")
+        fi
+        python3 "$ROOT/scripts/check-modules-package.py" "${gate_args[@]}" || fail=1
     fi
     if [ "$fail" = 0 ]; then
         "$ROOT/scripts/update-sums.sh" "modules/install/modules-$rel.tar" >/dev/null \

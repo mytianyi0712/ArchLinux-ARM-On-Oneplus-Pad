@@ -1,16 +1,10 @@
 [Unit]
-Description=Release the USB gadget around system sleep
-Documentation=man:systemd.special(7)
-# mtu3 cannot enter its IP sleep while a gadget is bound to the UDC, so the
-# UDC is released before sleep.target and bound back on the way out.
-Before=sleep.target
-After=opd-vcp.service
+Description=Deprecated compatibility unit (USB sleep handled by systemd-sleep hook)
+Documentation=man:systemd-sleep(8)
+# 新系统由 /usr/lib/systemd/system-sleep/opd-usb-sleep 处理每次睡眠/唤醒；
+# 本单元保留为空操作，避免旧系统遗留的 enable 符号链接继续立即解绑 UDC。
+ConditionPathExists=!/usr/lib/systemd/system-sleep/opd-usb-sleep
 
 [Service]
 Type=oneshot
-RemainAfterExit=yes
-ExecStart=/usr/local/sbin/opd-usb-sleep.sh pre
-ExecStop=/usr/local/sbin/opd-usb-sleep.sh post
-
-[Install]
-WantedBy=sleep.target
+ExecStart=/bin/true

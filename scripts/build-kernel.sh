@@ -19,6 +19,12 @@ if [ -z "$RELEASE" ] && [ -f "$ROOT/scripts/release.txt" ]; then
     RELEASE="$(tr -d '[:space:]' < "$ROOT/scripts/release.txt")"
 fi
 RELEASE="${RELEASE:-r221}"
+case "$RELEASE" in
+    *[!A-Za-z0-9._-]*|'')
+        echo "error: release tag '$RELEASE' must contain only A-Z a-z 0-9 . _ -" >&2
+        exit 2
+        ;;
+esac
 
 if [ -z "$KDIR" ] || [ ! -f "$KDIR/Makefile" ]; then
     echo "usage: $0 /path/to/linux-7.3.4 [release]" >&2
@@ -102,6 +108,18 @@ echo "== config =="
 cp "$ROOT/kernel/config/opd2407-7.3.4.config" "$KDIR/.config"
 # Point the built-in initramfs at the archive just regenerated above.
 sed -i "s#^CONFIG_INITRAMFS_SOURCE=.*#CONFIG_INITRAMFS_SOURCE=\"$ROOT/build/arch-initramfs.cpio\"#" "$KDIR/.config"
+# A unique localversion puts this release's modules in a new /lib/modules
+# directory; reusing 7.3.4 lets stale r252 modules shadow the package (audit
+# RC-15).  Keep LOCALVERSION_AUTO off so the directory is reproducible.
+sed -i -e "s#^CONFIG_LOCALVERSION=.*#CONFIG_LOCALVERSION=\"-$RELEASE\"#" \
+    -e 's#^CONFIG_LOCALVERSION_AUTO=.*#CONFIG_LOCALVERSION_AUTO=n#' "$KDIR/.config"
+if ! grep -q '^CONFIG_LOCALVERSION_AUTO=' "$KDIR/.config"; then
+    printf 'CONFIG_LOCALVERSION_AUTO=n\n' >> "$KDIR/.config"
+fi
+grep -q '^CONFIG_LOCALVERSION=' "$KDIR/.config" || {
+    echo "error: config lacks CONFIG_LOCALVERSION; cannot set unique kernel release" >&2
+    exit 1
+}
 
 echo "== patches =="
 while IFS= read -r name; do
@@ -127,6 +145,16 @@ done < <(patch_list)
 
 echo "== build =="
 make -C "$KDIR" ARCH=arm64 LLVM=1 olddefconfig
+# kernelrelease is a no-sync-config target: sync auto.conf/utsrelease first so
+# the check below sees the new localversion instead of the previous build's.
+make -C "$KDIR" ARCH=arm64 LLVM=1 prepare >/dev/null
+expected_release="$(make -s -C "$KDIR" ARCH=arm64 kernelversion)-$RELEASE"
+kernel_release="$(make -s -C "$KDIR" ARCH=arm64 kernelrelease)"
+if [ "$kernel_release" != "$expected_release" ]; then
+    echo "error: kernelrelease '$kernel_release' != expected '$expected_release'" >&2
+    exit 1
+fi
+echo "kernel release: $kernel_release"
 # kbuild only refreshes Module.symvers when it decides modpost is out of
 # date.  An incremental `make Image` rewrites it with vmlinux exports; if the
 # in-tree modules are already built, the following `make modules` then skips
@@ -154,9 +182,17 @@ if command -v dtc >/dev/null; then
     ( cd "$ROOT/kernel/dts" && python3 patch-dts.py >/dev/null )
     python3 "$ROOT/scripts/check-dts.py" >/dev/null
     mkdir -p "$ROOT/output/dtb"
-    cp "$ROOT/kernel/dts/opd2407-frontrear.dtb" "$ROOT/output/dtb/opd2407-$RELEASE.dtb"
+    src_dtb="$ROOT/kernel/dts/opd2407-frontrear.dtb"
+    dst_dtb="$ROOT/output/dtb/opd2407-$RELEASE.dtb"
+    # A release name is immutable: never silently replace an existing DTB with
+    # different bytes.  Pick a fresh scripts/release.txt tag (or pass RELEASE).
+    if [ -e "$dst_dtb" ] && ! cmp -s "$src_dtb" "$dst_dtb"; then
+        echo "error: $dst_dtb already exists with different contents; choose a fresh release tag" >&2
+        exit 1
+    fi
+    cp "$src_dtb" "$dst_dtb"
     echo "DTB -> output/dtb/opd2407-$RELEASE.dtb"
-    sha256sum "$ROOT/output/dtb/opd2407-$RELEASE.dtb"
+    sha256sum "$dst_dtb"
 else
     echo "dtc not found; skipping DTB rebuild" >&2
 fi

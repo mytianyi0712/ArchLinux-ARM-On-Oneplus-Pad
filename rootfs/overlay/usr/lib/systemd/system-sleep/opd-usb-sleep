@@ -1,0 +1,9 @@
+#!/bin/sh
+# systemd-sleep 在每次睡眠前调用 pre、唤醒或失败/取消后调用 post。
+# 传参为 "$1"=pre|post、"$2"=suspend|hibernate|...
+case "${1:-}" in
+pre|post)
+	exec /usr/local/sbin/opd-usb-sleep.sh "$1"
+	;;
+esac
+exit 0

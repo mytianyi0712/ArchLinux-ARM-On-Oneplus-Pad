@@ -1,5 +1,7 @@
 # 安装、刷写与回滚
 
+> **发布状态（2026-12-15）**：本仓库目前**没有**经审核的公开可安装发布包，`output/` 中的历史镜像不能在全新设备或普通用户机器上视为安全基线。本文描述的是开发与验收流程；旧版 r220/r221 等回滚推荐已撤销，因为其内嵌 initramfs 会恢复未认证 root shell。刷写会解锁 Bootloader、关闭 AVB 校验且不支持 Secure Boot/lockdown；请勿把本移植与保留原厂安全属性的系统等同。
+>
 刷写过程会改写设备的启动分区。在动手之前，请务必完成三项准备：**完整备份原厂分区**、**核对目标镜像的 SHA256**、**确认两个 A/B 槽位写入的是各自对应的镜像变体**。
 
 ---
@@ -52,17 +54,17 @@ boot_a boot_b vbmeta_a vbmeta_b init_boot_a init_boot_b dtbo_a dtbo_b misc boot_
 
 ## 3. 准备并校验镜像
 
-当前基线版本的预编译产物位于 `output/images/` 与 `output/dtb/`：
+开发机上的历史产物位于 `output/images/` 与 `output/dtb/`（不属于经审核的公开发布包；发布前须由空 staging 通过 `make check-release`，并记录来源、构建输入和工具链）：
 
 ```text
 output/images/boot-r252-vcp-deps.img           # 完整 boot 镜像（64 MiB，内嵌 r249 UEFI FD）
 output/images/SILICIUM_UEFI-opd2407-r249-auditround3.fd   # UEFI FD（2 MiB），与 boot 镜像里的一致
 output/kernel/Image                            # 内核 Image（两槽相同）
 output/dtb/opd2407-r252-vcp-deps.dtb           # 设备树 DTB（与 r251 逐字节相同）
-output/modules/install/modules-7.3.4.tar       # 内树模块安装包（92 MB，换 Image 必须同批）
-output/modules/leds/opd-flash.ko               # PWM 闪光灯（LED flash class + V4L2 flash）
-output/modules/thermal/lvts_thermal.ko         # LVTS 模块（需另装到 /lib/modules/7.3.4/extra/thermal）
-output/modules/sensors/opd-sensors.ko          # BMI3xy IMU + STK37660 ALS（装到 /lib/modules/7.3.4/extra/）
+output/modules/install/modules-7.3.4.tar       # r252 历史内树模块包；新构建为 modules-<kernelrelease>.tar 且含全部树外模块
+output/modules/leds/opd-flash.ko               # PWM 闪光灯（LED flash class + V4L2 flash，已包含在新安装包 extra/leds/）
+output/modules/thermal/lvts_thermal.ko         # LVTS 模块（新安装包内规范路径 kernel/drivers/thermal/mediatek/）
+output/modules/sensors/opd-sensors.ko          # BMI3xy IMU + STK37660 ALS（已包含在新安装包 extra/sensors/）
 ```
 
 如需从源码自行构建，请先参考 [`build.md`](build.md)。刷机前核对两个 boot 变体的校验和：
@@ -77,8 +79,8 @@ sha256sum output/images/boot-r252-vcp-deps.img output/kernel/Image \
 
 > 当前基线是 r252-vcp-deps：只改 Kconfig（`MTK_VCP` 依赖接受 `MTK_IOMMU_MT6895`、后者改内建），DTB 与 r251 逐字节相同，
 > UEFI FD 仍是 r249-auditround3。r252 只有一个 boot 镜像（不再分 `-a` 变体，`flash-boot.sh` 按槽位写同一文件即可）；
-> 实际启动的 UEFI FD 来自 a 槽。换 Image 时 `/lib/modules` 必须同批更新（`modules-7.3.4.tar` 解包 + `depmod`），否则
-> VENC/VDEC 会停在 `deferred probe`。r251/r250/r249 及更早镜像保留在 `output/images/` 作为回滚。
+> 实际启动的 UEFI FD 来自 a 槽。换 Image 时 `/lib/modules/<kernelrelease>` 必须同批更新：新构建把 `RELEASE` 写入唯一 `kernelrelease`（如 `7.3.4-r254-audit-fixes`），安装包 `modules-<kernelrelease>.tar` 是唯一安装源，解包后 `depmod <kernelrelease>`；不要往旧 `7.3.4/extra/` 手工复制 `output/modules/*/*.ko`，否则旧模块可能与新包重名并遮蔽规范模块（发布审计 RC-15，见 [`build.md`](build.md) 2.0 节）。
+> **不要**从 r251 及更早镜像中随意挑一个回滚：回滚前必须用 `python3 scripts/check-boot-init.py <boot.img>` 确认内嵌 init 是已审计版本（当前正常版本 SHA256 `6f642714…`）；r220/r221、4 个 r222 实验镜像与 r223 使用会开放未认证 root shell 的旧 init，必须从发布库存隔离，不得分发或推荐。
 
 ---
 
@@ -123,8 +125,7 @@ fastboot reboot
 头、`0x1000` 处的 gzip 载荷（UEFI arena）、`0x700000` 处的 OPDL 描述表（magic/version/
 header size/Image 与 DTB 的页对齐与范围，与固件 `Checkpoint.c` 的判据逐条一致）、arm64
 `Image` 的 `ARMd` 标记与 PE `0xaa64`、DTB 的 FDT magic 与 64 KiB 上限；任一不符直接拒绝，
-不会写入。槽位必须显式给 `a` 或 `b`；`--both` 只允许用于 r220 单镜像回滚
-（需 `OPD_ROLLBACK=1`），避免把一个槽的 UEFI FD 写到另一个槽。它只写指定的
+不会写入。槽位必须显式给 `a` 或 `b`；已取消一次写两槽的 `--both` 路径，避免把一个槽的 UEFI FD 写到另一个槽。它只写指定的
 `boot_*` 分区，不碰 `misc`、`vbmeta` 与 `userdata`。当前设备的 `misc` 记录 slot=b，实际从 `boot_b` 启动（r252 起两槽都是同一份 `boot-r252-vcp-deps.img`）；两槽的 `Image`/`DTB` 一致。
 
 进入系统后，可以通过 Linux 下的分区节点再次读取校验，确认两个槽位写入无误：
@@ -145,22 +146,9 @@ sha256sum /dev/disk/by-partlabel/boot_a /dev/disk/by-partlabel/boot_b
 
 > 注意：早期文档描述的“用户态 repair 分块脚本 / `opd-repair.done` 标记”在当前发布版 `initramfs/init` 中**并不存在**（审计 §2.9）。现在只有上面这套“重试 + 救援 shell + 超时重启”机制；`/run/opd-rescue` 是本次进入救援的标记文件，供 `userspace/opd-ttygs0-shell.sh` 识别，不是修复完成标志。若需从旧文迁移修复流程，请直接改 `initramfs/init` 并重新走 `make initramfs` + 重编内核。
 
-### 6.1 回滚到 r220
+### 6.1 回滚边界
 
-r220 是单文件 A/B 通用镜像，回滚时两槽刷同一个文件，内嵌 UEFI 与内核/DTB 一起退回 r220 基线：
-
-```bash
-OPD_ROLLBACK=1 ./scripts/flash-boot.sh output/images/boot-r220-larb29.img a --both
-fastboot reboot
-```
-
-`misc` 不需要改动：当前 `slot_suffix` 指向 b，而 r220 两槽内容一致，从任一槽都能启动。只有在此前手动改写过 `misc`（例如为了切槽）时才需要从备份恢复，且务必确认手头有串口或 UMS 应急通道：
-
-```bash
-fastboot flash misc ~/opd2407-backup/partitions/misc.img   # 仅当此前改写过 misc
-```
-
-不要手工编辑 `misc` 的 `bootloader_control`，也不要写入 `boot-recovery` BCB 标志（见 `fastboot reboot recovery` 的说明）。
+不存在“一键回到任意旧版”的安全推荐。正常 OTA 回滚只允许回到**写入前真实已知成功、且其共享第一阶段/模块/rootfs 配套仍有效**的槽位；详见 `docs/ota.md` 与发布审计 RC-05/RC-11。若必须用 `flash-boot.sh` 手工回退，先核对镜像内嵌 init（`scripts/check-boot-init.py`）、DTB 是否在 65,376 B 门限内，并确保不覆写唯一可启动槽或活动 UEFI FD。r220/r221 单镜像 `--both` 路径仅保留为隔离开发工具，禁止作为公开发布回滚步骤。
 
 ---
 
@@ -170,10 +158,11 @@ fastboot flash misc ~/opd2407-backup/partitions/misc.img   # 仅当此前改写�
 
 1. 将设备启动至 `initramfs`（或借助 UMS 模式将 `userdata` 暴露到主机为 `/dev/sdX`）；
 2. 将 `userdata` 格式化为 Btrfs（标签设为 `archroot`），或直接将现成的 `btrfs` 根镜像写入后扩容至分区上限（`btrfs filesystem resize max /mnt`）；
-3. 从官方源解压 `ArchLinuxARM-aarch64-latest.tar.gz` 到挂载目录，并将本仓库的 `rootfs/overlay/` 覆盖至根目录；
+3. 从官方源解压 `ArchLinuxARM-aarch64-latest.tar.gz` 到挂载目录，再以 root 身份部署 `rootfs/overlay/`（见 `rootfs/README.md` 的 `rsync --chown=root:root` 命令）；不要从普通用户检出工作树用普通 `rsync -a` 直接覆盖，否则会把目录和 PAM/unit 文件一起保留为普通用户可写；
 4. 首次启动进入系统或 `chroot` 后，安装桌面及常用依赖包（如 `plasma-meta`、`kwin`、`networkmanager`、`bluez`、`pipewire`、`wireplumber`、`libcamera`、`plasma-camera`、`alsa-ucm-conf` 等，完整列表见 [`../rootfs/README.md`](../rootfs/README.md)）。当前内核已启用 Landlock（`CONFIG_SECURITY_LANDLOCK=y`），**不需要**再给 pacman 加 `DisableSandbox`；只有运行旧镜像时临时可用。
-5. 安装设备专属模块与服务：把 `lvts_thermal.ko` 放到 `/lib/modules/7.3.4/extra/thermal/`，`zram.ko` 与 `zsmalloc.ko` 放到 `/lib/modules/7.3.4/extra/`，`opd-sensors.ko` 放到 `/lib/modules/7.3.4/extra/`，执行 `depmod -a 7.3.4`，启用 `opd-thermal.service` 与 `opd-zram.service`；`opd-sensors` 由 `etc/modules-load.d/opd-sensors.conf` 开机加载；`opd-sched` 用 `userspace/opd-sched/install.sh` 安装（详见 [`build.md`](build.md) 的 2.1 / 2.3 节）；`opd-powerkey` 用 `userspace/powerkey/install.sh` 安装。
-6. 按 [`../rootfs/README.md`](../rootfs/README.md) 的 enable 列表启用其余 unit（含 `opd-zram.service`）。覆盖层还包含 `etc/xdg/autostart/opd-display-refresh.desktop`：桌面用户首次登录时把内屏设为 60 Hz，之后不再干预用户手动选择；本机**不要**启用 KDE 的 DPMS 空闲息屏（会停 DSI 并打死 TDDI 触摸核），息屏走 `opd-powerkey` 的 `bl_power`。
+5. 创建文档所用的桌面用户（默认配置种子面向 `mytianyi`，如用其他用户名须同步修改 `etc/opd/user-config` 与 `tmpfiles.d`），先在本机终端/串口设置登录密码，再启用图形登录；SSH 只允许密钥登录，不要先把系统锁在无可用凭据的状态。
+6. 安装设备专属模块与服务：新构建只需把唯一 release 的干净安装包解到 `/` 并 `depmod`，包内同时包含内树模块（含规范路径的 `lvts_thermal`、`zram`/`zsmalloc`、VCP/VDEC）和声明的树外模块（`extra/{camera,gpu,core,thermal,sensors,wifi,leds}/`）：`rel="$(uname -r)"; tar -xf "output/modules/install/modules-$rel.tar" -C /; depmod "$rel"`（包名与内核 `uname -r` 必须一致；构建脚本已运行 `scripts/check-modules-package.py` 门禁）。随后启用 `opd-thermal.service` 与 `opd-zram.service`；`opd-sensors` 由 `etc/modules-load.d/opd-sensors.conf` 开机加载；`opd-sched` 用 `userspace/opd-sched/install.sh` 安装（详见 [`build.md`](build.md) 的 2.1 / 2.3 节）；`opd-powerkey` 用 `userspace/powerkey/install.sh` 安装。`opd-gpu.service` 仍直接 `insmod /usr/local/lib/opd-gpu/opd_gpu_pwr.ko`，按 [`build.md`](build.md) 的 GPU 安装步骤布置（或从包内 `extra/gpu/opd_gpu_pwr.ko` 复制并保留依赖同批），不要与旧 `extra/` 混合复制。
+7. 按 [`../rootfs/README.md`](../rootfs/README.md) 的 enable 列表启用其余 unit（含 `opd-zram.service`）。覆盖层还包含 `etc/xdg/autostart/opd-display-refresh.desktop`：桌面用户首次登录时把内屏设为 60 Hz，之后不再干预用户手动选择；本机**不要**启用 KDE 的 DPMS 空闲息屏（会停 DSI 并打死 TDDI 触摸核），息屏走 `opd-powerkey` 的 `bl_power`。
 
 日常维护时通过 SSH 登录平板即可（例如 `ssh root@<tablet-ip>`）。
 
@@ -197,8 +186,9 @@ fastboot reboot
 ## 刷写与使用禁忌
 
 - 不要执行 `fastboot reboot recovery`。
+- 救援 initramfs 在根挂载失败时会开放 root shell；调试结束后应恢复正式镜像并检查凭据，不要把开发救援通道当作发行版安全模型。
 - 不要在没有完整备份时修改 `misc`、`vbmeta`、`dtbo`、`vendor_boot` 或 `init_boot`。
 - 不要把「刷机」当成「OTA」：`opd-ota write` 走的是单槽 + 重启 + 自动成功的正常升级路径；`flash-boot.sh`/fastboot 直接覆写分区时才有「两槽都要一致 / 别写运行中的槽」的要求（脚本已强制）。
 - 不要在用户态通过 `/dev/mem` 直接读写未知的物理寄存器地址，误读安全保留区会导致整机立即挂死。
-- 系统挂起（s2idle）默认可用，但依赖两处配套：`opd-usb-sleep.service` 必须 enabled（睡眠前解绑 gadget UDC，否则 `mtu3` 返回 `-EBUSY`），以及 `systemd-*.service.d/99-opd-s2idle-watchdog.conf` 里的 `WatchdogSec=0`（sleep 超过 3 分钟时 systemd 会误杀 logind/journald）。这两项都在 `rootfs` 覆盖层里，不要单独删除。
+- 系统挂起（s2idle）默认可用，但依赖两处配套：`/usr/lib/systemd/system-sleep/opd-usb-sleep` 钩子必须存在且可执行（睡眠前解绑 gadget UDC，唤醒后重绑，否则 `mtu3` 返回 `-EBUSY`）；不要 enable 旧的 `opd-usb-sleep.service`，以及 `systemd-*.service.d/99-opd-s2idle-watchdog.conf` 里的 `WatchdogSec=0`（sleep 超过 3 分钟时 systemd 会误杀 logind/journald）。这两项都在 `rootfs` 覆盖层里，不要单独删除。
 - 手动编译内核时切勿遗漏 `ARCH=arm64 LLVM=1`。

@@ -8,7 +8,7 @@ RELEASE ?= $(shell cat scripts/release.txt 2>/dev/null || echo r221)
 # A pristine 7.3.4 tree for `make check-patches TREE=...` (clean-tree replay).
 TREE ?=
 
-.PHONY: help kernel modules initramfs dtb boot sums check check-patches check-units selftest clean-output
+.PHONY: help kernel modules initramfs dtb boot sums check check-release check-package check-package-selftest check-patches check-units selftest clean-output
 
 help:
 	@echo "make kernel   KDIR=/path/to/linux-7.3.4 [RELEASE=r221]   build Image + DTB + initramfs"
@@ -17,7 +17,10 @@ help:
 	@echo "make dtb                                                regenerate DTB only"
 	@echo "make boot     BASE=... IMAGE=... DTB=... OUT=...        pack OPDL boot image"
 	@echo "make sums                                               refresh SHA256SUMS for built artifacts"
-	@echo "make check                                              checksums + units + patch list"
+	@echo "make check                                              source checks (may have no artifacts)"
+	@echo "make check-release                                      require every manifest artifact to verify"
+	@echo "make check-package                                      validate modules-7.3.4-$(RELEASE).tar clean release tree"
+	@echo "make check-package-selftest                             run package gate plus stale Wi-Fi PMIF injection tests"
 	@echo "make check-patches [TREE=/path/to/clean-7.3.4]          validate patch series"
 	@echo "make clean-output                                       remove built kernel/modules"
 
@@ -58,6 +61,21 @@ check: check-patches
 	./scripts/check-units.py -q
 	./scripts/update-sums.sh --verify \
 	    "kernel/Image" "dtb/opd2407-$(RELEASE).dtb" modules/thermal/lvts_thermal.ko
+
+check-release: check-patches check-package
+	./scripts/check-sums.sh --release
+	./scripts/update-sums.sh --verify \
+	    "kernel/Image" "dtb/opd2407-$(RELEASE).dtb" modules/thermal/lvts_thermal.ko
+
+check-package:
+	./scripts/check-modules-package.py \
+	    --package "output/modules/install/modules-7.3.4-$(RELEASE).tar" \
+	    --release "7.3.4-$(RELEASE)" --work-dir build
+
+check-package-selftest: check-package
+	./scripts/check-modules-package.py \
+	    --package "output/modules/install/modules-7.3.4-$(RELEASE).tar" \
+	    --release "7.3.4-$(RELEASE)" --work-dir build --self-test
 
 check-patches:
 	./scripts/check-patches.sh $(if $(TREE),--tree "$(TREE)")

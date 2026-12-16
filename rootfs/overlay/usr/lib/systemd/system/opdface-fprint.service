@@ -13,5 +13,4 @@ PrivateTmp=yes
 ProtectSystem=strict
 ReadWritePaths=/var/lib/opdface
 
-[Install]
-WantedBy=multi-user.target
+# 公测默认纯密码：本服务不提供 [Install]，需要人脸时按 docs/face-unlock.md 手动启用。

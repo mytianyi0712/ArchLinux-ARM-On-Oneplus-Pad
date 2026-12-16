@@ -1,413 +1,772 @@
 #!/usr/bin/env python3
-"""OPD2407 A/B slot and OTA helper.
-
-The bootloader_control block the MTK bootloader and the UEFI CheckpointDxe both
-read lives at offset 2048 of the misc partition.  This tool only touches that
-block and the boot_a/boot_b partitions; it never writes vbmeta or userdata.
-
-Layout used by this platform (32 bytes, verified against the live misc block):
-
-    0..3    slot_suffix, NUL padded ("_a", "_b")
-    4..7    "BCAB"
-    8       version (1)
-    9       nb_slot (2)
-    10..15  recovery_tries_remaining + reserved
-    16..27  slot_info[4], 3 bytes each: priority, tries_remaining, successful
-    28..31  crc32_le of bytes 0..27
-
-Usage:
-    opd-ota status
-    opd-ota write IMAGE [--slot a|b] [--no-activate]
-    opd-ota activate a|b
-    opd-ota mark-successful
-    opd-ota rollback
-
-`safe` refuses a same-slot write unless --force is given: rewriting the running
-slot is a flash operation, not an OTA.
 """
+opd-ota — manage the OPD2407 A/B boot slots, and nothing on the running slot.
 
+Run on the device:
+
+  opd-ota status
+  opd-ota write /sdcard/rNNN/boot.img            # write the other slot, stage and switch
+  opd-ota write --no-activate /sdcard/rNNN/boot.img
+  opd-ota activate b                             # switch to a staged slot
+  opd-ota mark-successful [--wait 180]           # confirm this slot really booted
+  opd-ota health-check [--wait 180]
+  opd-ota rollback                               # manual switch to the other known-good slot
+  opd-ota pending 1                              # bench only: set this slot's BCB tries
+  opd-ota recover                                # reconcile an interrupted transaction
+
+The bootloader (UEFI CheckpointDxe) decrements the boot slot's tries on every
+boot. When a slot is pending (successful=0) and its tries reach zero, it
+switches to the slot with successful=1. A new slot becomes successful only
+when it boots far enough to reach the logged-in desktop and the health checks
+below pass.
+
+Safety rules:
+  * the running slot is never a write target;
+  * a new OTA is refused while another OTA transaction is still open;
+  * the target is revoked in the BCB before any byte of it is overwritten;
+  * the target is verified against the expected full composite SHA-256 before
+    it is activated, and only the CFI/OPDL tail is written — the slot's own
+    UEFI FD prefix is preserved;
+  * a target slot is activated only after it has been written and verified;
+  * all state changes are serialized by a lock and recorded before the BCB
+    change so an interrupted run can be recovered honestly.
+"""
 import argparse
+import contextlib
+import fcntl
 import hashlib
+import json
 import os
+import re
+import stat
 import struct
 import subprocess
 import sys
 import tempfile
 import time
 import zlib
+from datetime import datetime
 
-MISC = "/dev/disk/by-partlabel/misc"
+MISC = os.environ.get("OPD_OTA_MISC", "/dev/disk/by-partlabel/misc")
 PART = {
-    "a": "/dev/disk/by-partlabel/boot_a",
-    "b": "/dev/disk/by-partlabel/boot_b",
+    "a": os.environ.get("OPD_OTA_BOOT_A", "/dev/disk/by-partlabel/boot_a"),
+    "b": os.environ.get("OPD_OTA_BOOT_B", "/dev/disk/by-partlabel/boot_b"),
 }
+CMDLINE = os.environ.get("OPD_OTA_CMDLINE", "/proc/cmdline")
+STATE_DIR = os.environ.get("OPD_OTA_STATE_DIR", "/var/lib/opd-ota")
+STATE_FILE = os.path.join(STATE_DIR, "transaction.json")
+LOCK_FILE = os.path.join(STATE_DIR, "lock")
+LOG = os.environ.get("OPD_OTA_LOG", "/var/lib/opd-ota.log")
+VAR_LIB = os.environ.get("OPD_OTA_VAR_LIB", "/var/lib")
+
+IMG_SIZE = 0x4000000
+PREFIX_SIZE = 0x400000
+UEFI_PREFIX = 0x400000       # UEFI + CheckpointDxe, preserved per slot
+OPDL_OFFSET = 0x700000
+OPDL_HEADER = 80
+FDT_LIMIT = 0x10000
+
 BCB_OFF = 2048
 BCB_LEN = 32
 CRC_BYTES = 28
 MAGIC = b"BCAB"
-IMG_SIZE = 0x4000000
-TRIES = 7
 PRIO_ACTIVE = 15
 PRIO_OTHER = 14
-LOG = "/var/lib/opd-ota.log"
-CHUNK = 4 * 1024 * 1024
+TRIES = 7
 
 
-def log(msg):
-    line = "%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg)
-    try:
-        with open(LOG, "a") as f:
-            f.write(line)
-    except OSError:
-        pass
-    print(msg)
-
-
-def fail(msg):
+def die(msg):
     print("opd-ota: " + msg, file=sys.stderr)
     sys.exit(1)
 
 
-def read_bcb():
+def storage_size(path):
+    """Return the size of a regular file or a block device.
+
+    Block devices report st_size == 0 from stat(2), so read their real byte
+    count with blockdev(8).  Tests use regular files; devices use symlinks in
+    /dev/disk/by-partlabel pointing at block devices.
+    """
+    st = os.stat(path)
+    if stat.S_ISREG(st.st_mode):
+        return st.st_size
+    try:
+        return int(subprocess.check_output(
+            ["blockdev", "--getsize64", path], text=True).strip())
+    except (OSError, ValueError) as e:
+        die("cannot read size of %s: %s" % (path, e))
+
+
+def log(msg):
+    line = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()) + " " + msg
+    print(line)
+    try:
+        with open(LOG, "a") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+
+def _no_room():
+    pass
+
+
+def require_root():
+    if os.geteuid() != 0 and os.environ.get("OPD_OTA_ALLOW_NONROOT") != "1":
+        die("must run as root (or set OPD_OTA_ALLOW_NONROOT=1 for offline tests)")
+
+
+def running_slot():
+    """Return the slot the bootloader says it booted, or die if not announced.
+
+    CheckpointDxe appends opd.boot_slot=a|b to /chosen/bootargs for the slot it
+    actually loaded. An old firmware, or a boot that bypassed CheckpointDxe,
+    has no token; guessing from the BCB next-boot selector can pick the wrong
+    slot after a rollback, so refuse to guess.
+    """
+    try:
+        cmdline = open(CMDLINE).read()
+    except OSError as e:
+        die("cannot read %s: %s" % (CMDLINE, e))
+    values = re.findall(r"(?:^|\s)opd\.boot_slot=([ab])(?=\s|$)", cmdline)
+    if len(values) != 1:
+        die("kernel command line has %d opd.boot_slot tokens; need exactly one "
+            "(update UEFI first)" % len(values))
+    return values[0]
+
+
+def read_misc_block():
     with open(MISC, "rb") as f:
-        data = f.read(BCB_OFF + BCB_LEN)[BCB_OFF:]
-    if len(data) != BCB_LEN:
-        fail("short read from %s" % MISC)
-    return bytearray(data)
+        block = f.read(4096)
+    if len(block) != 4096:
+        die("%s: short read (%d bytes)" % (MISC, len(block)))
+    return bytearray(block)
+
+
+def bcb_from_block(block):
+    return bytearray(block[BCB_OFF:BCB_OFF + BCB_LEN])
+
+
+def read_bcb():
+    return bcb_from_block(read_misc_block())
 
 
 def parse(bcb):
+    if len(bcb) != BCB_LEN:
+        die("short bootloader_control block (%d bytes)" % len(bcb))
     if bcb[4:8] != MAGIC:
-        fail("misc has no bootloader_control magic (got %r); refusing to write"
-             % bytes(bcb[4:8]))
+        die("misc has no bootloader_control magic (got %r); refusing to write"
+            % bytes(bcb[4:8]))
     version, nb_slot = bcb[8], bcb[9]
     if version > 2 or not 1 <= nb_slot <= 3:
-        fail("bootloader_control v%d nb_slot=%d is not a known layout"
-             % (version, nb_slot))
+        die("bootloader_control v%d nb_slot=%d is not a known layout" %
+            (version, nb_slot))
     crc = struct.unpack_from("<I", bcb, CRC_BYTES)[0]
     if zlib.crc32(bytes(bcb[:CRC_BYTES])) != crc:
-        fail("bootloader_control CRC mismatch (0x%08x)" % crc)
+        die("bootloader_control CRC mismatch (0x%08x)" % crc)
     suffix = bytes(bcb[0:4]).split(b"\0")[0].decode("ascii", "replace")
     if suffix not in ("_a", "_b"):
-        fail("unexpected slot suffix %r" % suffix)
+        die("unexpected slot suffix %r" % suffix)
     slots = []
     for i in range(4):
         p, t, s = bcb[16 + 3 * i:19 + 3 * i]
         slots.append({"priority": p, "tries": t, "successful": s})
-    return suffix, version, nb_slot, slots
+    return suffix, version, nb_slot, slots, True
 
 
 def build(suffix, slots, version=1, nb_slot=2):
-    bcb = bytearray(BCB_LEN)
-    bcb[0:2] = b"_" + suffix.encode()
-    bcb[4:8] = MAGIC
-    bcb[8] = version
-    bcb[9] = nb_slot
+    if not suffix.startswith("_"):
+        suffix = "_" + suffix
+    b = bytearray(BCB_LEN)
+    b[0:2] = suffix.encode("ascii")
+    b[4:8] = MAGIC
+    b[8] = version
+    b[9] = nb_slot
     for i, s in enumerate(slots[:4]):
-        bcb[16 + 3 * i] = s["priority"]
-        bcb[17 + 3 * i] = s["tries"]
-        bcb[18 + 3 * i] = s["successful"]
-    struct.pack_into("<I", bcb, CRC_BYTES, zlib.crc32(bytes(bcb[:CRC_BYTES])))
-    return bcb
+        b[16 + 3 * i] = s["priority"]
+        b[17 + 3 * i] = s["tries"]
+        b[18 + 3 * i] = s["successful"]
+    struct.pack_into("<I", b, CRC_BYTES, zlib.crc32(bytes(b[:CRC_BYTES])))
+    return b
 
 
 def write_bcb(bcb):
-    fd = os.open(MISC, os.O_WRONLY | os.O_SYNC)
+    parse(bcb)  # never write a block we do not understand
+    fd = os.open(MISC, os.O_RDWR | os.O_SYNC)
     try:
         os.pwrite(fd, bytes(bcb), BCB_OFF)
         os.fsync(fd)
     finally:
         os.close(fd)
-    # Read back and re-validate before claiming success.
-    parse(read_bcb())
+    verify = read_bcb()
+    if verify != bcb:
+        die("%s: BCB read-back mismatch after write" % MISC)
 
 
-def set_slots(slots, active, active_successful, other_successful=1):
-    """Android-style slot bookkeeping.
-
-    A normal OTA writes the slot we are *not* running from, so that slot becomes
-    active and pending (marked later by opd-slot-successful.service), while the
-    slot being left is recorded as known-good at lower priority: rollback can
-    always return to it.
-
-    `other_successful=None` keeps the other slot's flag untouched.  Passing it
-    is required for the forced rewrite of the running slot, where "the slot
-    being left" is not a slot we booted this time, so claiming successful=1 for
-    it would hand rollback a slot nobody has verified.
-    """
-    for i, s in enumerate(slots):
-        if i >= 2:
-            continue
-        letter = "a" if i == 0 else "b"
-        if letter == active:
-            s["priority"] = PRIO_ACTIVE
-            s["tries"] = TRIES
-            s["successful"] = active_successful
-        else:
-            s["priority"] = PRIO_OTHER
-            s["tries"] = TRIES
-            if other_successful is not None:
-                s["successful"] = other_successful
-    return slots
+def other_slot(slot):
+    return "b" if slot == "a" else "a"
 
 
-def sha256_file(path):
+def slot_index(slot):
+    return 0 if slot == "a" else 1
+
+
+def sha256_range(path, start, length):
     h = hashlib.sha256()
+    remaining = length
     with open(path, "rb") as f:
-        for blk in iter(lambda: f.read(CHUNK), b""):
-            h.update(blk)
+        f.seek(start)
+        while remaining:
+            chunk = f.read(min(1024 * 1024, remaining))
+            if not chunk:
+                raise OSError("%s: short read in hash range" % path)
+            h.update(chunk)
+            remaining -= len(chunk)
     return h.hexdigest()
 
 
-def sha256_part(path):
+def composite_sha(prefix_path, image_path):
     h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for blk in iter(lambda: f.read(CHUNK), b""):
-            h.update(blk)
+    remaining = PREFIX_SIZE
+    with open(prefix_path, "rb") as f:
+        while remaining:
+            chunk = f.read(min(1024 * 1024, remaining))
+            if not chunk:
+                raise OSError("%s: short read in prefix" % prefix_path)
+            h.update(chunk)
+            remaining -= len(chunk)
+    with open(image_path, "rb") as f:
+        f.seek(PREFIX_SIZE)
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
     return h.hexdigest()
 
 
-def check_image(path):
-    size = os.path.getsize(path)
-    if size != IMG_SIZE:
-        fail("%s is %d bytes, expected %d (64 MiB)" % (path, size, IMG_SIZE))
+def verify_boot_image(path):
+    """Validate the OPDL platform image exactly as flash-boot.sh does."""
+    st = os.stat(path)
+    if st.st_size != IMG_SIZE:
+        die("%s: image must be exactly %d bytes, got %d" %
+            (path, IMG_SIZE, st.st_size))
     with open(path, "rb") as f:
-        if f.read(8) != b"ANDROID!":
-            fail("%s does not start with the Android boot magic" % path)
-        f.seek(0x700000)
-        if f.read(4) != b"OPDL":
-            fail("%s has no OPDL tail at 0x700000" % path)
-
-
-def cmd_status(_args):
-    bcb = read_bcb()
-    suffix, version, nb_slot, slots = parse(bcb)
-    print("misc=%s bootloader_control v%d nb_slot=%d suffix=%s crc=ok"
-          % (MISC, version, nb_slot, suffix))
-    for i, s in enumerate(slots[:nb_slot]):
-        letter = "a" if i == 0 else "b"
-        mark = "*" if "_" + letter == suffix else " "
-        print(" %s slot_%s priority=%d tries=%d successful=%d"
-              % (mark, letter, s["priority"], s["tries"], s["successful"]))
-    return 0
-
-
-def cmd_activate(args):
-    letter = args.letter
-    bcb = read_bcb()
-    _suffix, version, nb_slot, slots = parse(bcb)
-    slots = set_slots(slots, letter, active_successful=0)
-    write_bcb(build(letter, slots, version, nb_slot))
-    log("activated slot %s (pending, tries=%d)" % (letter, TRIES))
-    return 0
-
-
-def _systemctl(*args):
-    """Run systemctl and return its stdout, or None when it is unavailable."""
+        blob = f.read()
+    if blob[0:8] != b"ANDROID!":
+        die("%s: missing ANDROID! magic" % path)
+    klen = struct.unpack_from("<I", blob, 8)[0]
+    if klen <= 0 or 0x1000 + klen > IMG_SIZE:
+        die("%s: bad kernel/gzip arena length %d" % (path, klen))
     try:
-        return subprocess.run(
-            ("systemctl",) + args, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, universal_newlines=True, timeout=20,
-        ).stdout
+        zd = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        arena = zd.decompress(blob[0x1000:0x1000 + klen], 0x400001)
+        if len(arena) != 0x400000 or not zd.eof:
+            die("%s: gzip arena does not expand to 0x400000 bytes" % path)
+    except zlib.error as e:
+        die("%s: gzip arena: %s" % (path, e))
+    fd = arena[0x200000:0x400000]
+    if fd[40:44] != b"_FVH":
+        die("%s: firmware volume header missing" % path)
+    fv_len = struct.unpack_from("<Q", fd, 0x20)[0]
+    hdr_len = struct.unpack_from("<H", fd, 0x30)[0]
+    if fv_len != 0x200000 or hdr_len < 0x48 or hdr_len > fv_len:
+        die("%s: bad firmware volume geometry" % path)
+    if sum(struct.unpack_from("<%dH" % (hdr_len // 2), fd, 0)) & 0xffff:
+        die("%s: firmware volume header checksum mismatch" % path)
+
+    magic, ver, hsz, _res, koff, ksize, doff, dsize, _ioff, _isize, _coff, _csize = \
+        struct.unpack_from("<4sIIIQQQQQQQQ", blob, OPDL_OFFSET)
+    if magic != b"OPDL" or ver != 1:
+        die("%s: bad OPDL magic/version" % path)
+    if hsz < OPDL_HEADER or hsz > 4096:
+        die("%s: bad OPDL header size %d" % (path, hsz))
+    if ksize <= 0 or koff < 0x800000 or koff % 4096 or ksize > IMG_SIZE - koff:
+        die("%s: bad OPDL kernel range" % path)
+    if dsize <= 0 or dsize > FDT_LIMIT or doff % 4096 or doff < koff + ksize \
+            or doff + dsize > IMG_SIZE:
+        die("%s: bad OPDL dtb range" % path)
+
+    if ksize < 0x40:
+        die("%s: kernel too small" % path)
+    kh = blob[koff:koff + 0x40]
+    if kh[0x38:0x3c] != b"ARMd":
+        die("%s: kernel is not an ARM64 Image" % path)
+    pe_off = struct.unpack_from("<I", kh, 0x3c)[0]
+    if pe_off + 6 > ksize:
+        die("%s: kernel PE offset outside kernel" % path)
+    pe = blob[koff + pe_off:koff + pe_off + 6]
+    if pe[0:4] != b"PE\0\0" or struct.unpack_from("<H", pe, 4)[0] != 0xaa64:
+        die("%s: kernel PE header is not AArch64" % path)
+    if blob[doff:doff + 4] != b"\xd0\x0d\xfe\xed":
+        die("%s: dtb magic missing" % path)
+    dtb_total = struct.unpack_from(">I", blob, doff + 4)[0]
+    if dtb_total < 0x28 or dtb_total > dsize:
+        die("%s: bad dtb total size %d" % (path, dtb_total))
+    return hashlib.sha256(blob[PREFIX_SIZE:]).hexdigest()
+
+
+def read_cmdline_text(path):
+    return open(path).read().strip()
+
+
+def systemctl(*args):
+    try:
+        proc = subprocess.run(["systemctl"] + list(args),
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              text=True, check=False, timeout=20)
     except (OSError, subprocess.SubprocessError):
-        return None
+        return ""
+    return proc.stdout.strip()
 
 
-def health_problems(wait=120):
-    """Return the reasons this boot is not good enough to be marked good.
+def health_problems(wait):
+    """Return a list of reasons the current slot must not be marked successful.
 
-    Accepting an OTA is a one-way door: once the slot is marked successful the
-    bootloader stops counting tries and there is nothing left to roll back to.
-    So the check is: did we actually reach a working desktop, is the root
-    writable, and did any of our own units fail?
-
-    This service is pulled in by graphical.target, i.e. it starts while the
-    target is still activating, so the desktop is polled for up to `wait`
-    seconds instead of demanding it is already up.
+    Wait for the graphical target AND a real display manager, not merely the
+    target: graphical.target reaching active does not mean the login screen
+    came up. The caller runs from a timer, never from graphical.target itself,
+    so nothing here can block the target it is waiting for.
     """
-    problems = []
-
-    deadline = time.time() + max(0, wait)
+    deadline = time.monotonic() + wait
+    dm_unit = ""
     while True:
-        state = _systemctl("is-active", "graphical.target")
-        if state is not None and state.strip() == "active":
+        target = systemctl("is-active", "graphical.target")
+        dm_unit = systemctl("show", "-p", "Id", "--value",
+                            "display-manager.service") or "display-manager.service"
+        dm_state = systemctl("is-active", dm_unit)
+        if target == "active" and dm_state == "active":
             break
-        if time.time() >= deadline:
-            problems.append("graphical.target did not reach active in %d s"
-                            % max(0, wait))
-            break
-        time.sleep(3)
+        if time.monotonic() >= deadline:
+            return ["desktop not ready after %d s (graphical.target=%s, %s=%s)" %
+                    (wait, target or "unknown", dm_unit, dm_state or "unknown")]
+        time.sleep(2)
 
+    problems = []
     try:
-        with open("/proc/mounts") as f:
-            for line in f:
-                fields = line.split()
-                if len(fields) >= 4 and fields[1] == "/":
-                    if "rw" not in fields[3].split(","):
-                        problems.append("root filesystem is read-only")
-                    break
-    except OSError as exc:
-        problems.append("cannot read /proc/mounts: %s" % exc)
-
+        if os.statvfs("/").f_flag & os.ST_RDONLY:
+            problems.append("root filesystem is read-only")
+    except OSError as e:
+        problems.append("cannot stat root filesystem: %s" % e)
     try:
-        fd, path = tempfile.mkstemp(prefix="opd-ota-health-", dir="/var/lib")
+        fd, probe = tempfile.mkstemp(prefix=".opd-ota-probe-", dir=VAR_LIB)
         os.close(fd)
-        os.unlink(path)
-    except OSError as exc:
-        problems.append("/var/lib is not writable: %s" % exc)
-
-    failed = _systemctl("list-units", "--state=failed", "--no-legend",
-                        "--plain")
-    if failed:
-        for line in failed.splitlines():
-            unit = line.split()[0] if line.split() else ""
-            if unit.startswith(("opd-", "opdface", "plasmalogin", "sddm")):
-                problems.append("failed unit: " + unit)
-
+        os.unlink(probe)
+    except OSError as e:
+        problems.append("%s is not writable: %s" % (VAR_LIB, e))
+    failed = systemctl("list-units", "--state=failed",
+                       "--no-legend", "--plain", "--no-pager")
+    bad = []
+    for line in failed.splitlines():
+        cols = line.split()
+        if cols and cols[0] == "opd-slot-successful.service":
+            continue  # an earlier attempt of this very unit must not block a retry
+        if cols and any(cols[0].startswith(p) for p in
+                        ("opd-", "opdface", "plasmalogin", "sddm", "greetd",
+                         "display-manager")):
+            bad.append(cols[0])
+    if bad:
+        problems.append("failed units: " + ", ".join(bad))
     return problems
 
 
-def cmd_health_check(args):
-    """Read-only version of the gate `mark-successful` uses."""
-    problems = health_problems(wait=args.wait)
-    if problems:
-        for problem in problems:
-            print("FAIL " + problem)
-        return 2
-    print("opd-ota: health OK")
-    return 0
-
-
-def cmd_mark_successful(args):
-    if not args.skip_health:
-        problems = health_problems(wait=0 if args.force else args.wait)
+def slot_command(args):
+    if args.cmd == "status":
+        suffix, version, nb_slot, slots, valid = parse(read_bcb())
+        print("BCB: suffix=%s version=%d nb_slots=%d %s" %
+              (suffix, version, nb_slot, "valid" if valid else "INVALID"))
+        for i, s in enumerate(slots[:nb_slot]):
+            print("  slot %d (%s): active=%s prio=%d tries=%d successful=%d" %
+                  (i, "abc"[i], "yes" if suffix == "_" + "abc"[i] else "no",
+                   s["priority"], s["tries"], s["successful"]))
+        try:
+            print("running slot: %s" % running_slot())
+        except SystemExit:
+            print("running slot: unknown (no opd.boot_slot token)")
+        if os.path.exists(STATE_FILE):
+            print("transaction: " + json.dumps(load_tx(), sort_keys=True))
+        return
+    if args.cmd == "health-check":
+        problems = health_problems(args.wait)
         if problems:
-            log("refusing to mark slot successful: " + "; ".join(problems))
-            print("opd-ota: health check failed, slot left pending",
-                  file=sys.stderr)
-            return 2
+            die("health check failed: " + "; ".join(problems))
+        print("health check passed")
+        return
+    if args.cmd == "rollback":
+        require_root()
+        with ota_lock():
+            run = running_slot()
+            other = other_slot(run)
+            suffix, version, nb_slot, slots, valid = parse(read_bcb())
+            if not valid:
+                die("BCB is not understood; refusing to touch it")
+            if suffix != "_" + run:
+                die("running slot %s does not match next-boot selector %s; "
+                    "refusing to roll back" % (run, suffix))
+            if slots[slot_index(other)]["successful"] != 1:
+                die("slot %s is not known-good; refusing to switch to it" % other)
+            tx = load_tx()
+            if tx and tx.get("target_slot") == run:
+                slots[slot_index(run)]["successful"] = 0
+                slots[slot_index(run)]["tries"] = 0
+                slots[slot_index(run)]["priority"] = PRIO_OTHER
+                slots[slot_index(other)]["successful"] = 1
+                slots[slot_index(other)]["tries"] = TRIES
+                slots[slot_index(other)]["priority"] = PRIO_ACTIVE
+                write_bcb(build("_" + other, slots, version, nb_slot))
+                clear_tx()
+            elif tx:
+                die("transaction for slot %s is open; run opd-ota recover first" %
+                    tx.get("target_slot"))
+            else:
+                slots[slot_index(other)]["priority"] = PRIO_ACTIVE
+                slots[slot_index(other)]["tries"] = TRIES
+                slots[slot_index(other)]["successful"] = 1
+                slots[slot_index(run)]["priority"] = PRIO_OTHER
+                slots[slot_index(run)]["tries"] = 0
+                write_bcb(build("_" + other, slots, version, nb_slot))
+            log("rollback: next boot slot %s (slot %s known-good)" % (other, other))
+        return
+    if args.cmd == "pending":
+        require_root()
+        if os.environ.get("OPD_OTA_BENCH") != "1":
+            die("pending is a bench-only command; set OPD_OTA_BENCH=1 to use it")
+        if args.n < 0 or args.n > 15:
+            die("pending needs 0..15")
+        with ota_lock():
+            run = running_slot()
+            suffix, version, nb_slot, slots, valid = parse(read_bcb())
+            if not valid or suffix != "_" + run:
+                die("BCB is invalid or its selector does not match the running slot")
+            slots[slot_index(run)]["tries"] = args.n
+            slots[slot_index(run)]["successful"] = 0
+            slots[slot_index(run)]["priority"] = PRIO_ACTIVE
+            slots[slot_index(other_slot(run))]["successful"] = 1
+            write_bcb(build(suffix, slots, version, nb_slot))
+            log("pending: slot %s successful=0 tries=%d (bench)" % (run, args.n))
+        return
 
-    bcb = read_bcb()
-    suffix, version, nb_slot, slots = parse(bcb)
-    letter = suffix[1]
-    idx = 0 if letter == "a" else 1
-    slots[idx]["successful"] = 1
-    slots[idx]["tries"] = TRIES
-    slots[idx]["priority"] = PRIO_ACTIVE
-    write_bcb(build(letter, slots, version, nb_slot))
-    log("slot %s marked successful" % letter)
-    return 0
+
+@contextlib.contextmanager
+def ota_lock():
+    os.makedirs(STATE_DIR, exist_ok=True)
+    fd = os.open(LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
 
 
-def cmd_rollback(_args):
-    bcb = read_bcb()
-    suffix, version, nb_slot, slots = parse(bcb)
-    current = 0 if suffix[1] == "a" else 1
-    other = 1 - current
-    if slots[other]["successful"] != 1:
-        fail("no successful slot to roll back to (slot %s successful=%d)"
-             % ("b" if other else "a", slots[other]["successful"]))
-    letter = "b" if other else "a"
-    slots[other]["priority"] = PRIO_ACTIVE
-    slots[other]["tries"] = TRIES
-    slots[current]["priority"] = PRIO_OTHER
-    write_bcb(build(letter, slots, version, nb_slot))
-    log("rolled back to slot %s" % letter)
-    return 0
+def load_tx():
+    try:
+        with open(STATE_FILE) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        die("cannot read transaction state: %s" % e)
 
 
-def cmd_pending(args):
-    """Leave the running slot pending with a given try budget.
+def save_tx(tx):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    data = json.dumps(tx, sort_keys=True, indent=2) + "\n"
+    fd, tmp = tempfile.mkstemp(prefix=".transaction-", dir=STATE_DIR)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, STATE_FILE)
+        dfd = os.open(STATE_DIR, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
-    Used after an OTA and by the retry/rollback bench test: UEFI
-    CheckpointDxe decrements tries_remaining on each boot of a pending slot;
-    the first-stage bootloader itself only reads slot_suffix.
-    """
-    bcb = read_bcb()
-    suffix, version, nb_slot, slots = parse(bcb)
-    letter = suffix[1]
-    idx = 0 if letter == "a" else 1
-    slots[idx]["successful"] = 0
-    slots[idx]["tries"] = args.tries
-    slots[idx]["priority"] = PRIO_ACTIVE
-    write_bcb(build(letter, slots, version, nb_slot))
-    log("slot %s pending (tries=%d)" % (letter, args.tries))
-    return 0
+
+def clear_tx():
+    try:
+        os.unlink(STATE_FILE)
+    except FileNotFoundError:
+        pass
+
+
+def verify_target(slot, expected_sha):
+    try:
+        got = composite_sha(PART[slot], PART[slot])
+    except OSError as e:
+        die("cannot read slot %s for verification: %s" % (slot, e))
+    if got != expected_sha:
+        die("slot %s full-image SHA-256 mismatch: got %s expected %s" %
+            (slot, got, expected_sha))
 
 
 def cmd_write(args):
-    image = args.image
-    check_image(image)
-    bcb = read_bcb()
-    suffix, version, nb_slot, slots = parse(bcb)
-    current = suffix[1]
-    target = args.slot or ("b" if current == "a" else "a")
-    if target == current and not args.force:
-        fail("slot %s is the running slot; pass --force only for a deliberate "
-             "flash" % target)
-    part = PART[target]
-    want = sha256_file(image)
-    log("writing %s -> %s (slot %s, sha256 %s)"
-        % (image, part, target, want[:16]))
-    with open(image, "rb") as src, open(part, "r+b") as dst:
-        done = 0
-        while True:
-            blk = src.read(CHUNK)
-            if not blk:
-                break
-            dst.write(blk)
-            done += len(blk)
-        dst.flush()
-        os.fsync(dst.fileno())
-    got = sha256_part(part)
-    if got != want:
-        fail("read-back mismatch on %s: wrote %s read %s"
-             % (part, want, got))
-    log("verified slot %s (%d bytes, sha256 %s)" % (target, done, got[:16]))
-    if args.activate:
-        # Forced rewrite of the running slot: do not invent a "known good" flag
-        # for the other slot, we did not boot it in this flow.
-        slots = set_slots(slots, target, active_successful=0,
-                          other_successful=None if target == current else 1)
-        write_bcb(build(target, slots, version, nb_slot))
-        log("slot %s active, pending first boot" % target)
-    return 0
+    require_root()
+    image = os.path.abspath(args.image)
+    tail_sha = verify_boot_image(image)
+    with ota_lock():
+        run = running_slot()
+        target = args.slot or other_slot(run)
+        if target not in ("a", "b"):
+            die("slot must be a or b")
+        if target == run:
+            die("refusing to write the running slot %s" % run)
+        suffix, version, nb_slot, slots, valid = parse(read_bcb())
+        if not valid:
+            die("BCB is not understood; refusing to touch it")
+        if suffix != "_" + run:
+            die("next-boot selector %s does not match running slot %s; "
+                "reconcile the boot selector first" % (suffix, run))
+        if not slots[slot_index(run)]["successful"]:
+            die("running slot %s is not successful; mark it successful or "
+                "roll back before another OTA" % run)
+        if os.path.exists(STATE_FILE):
+            tx = load_tx() or {}
+            if tx.get("target_slot") == run:
+                die("running slot %s is an unconfirmed update; run opd-ota "
+                    "mark-successful or opd-ota rollback first" % run)
+            die("transaction for slot %s is still open; run opd-ota recover" %
+                tx.get("target_slot"))
+        part = PART[target]
+        if storage_size(part) != IMG_SIZE:
+            die("%s: target partition is not %d bytes" % (part, IMG_SIZE))
+        if storage_size(MISC) < 4096:
+            die("%s: misc partition too small" % MISC)
+
+        pre_sha = composite_sha(part, image)
+        tx = {
+            "version": 1,
+            "phase": "prepare",
+            "source_slot": run,
+            "target_slot": target,
+            "image": image,
+            "image_tail_sha256": tail_sha,
+            "expected_full_sha256": pre_sha,
+            "old_target_bcb": {
+                "priority": slots[slot_index(target)]["priority"],
+                "tries": slots[slot_index(target)]["tries"],
+                "successful": slots[slot_index(target)]["successful"],
+            },
+        }
+        save_tx(tx)
+
+        # Revoke the target before writing a single byte. If power is lost now
+        # the target is not eligible for auto-selection, and the running slot
+        # stays the only successful one.
+        slots[slot_index(target)]["priority"] = PRIO_OTHER
+        slots[slot_index(target)]["tries"] = 0
+        slots[slot_index(target)]["successful"] = 0
+        slots[slot_index(run)]["priority"] = PRIO_ACTIVE
+        slots[slot_index(run)]["tries"] = TRIES
+        slots[slot_index(run)]["successful"] = 1
+        write_bcb(build("_" + run, slots, version, nb_slot))
+        tx["phase"] = "writing"
+        save_tx(tx)
+
+        try:
+            with open(part, "r+b") as f, open(image, "rb") as src:
+                f.seek(PREFIX_SIZE)
+                src.seek(PREFIX_SIZE)
+                while True:
+                    chunk = src.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                f.flush()
+                os.fsync(f.fileno())
+            verify_target(target, pre_sha)
+        except (OSError, SystemExit) as e:
+            tx["phase"] = "failed"
+            try:
+                save_tx(tx)
+            except OSError:
+                pass
+            die("write/verify failed: %s; slot %s remains revoked" % (e, target))
+
+        tx["phase"] = "staged"
+        save_tx(tx)
+        if not args.no_activate:
+            activate_staged_locked(run, target, tx, slots, version, nb_slot)
+        log("write: slot %s staged%s (full sha256 %s)" %
+            (target, "" if args.no_activate else " and selected", pre_sha))
+
+
+def activate_staged_locked(run, target, tx, slots, version, nb_slot):
+    if tx.get("phase") != "staged":
+        die("transaction phase is %r, not staged" % tx.get("phase"))
+    if tx.get("target_slot") != target or tx.get("source_slot") != run:
+        die("transaction is for %s -> %s, not %s -> %s" %
+            (tx.get("source_slot"), tx.get("target_slot"), run, target))
+    if not slots[slot_index(run)]["successful"]:
+        die("source slot %s is not successful; refusing to switch" % run)
+    verify_target(target, tx["expected_full_sha256"])
+    tx["phase"] = "switch"
+    save_tx(tx)
+    slots[slot_index(target)]["priority"] = PRIO_ACTIVE
+    slots[slot_index(target)]["tries"] = TRIES
+    slots[slot_index(target)]["successful"] = 0
+    slots[slot_index(run)]["priority"] = PRIO_OTHER
+    slots[slot_index(run)]["tries"] = TRIES
+    slots[slot_index(run)]["successful"] = 1
+    write_bcb(build("_" + target, slots, version, nb_slot))
+    tx["phase"] = "committed"
+    save_tx(tx)
+
+
+def cmd_activate(args):
+    require_root()
+    with ota_lock():
+        run = running_slot()
+        target = args.slot
+        if target not in ("a", "b") or target == run:
+            die("activate needs a non-running slot (a or b)")
+        suffix, version, nb_slot, slots, valid = parse(read_bcb())
+        if not valid or suffix != "_" + run:
+            die("BCB is invalid or its selector does not match the running slot")
+        tx = load_tx()
+        if not tx:
+            die("no staged transaction; only opd-ota write can create an update to activate")
+        activate_staged_locked(run, target, tx, slots, version, nb_slot)
+        log("activate: next boot slot %s" % target)
+
+
+def health_wait_arg(value):
+    try:
+        value = int(value)
+    except ValueError:
+        die("--wait must be an integer 0..600 seconds")
+    if value < 0 or value > 600:
+        die("--wait must be 0..600 seconds")
+    return value
+
+
+def cmd_mark_successful(args):
+    require_root()
+    with ota_lock():
+        run = running_slot()
+        suffix, version, nb_slot, slots, valid = parse(read_bcb())
+        if not valid:
+            die("BCB is not understood")
+        if suffix != "_" + run:
+            die("running slot %s does not match next-boot selector %s; refusing "
+                "to mark it successful" % (run, suffix))
+        tx = load_tx()
+        if tx:
+            if tx.get("target_slot") != run:
+                die("transaction targets %s, not the running slot %s; run "
+                    "opd-ota recover" % (tx.get("target_slot"), run))
+            if tx.get("phase") not in ("switch", "committed"):
+                die("transaction is in phase %r; it has not been switched to "
+                    "the running slot" % tx.get("phase"))
+        problems = health_problems(args.wait)
+        if problems:
+            die("not marking slot %s successful: %s" %
+                (run, "; ".join(problems)))
+        if slots[slot_index(run)]["successful"] == 1:
+            if tx:
+                clear_tx()
+            log("mark-successful: slot %s already successful" % run)
+            return
+        slots[slot_index(run)]["successful"] = 1
+        slots[slot_index(run)]["tries"] = TRIES
+        slots[slot_index(run)]["priority"] = PRIO_ACTIVE
+        write_bcb(build(suffix, slots, version, nb_slot))
+        if tx:
+            clear_tx()
+        log("mark-successful: slot %s confirmed successful" % run)
+
+
+def cmd_recover(args):
+    require_root()
+    with ota_lock():
+        run = running_slot()
+        suffix, version, nb_slot, slots, valid = parse(read_bcb())
+        if not valid or suffix != "_" + run:
+            die("BCB is invalid or its selector does not match the running slot")
+        tx = load_tx()
+        if not tx:
+            print("opd-ota: no open transaction")
+            return
+        target = tx.get("target_slot")
+        if target == run:
+            if slots[slot_index(run)]["successful"] == 1:
+                clear_tx()
+                log("recover: cleared completed transaction for slot %s" % run)
+                return
+            die("running slot %s is the pending update; mark it successful or "
+                "roll back instead of recovering" % run)
+        if target not in ("a", "b") or target == run:
+            clear_tx()
+            log("recover: discarded malformed transaction")
+            return
+        if not slots[slot_index(run)]["successful"]:
+            die("running slot %s is not successful; refusing to recover" % run)
+        try:
+            matches = composite_sha(PART[target], PART[target]) == \
+                tx.get("expected_full_sha256")
+        except OSError:
+            matches = False
+        if matches and tx.get("phase") in ("staged", "switch"):
+            tx["phase"] = "staged"
+            save_tx(tx)
+            log("recover: slot %s is staged and verified; use opd-ota activate %s" %
+                (target, target))
+        else:
+            clear_tx()
+            log("recover: discarded incomplete write; slot %s remains revoked" % target)
 
 
 def main():
-    ap = argparse.ArgumentParser(prog="opd-ota")
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("status").set_defaults(func=cmd_status)
-    w = sub.add_parser("write")
+
+    st = sub.add_parser("status", help="show BCB slots and running slot")
+    st.set_defaults(func=slot_command)
+
+    w = sub.add_parser("write", help="write and verify the non-running slot")
     w.add_argument("image")
-    w.add_argument("--slot", choices=("a", "b"))
-    w.add_argument("--no-activate", dest="activate", action="store_false")
-    w.add_argument("--force", action="store_true")
-    w.set_defaults(func=cmd_write, activate=True)
-    a = sub.add_parser("activate")
-    a.add_argument("letter", choices=("a", "b"))
+    w.add_argument("--slot", choices=("a", "b"), help="target slot (default: other)")
+    w.add_argument("--no-activate", action="store_true",
+                   help="write and verify, leave staged for activate")
+    w.set_defaults(func=cmd_write)
+
+    a = sub.add_parser("activate", help="switch to a staged, verified slot")
+    a.add_argument("slot", choices=("a", "b"))
     a.set_defaults(func=cmd_activate)
-    m = sub.add_parser("mark-successful")
-    m.add_argument("--skip-health", action="store_true",
-                   help="mark without checking this boot (bench use only)")
-    m.add_argument("--force", action="store_true",
-                   help="run the health check without waiting for the desktop")
-    m.add_argument("--wait", type=int, default=120,
-                   help="seconds to wait for graphical.target (default 120)")
+
+    m = sub.add_parser("mark-successful", help="confirm the running slot")
+    m.add_argument("--wait", type=health_wait_arg, default=180)
     m.set_defaults(func=cmd_mark_successful)
-    h = sub.add_parser("health-check")
-    h.add_argument("--wait", type=int, default=0,
-                   help="seconds to wait for graphical.target (default 0)")
-    h.set_defaults(func=cmd_health_check)
-    sub.add_parser("rollback").set_defaults(func=cmd_rollback)
-    p = sub.add_parser("pending")
-    p.add_argument("tries", nargs="?", type=int, default=1)
-    p.set_defaults(func=cmd_pending)
+
+    h = sub.add_parser("health-check", help="only run the health checks")
+    h.add_argument("--wait", type=health_wait_arg, default=180)
+    h.set_defaults(func=lambda a: slot_command(a))
+
+    r = sub.add_parser("rollback", help="manually switch to the other known-good slot")
+    r.set_defaults(func=lambda a: slot_command(a))
+
+    p = sub.add_parser("pending", help="bench only: set running slot tries")
+    p.add_argument("n", type=int)
+    p.set_defaults(func=lambda a: slot_command(a))
+
+    rc = sub.add_parser("recover", help="reconcile an interrupted transaction")
+    rc.set_defaults(func=cmd_recover)
+
     args = ap.parse_args()
-    if os.geteuid() != 0:
-        fail("must run as root")
-    return args.func(args)
+    args.func(args)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

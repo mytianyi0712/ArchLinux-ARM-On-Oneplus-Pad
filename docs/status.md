@@ -30,7 +30,7 @@
 | 温度传感器与热管理 | 可用 | LVTS 三域驱动 + r221 DTB：31 个温区（30 个 LVTS + `mt6375-battery`），16 个 CPU/DSU、12 个 SoC/MD、2 个 GPU 类型；12 个 CPU 温区与 2 个 GPU 温区为 75/85/95 °C passive + 119 °C critical（其余 DSU/SoC/MD 仅 119 °C critical），共 42 条 cooling-device 映射；空闲轻载 33–41 °C |
 | 内存与 swap | 可用 | `opd-zram.service` 开机创建 4 GiB（上限 RAM 75%）lz4 zram0、`swapon -p 100`，并设 `vm.swappiness=100`/`page-cluster=0`；实测 `swapon --show` 为 `/dev/zram0 4G PRIO 100`、`Swap 4095 MB`。模块或 `mkswap`/`swapon` 失败只记日志，不影响启动 |
 | CPU 调度与亲和性 | 可用（可选启用） | `opd-sched` 守护进程按 TOML 白名单接管进程；默认 `/etc/opd/sched.toml` 全部规则 `enabled=false`，不改变任何进程 |
-| 手写笔 | 可用 | OnePlus Pencil 支持 BLE 配对、电量上报及侧键通过 `uinput` 映射 |
+| 手写笔 | 可用 | OnePlus Pencil 支持 BLE 配对、电量上报及侧键通过 `uinput` 映射；依赖 `python-evdev`/`python-dbus`/`python-gobject`（`userspace/stylus/install.sh` 已检查）。充电座上 `present=1` 时笔不响应 BLE 连接，daemon 此时不空耗重连；离开充电座 (`present` 1→0) 后立即重置退避并强连。`opd-tabletctl status`/控制面板显示真实连接、充电位与电量状态 |
 | 人脸解锁（前摄） | 可用（无活体，有门禁） | `opdface` 用 YuNet + SFace 做人脸比对（阈值 0.40，不做活体）；覆盖锁屏 `kde-face` 与登录界面 `plasmalogin`，`sudo` 不挂人脸；模块自带门禁：开机后首次解锁必须密码、每 72 小时必须重输密码（`/var/lib/opdface/<user>.auth`），记录由 session 阶段 `opdface-note-session` 写入、刷脸不刷新。2026-12-11 上机端到端：`opdface verify` 3/3 `match`（0.55/0.57/0.54），PAM `authenticate=0` 3.8 s；此前“前摄不出帧”是引擎侧相机 id 写错，非驱动问题（见下文）。对外提供 fprintd 兼容的 `net.reactivated.Fprint`。 |
 | 摄像头 | 部分可用 | 前后摄均可输出 3264×2448 @ 30 fps 画面并完成自动对焦，适配 libcamera / PipeWire / `plasma-camera`；暂不支持双摄并发 |
 | 传感器（IMU/ALS/霍尔/磁力计） | 可用 | `opd-sensors.ko`：BMI3xy（SCP SPI1）提供加速度/陀螺/温度，STK37660（SCP I2C3）提供环境光与 RGB，MXG4300（SCP I2C0 `0x0c`）提供三轴磁场（IIO `mxg4300`，Gauss）；MHA100KN 霍尔（GPIO 513）上报 `SW_LID`，`opd-powerkey` 负责合盖关背光、开盖亮屏。KWin 需把 `autoRotation` 设为 `Always`、`automaticBrightness` 设为 `true`（`~/.config/kwinoutputconfig.json`） |

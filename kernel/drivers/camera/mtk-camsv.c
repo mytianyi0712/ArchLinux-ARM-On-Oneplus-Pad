@@ -18,6 +18,7 @@
 #include <linux/iommu.h>
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
+#include <linux/kref.h>
 #include <linux/ktime.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -338,7 +339,9 @@ struct mtk_camsv_buf {
 #define MTK_CAMSV_DBG_NSPACE	10	/* debug windows, see mtk_camsv_dbg_space() */
 
 struct mtk_camsv {
+	struct kref ref;
 	struct device *dev;
+	bool dma_tainted;
 	void __iomem *base;
 	void __iomem *dma;
 	void __iomem *scq;
@@ -1474,6 +1477,38 @@ static void mtk_camsv_return_buffers(struct mtk_camsv *priv,
 				      enum vb2_buffer_state state);
 
 /*
+ * Fail-closed teardown: if the engine did not confirm idle, the buffers may
+ * still be DMA targets.  Drop the driver's list links without completing them
+ * and keep the runtime-PM hold until a later successful reset proves idle.
+ */
+static void mtk_camsv_discard_buffers(struct list_head *head,
+				      struct mtk_camsv_buf *active)
+{
+	struct mtk_camsv_buf *buf, *tmp;
+
+	list_for_each_entry_safe(buf, tmp, head, list)
+		list_del_init(&buf->list);
+	if (active)
+		INIT_LIST_HEAD(&active->list);
+}
+
+static void mtk_camsv_abandon_buffers(struct mtk_camsv *priv)
+{
+	unsigned long flags;
+	struct mtk_camsv_buf *active;
+	LIST_HEAD(head);
+
+	spin_lock_irqsave(&priv->slock, flags);
+	priv->streaming = false;
+	active = priv->active;
+	priv->active = NULL;
+	list_splice_init(&priv->bufs, &head);
+	spin_unlock_irqrestore(&priv->slock, flags);
+
+	mtk_camsv_discard_buffers(&head, active);
+}
+
+/*
  * Bring-up: mainline mtk-smi never programs the CAM sub-commons.
  * mtk_smi_common_resume() returns early for GEN2_SUB_COMM and the mt6897
  * sub-common platform data has no init table, so L1LEN stays at its 0x2
@@ -1690,6 +1725,20 @@ static int mtk_camsv_start_streaming(struct vb2_queue *q, unsigned int count)
 		mtk_camsv_return_buffers(priv, VB2_BUF_STATE_QUEUED);
 		return ret;
 	}
+	if (priv->dma_tainted) {
+		ret = mtk_camsv_hw_reset(priv);
+		if (ret) {
+			dev_err(priv->dev,
+				"start: cannot clear tainted DMA state: %d\n",
+				ret);
+			pm_runtime_put_noidle(priv->dev);
+			mtk_camsv_return_buffers(priv, VB2_BUF_STATE_QUEUED);
+			return -EIO;
+		}
+		priv->dma_tainted = false;
+		/* Release the runtime-PM hold kept from the failed teardown. */
+		pm_runtime_put_noidle(priv->dev);
+	}
 	if (slow) {
 		dev_info(priv->dev, "start_streaming: pm get ok\n");
 		msleep(150);
@@ -1777,9 +1826,12 @@ static int mtk_camsv_start_streaming(struct vb2_queue *q, unsigned int count)
 			 readl(priv->inner_base + CAMSVCENTRAL_ERR_STATUS));
 		mtk_camsv_irqs_disable(priv);
 		hwret = mtk_camsv_hw_stop(priv);
-		if (hwret)
-			dev_warn(priv->dev, "start: re-arm stop failed: %d\n",
-				 hwret);
+		if (hwret) {
+			dev_err(priv->dev, "start: re-arm stop failed: %d\n",
+				hwret);
+			ret = hwret;
+			goto err_stream;
+		}
 		ret = mtk_camsv_hw_program(priv, buf->dma,
 					   min_t(int, hw_steps, 5));
 		if (ret) {
@@ -1820,10 +1872,15 @@ err_stream:
 		priv->pipe_started = false;
 	}
 	mtk_camsv_irqs_disable(priv);
-	hwret = stop_hw ? mtk_camsv_hw_stop(priv) : 0;
-	if (hwret)
-		dev_err(priv->dev, "start error: CAMSV stop failed: %d\n",
+	hwret = stop_hw ? mtk_camsv_hw_stop(priv) : -EIO;
+	if (hwret) {
+		priv->dma_tainted = true;
+		mtk_camsv_abandon_buffers(priv);
+		dev_err(priv->dev,
+			"start error: DMA not proven stopped (%d); buffers retained, runtime PM held\n",
 			hwret);
+		return ret;
+	}
 	mtk_camsv_return_buffers(priv, VB2_BUF_STATE_QUEUED);
 	pm_runtime_put_sync(priv->dev);
 	return ret;
@@ -1833,11 +1890,14 @@ err_pipeline:
 	priv->pipe_started = false;
 err_hw:
 	mtk_camsv_irqs_disable(priv);
-	if (stop_hw) {
-		hwret = mtk_camsv_hw_stop(priv);
-		if (hwret)
-			dev_err(priv->dev,
-				"start error: CAMSV stop failed: %d\n", hwret);
+	hwret = stop_hw ? mtk_camsv_hw_stop(priv) : -EIO;
+	if (hwret) {
+		priv->dma_tainted = true;
+		mtk_camsv_abandon_buffers(priv);
+		dev_err(priv->dev,
+			"start error: DMA not proven stopped (%d); buffers retained, runtime PM held\n",
+			hwret);
+		return ret;
 	}
 	mtk_camsv_return_buffers(priv, VB2_BUF_STATE_QUEUED);
 	pm_runtime_put_sync(priv->dev);
@@ -1924,13 +1984,14 @@ static void mtk_camsv_stop_streaming(struct vb2_queue *q)
 	}
 
 	/* 2. Stop the CAMSV engine first, while the sensor may still clock. */
+	hwret = -EIO;
 	if (stop_hw) {
 		hwret = mtk_camsv_hw_stop(priv);
 		if (hwret)
 			dev_err(priv->dev, "stop: CAMSV stop failed: %d\n",
 				hwret);
 	}
-	dev_info(priv->dev, "stop: hw stopped\n");
+	dev_info(priv->dev, "stop: hw stop returned %d\n", hwret);
 
 	/* 3. Only now stop SENINF/sensor and the pipeline. */
 	if (priv->pipe_started) {
@@ -1949,6 +2010,7 @@ static void mtk_camsv_stop_streaming(struct vb2_queue *q)
 	 * 4. Second reset with the sensor off: confirm that nothing can write
 	 *    any more before the buffers are handed back to vb2.
 	 */
+	ret = -EIO;
 	if (stop_hw) {
 		ret = mtk_camsv_hw_reset(priv);
 		if (ret)
@@ -1956,7 +2018,16 @@ static void mtk_camsv_stop_streaming(struct vb2_queue *q)
 				"stop: post-sensor reset failed: %d\n", ret);
 	}
 
-	/* 5. Return every buffer even if a reset failed; never leak them. */
+	if (hwret || ret) {
+		priv->dma_tainted = true;
+		mtk_camsv_discard_buffers(&head, active);
+		dev_err(priv->dev,
+			"stop: DMA not proven quiescent (stop=%d reset=%d); buffers retained, runtime PM held\n",
+			hwret, ret);
+		return;
+	}
+
+	/* 5. Both resets proved idle, so the buffers are safe to recycle. */
 	mtk_camsv_complete_buffers(&head, active, VB2_BUF_STATE_ERROR);
 	dev_info(priv->dev, "stop: buffers returned\n");
 
@@ -2315,6 +2386,30 @@ static int mtk_camsv_disable_streams(struct v4l2_subdev *sd,
 	return ret;
 }
 
+static void mtk_camsv_free(struct kref *ref)
+{
+	struct mtk_camsv *priv = container_of(ref, struct mtk_camsv, ref);
+
+	kfree(priv);
+}
+
+static void mtk_camsv_put(struct mtk_camsv *priv)
+{
+	kref_put(&priv->ref, mtk_camsv_free);
+}
+
+static void mtk_camsv_dev_put(void *data)
+{
+	mtk_camsv_put(data);
+}
+
+static void mtk_camsv_vdev_release(struct video_device *vdev)
+{
+	struct mtk_camsv *priv = video_get_drvdata(vdev);
+
+	mtk_camsv_put(priv);
+}
+
 static void mtk_camsv_video_unregister(struct mtk_camsv *priv);
 
 static int mtk_camsv_video_register(struct mtk_camsv *priv)
@@ -2333,7 +2428,7 @@ static int mtk_camsv_video_register(struct mtk_camsv *priv)
 	vdev->v4l2_dev = priv->subdev.v4l2_dev;
 	vdev->fops = &mtk_camsv_fops;
 	vdev->ioctl_ops = &mtk_camsv_ioctl_ops;
-	vdev->release = video_device_release_empty;
+	vdev->release = mtk_camsv_vdev_release;
 	vdev->device_caps = V4L2_CAP_VIDEO_CAPTURE_MPLANE |
 			    V4L2_CAP_STREAMING | V4L2_CAP_IO_MC;
 	vdev->lock = &priv->lock;
@@ -2343,8 +2438,11 @@ static int mtk_camsv_video_register(struct mtk_camsv *priv)
 	strscpy(vdev->name, "mtk-camsv", sizeof(vdev->name));
 	video_set_drvdata(vdev, priv);
 
+	kref_get(&priv->ref);
 	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
 	if (ret) {
+		vdev->release = video_device_release_empty;
+		mtk_camsv_put(priv);
 		media_entity_cleanup(&vdev->entity);
 		return ret;
 	}
@@ -2995,9 +3093,13 @@ static int mtk_camsv_probe(struct platform_device *pdev)
 	struct vb2_queue *q;
 	int i, ret;
 
-	priv = devm_kzalloc(&pdev->dev, sizeof(*priv), GFP_KERNEL);
+	priv = kzalloc(sizeof(*priv), GFP_KERNEL);
 	if (!priv)
 		return -ENOMEM;
+	kref_init(&priv->ref);
+	ret = devm_add_action_or_reset(&pdev->dev, mtk_camsv_dev_put, priv);
+	if (ret)
+		return ret;
 	priv->dev = &pdev->dev;
 	mutex_init(&priv->lock);
 	INIT_LIST_HEAD(&priv->bufs);

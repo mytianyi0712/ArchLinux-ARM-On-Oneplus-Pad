@@ -46,6 +46,27 @@ load_insmod() {
 	insmod "$path" "$@" || fail "insmod $path failed"
 }
 
+# Resolve the full camera trio from the running release's package.  A clean
+# suffixed release lists all three (including gt9779) in modules.dep; the old
+# r252 tree lacks gt9779, so it falls back to the tested /root/cam-app copies
+# without mixing old and new modules.
+resolve_camera_paths() {
+	seninf=$(modinfo -F filename mtk_seninf 2>/dev/null | head -n 1 || true)
+	camsv=$(modinfo -F filename mtk_camsv 2>/dev/null | head -n 1 || true)
+	gt=$(modinfo -F filename gt9779 2>/dev/null | head -n 1 || true)
+	if [ -n "$seninf" ] && [ -f "$seninf" ] &&
+	   [ -n "$camsv" ] && [ -f "$camsv" ] &&
+	   [ -n "$gt" ] && [ -f "$gt" ]; then
+		CAMERA_SENINF=$seninf
+		CAMERA_CAMSV=$camsv
+		CAMERA_GT9779=$gt
+	else
+		CAMERA_SENINF=/root/cam-app/mtk-seninf.ko
+		CAMERA_CAMSV=/root/cam-app/mtk-camsv.ko
+		CAMERA_GT9779=/root/cam-app/gt9779.ko
+	fi
+}
+
 if [ "$CHECK_ONLY" -eq 0 ]; then
 	if [ "${OPD_CAMERA_ALLOW_OOPS:-0}" = "1" ]; then
 		PANIC_SAVED=$(cat /proc/sys/kernel/panic_on_oops 2>/dev/null || true)
@@ -69,10 +90,11 @@ if [ "$CHECK_ONLY" -eq 0 ]; then
 	modprobe videobuf2-dma-contig || fail "modprobe videobuf2-dma-contig failed"
 
 	modprobe hi846 || fail "modprobe hi846 failed"
-	load_insmod mtk_seninf /root/cam-app/mtk-seninf.ko cammux_id=8 pix_mode=3 dt=0x2b
-	load_insmod mtk_camsv /root/cam-app/mtk-camsv.ko hw_steps=7 start_fail=0 slow=0 stop_hw=1 \
+	resolve_camera_paths
+	load_insmod mtk_seninf "$CAMERA_SENINF" cammux_id=8 pix_mode=3 dt=0x2b
+	load_insmod mtk_camsv "$CAMERA_CAMSV" hw_steps=7 start_fail=0 slow=0 stop_hw=1 \
 		buf_skip=0 packed=0
-	load_insmod gt9779 /root/cam-app/gt9779.ko
+	load_insmod gt9779 "$CAMERA_GT9779"
 fi
 
 require_param mtk_seninf cammux_id 8

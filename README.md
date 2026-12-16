@@ -130,7 +130,7 @@ make modules KDIR=/path/to/linux-7.3.4
 
 这会编译相机链路（`mtk-camsv`、`mtk-seninf`、`gt9779`）、GPU 上电（`opd_gpu_pwr`）、背光（`opd_ktz8866_bl`）、充电管理（`opd_mt6375`）、离散传感器（`opd-sensors`）与 LVTS 探针（`opd_lvts_probe`）等树外模块。目录缺失会直接报错（临时跳过用 `--lenient`），构建前会清掉旧 `.ko`，构建后逐个校验存在性与 `vermagic`。旧的 `kernel/drivers/touch/` 已停建，触摸驱动随 `03-display.patch` 走面板驱动。
 
-脚本还会单独编译内树的 LVTS 热传感器模块：`make M=drivers/thermal/mediatek` 生成 `lvts_thermal.ko`，并复制到 `output/modules/thermal/`。该模块基于补丁 `12-thermal-dvfs.patch`，必须用与目标内核同源的源码树编译（当前 `vermagic` 为 `7.3.4`）。
+`build-modules.sh` 默认会生成以唯一 `kernelrelease` 命名的干净安装包 `output/modules/install/modules-7.3.4-<RELEASE>.tar`：内树模块（含 LVTS、zram/zsmalloc、VCP/VDEC）走 `modules_install`，声明的树外模块放入 `extra/<分类>/`，并运行 `scripts/check-modules-package.py` 门禁（拒绝旧 `7.3.4/extra` 残留重名遮蔽）。安装时解到 `/` 后 `depmod "$(uname -r)"`；不要手工复制 `output/modules/*/*.ko`。LVTS 基于补丁 `12-thermal-dvfs.patch`，必须与目标内核同源（当前 `vermagic` 为 `7.3.4-<RELEASE>`）。
 
 ### 3. 打包 boot 镜像
 
@@ -163,10 +163,10 @@ UEFI 会在启动时从 `misc` 分区的 `bootloader_control` 读取当前活动
 ### 5. 安装热管理与调度组件
 
 ```bash
-# LVTS 热传感器模块（必须与目标内核同源编译）
-install -Dm644 output/modules/thermal/lvts_thermal.ko \
-    /lib/modules/7.3.4/extra/thermal/lvts_thermal.ko
-depmod -a 7.3.4
+# LVTS 已包含在唯一 kernelrelease 的干净安装包里（规范路径 kernel/drivers/thermal/mediatek/lvts_thermal.ko）
+rel="$(uname -r)"
+tar -xf "output/modules/install/modules-$rel.tar" -C /
+depmod "$rel"
 
 install -Dm644 rootfs/overlay/etc/systemd/system/opd-thermal.service \
     /etc/systemd/system/opd-thermal.service

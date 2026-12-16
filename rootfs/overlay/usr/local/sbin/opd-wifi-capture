@@ -291,7 +291,8 @@ prune
 	echo "cmdline=$(cat /proc/cmdline)"
 	echo "connection=$CON"
 	echo "-- driver"
-	sha256sum "/lib/modules/$(uname -r)/extra/wifi/mt7921soc.ko" 2>/dev/null
+	mt7921_ko="$(modinfo -F filename mt7921soc 2>/dev/null || true)"
+	[ -n "$mt7921_ko" ] && sha256sum "$mt7921_ko" 2>/dev/null
 	echo "-- cal_cache"
 	ls -l /lib/firmware/mediatek/mt6897/opd-wifi-cal.bin 2>/dev/null
 	sha256sum /lib/firmware/mediatek/mt6897/opd-wifi-cal.bin 2>/dev/null

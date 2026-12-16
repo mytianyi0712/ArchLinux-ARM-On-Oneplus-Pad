@@ -3465,6 +3465,16 @@ static struct thermal_zone_device_ops mt6375_charger_tzd_ops = {
 	.get_temp = mt6375_charger_get_temp,
 };
 
+static void mt6375_unregister_tzd(void *data)
+{
+	struct mt6375_chg *chip = data;
+
+	if (chip->chg_tzd) {
+		thermal_zone_device_unregister(chip->chg_tzd);
+		chip->chg_tzd = NULL;
+	}
+}
+
 /* ------------------------------------------------------------------ */
 /* probe / remove                                                      */
 /* ------------------------------------------------------------------ */
@@ -3726,6 +3736,11 @@ static int mt6375_probe(struct platform_device *pdev)
 		dev_warn(dev, "charger thermal zone not registered: %ld\n",
 			 PTR_ERR(chip->chg_tzd));
 		chip->chg_tzd = NULL;
+	} else {
+		ret = devm_add_action_or_reset(dev, mt6375_unregister_tzd, chip);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "thermal zone cleanup setup failed\n");
 	}
 
 	ret = devm_device_add_group(dev, &mt6375_attr_group);
@@ -3808,10 +3823,7 @@ static void mt6375_remove(struct platform_device *pdev)
 	mutex_unlock(&mt6375_primary_lock);
 	cancel_delayed_work_sync(&chip->poll_work);
 
-	if (chip->chg_tzd) {
-		thermal_zone_device_unregister(chip->chg_tzd);
-		chip->chg_tzd = NULL;
-	}
+	mt6375_unregister_tzd(chip);
 
 	mutex_lock(&chip->lock);
 	if (chip->otg_on)

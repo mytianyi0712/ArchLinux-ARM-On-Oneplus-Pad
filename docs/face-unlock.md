@@ -2,6 +2,8 @@
 
 OPD2407 没有指纹，也没有 TPM。这里用前摄做一套人脸认证，覆盖两个入口：
 
+> **2026-12-15 状态**：公测镜像默认**停用** `opdface.service` 与 `opdface-fprint.service`，发行默认走纯密码。本版同时移除 CLI 与 PAM 对 `<user>.secret` 明文口令的依赖（升级后启动引擎会清理遗留文件），并把 D-Bus 桥的 Claim、登记、验证和异步结果绑定到同一个调用连接；单张 RGB 照片仍可绕过人脸，因此人脸只作为可选便利层，不能替代密码或作为安全边界。手动启用方法与边界见下文。
+>
 > **2026-12-11 状态**：安全边界改为“密码为底、人脸为辅”。`sudo` 不再挂人脸（提权必须输密码）；锁屏与登录界面保留人脸，但由模块自行门禁：**开机后第一次解锁必须用密码**，**每 72 小时必须重新输入一次密码**。不引入活体检测——眨眼/转头会把认证拉长数秒，正好抵消“快速解锁”的目的（决定见 `待办-审计-2026-12-11.md` 的 A-02/A-10/A-11）。
 >
 > 同一天定位并修好了“前摄不出帧”：根因是引擎把 libcamera 的相机名拼成 `/soc/i2c@11cc1000/camera@21`（少了 `/base` 前缀），前摄从未被打开；另有关流直接 `set_state(NULL)` 导致 libcamera 0.7.2 撞 `queuedRequests_.empty()` 断言崩溃、崩溃残留让后续开流报 `still no frame`。两处都改了，上机 `opdface verify` 3/3 `match`、PAM 端到端 3.8 s 通过。详见 `status.md` 与 `工作记录.md` §138。
@@ -28,10 +30,10 @@ OPD2407 没有指纹，也没有 TPM。这里用前摄做一套人脸认证，�
 | `usr/lib/opdface/opdface.py` | 认证引擎：YuNet 检测、SFace 128 维特征、OCEC 睁闭眼分类；同时是 `serve`/`enroll`/`verify` 命令行 |
 | `usr/lib/opdface/opdface-fprint.py` | `net.reactivated.Fprint` 的 D-Bus 实现，把 fprintd 的 Claim/VerifyStart 翻译成引擎请求 |
 | `usr/lib/opdface/fetch-models.sh` | 下载并校验三个 ONNX 模型（合计约 38 MiB，不入仓库） |
-| `usr/lib/systemd/system/opdface.service` | 常驻引擎，监听 `/run/opdface/ctl.sock`（0600） |
-| `usr/lib/systemd/system/opdface-fprint.service` | D-Bus 兼容层 |
+| `usr/lib/systemd/system/opdface.service` | 常驻引擎，监听 `/run/opdface/ctl.sock`（0600）；默认不 enable |
+| `usr/lib/systemd/system/opdface-fprint.service` | D-Bus 兼容层；默认不 enable |
 | `src/pam_face/pam_face.c` | PAM 模块：连引擎、命中后把口令放进 `PAM_AUTHTOK` |
-| `etc/pam.d/sudo`、`etc/pam.d/kde-face` | sudo 与 KDE 锁屏人脸入口的 PAM 接线 |
+| `etc/pam.d/kde-face`、`etc/pam.d/plasmalogin` | 锁屏与登录界面人脸入口的 PAM 接线（`sudo` 未接入） |
 
 ## 识别
 
@@ -52,29 +54,21 @@ OPD2407 没有指纹，也没有 TPM。这里用前摄做一套人脸认证，�
 
 有两条路，写的是同一份 `/var/lib/opdface/<user>.json`：
 
-**1. 命令行（推荐，能一次把钱包口令也存好）**
+**1. 命令行（推荐）**
 
 ```bash
 sudo opdface enroll mytianyi
 ```
 
-会提示两次：先正对前摄睁眼约 3 秒，再按要求眨两下眼；最后输入两遍登录口令。口令存在 `/var/lib/opdface/<user>.secret`（root 0600），留给需要 `PAM_AUTHTOK` 的后续模块；当前的 sudo 与锁屏栈里没有这样的模块，所以这份文件可以删掉不影响刷脸。采集到的睁眼/闭眼基准和极性一起写进档案，所以 OCEC 输出方向反过来也能自适应。
+只采集人脸模板，不再要求输入或保存登录口令。引擎启动或重新登记时会删除遗留的 `/var/lib/opdface/<user>.secret`。采集到的睁眼/闭眼基准和极性一起写进档案，所以 OCEC 输出方向反过来也能自适应。
 
 **2. KDE 系统设置（可被桌面自动发现）**
 
 “系统设置 → 用户 → 指纹”会通过 `net.reactivated.Fprint` 枚举设备，看到
 “OPD2407 front camera”；点“添加指纹”时它走 `Claim` + `EnrollStart`，引擎采 4 秒
-人脸后回 `enroll-completed`。这条路没有输入口令的地方，所以钱包不会自动解锁，
-需要再执行一次：
+人脸后回 `enroll-completed`。D-Bus 桥会检查每个方法来自同一 Claim 连接；验证或登记中途断线会撤销 Claim，旧异步结果不会发给新连接。
 
-```bash
-sudo opdface set-secret mytianyi
-```
-
-只登记人脸、不设口令也完全可用：`pam_face` 会给 `PAM_AUTHTOK` 一个随机占位值，
-`sufficient` 照样短路，`sudo` 和锁屏都能刷脸，只是钱包要手动开。
-
-删掉登记就是删除这两个文件；`opdface status` 可以看已登记用户。
+登记只写 `/var/lib/opdface/<user>.json`。`pam_face` 认证成功只给 `PAM_AUTHTOK` 一个随机占位值，不保存、也不恢复登录口令；钱包需自行打开。删掉登记会删除模板文件；`opdface status` 可以看已登记用户。
 
 ## PAM 接线
 
@@ -149,7 +143,7 @@ KScreenLocker 6.8 在解锁时会并行拉起三个 PAM 服务：`kde`（密码�
 - Device：`Claim`/`Release`、`VerifyStart`/`VerifyStop`、`ListEnrolledFingers`、`DeleteEnrolledFingers*`，属性 `name`/`num-enroll-stages`/`scan-type`/`finger-present`/`finger-needed`；
 - 信号：`VerifyStatus(result, done)`（`verify-match`、`verify-no-match`、`verify-retry-scan`、`verify-unknown-error`）、`VerifyFingerSelected`、`VerifyFingerMatched`。
 
-登记（`EnrollStart`）优先走 `opdface enroll`：它要提示用户看镜头、还要输入两遍登录口令，命令行交互更合适。KDE 的“用户→指纹”向导不带这些提示，所以走 `enroll_quick`（只采模板），口令再用 `opdface set-secret` 补。
+登记（`EnrollStart`）走 `enroll_quick`，只采集人脸模板，不要求或保存登录口令；需要命令行查看采集过程时可使用 `opdface enroll --quick`。
 
 如果以后装了真正的 `fprintd`，两者会抢同一个总线名，需要二选一。
 
@@ -158,7 +152,8 @@ KScreenLocker 6.8 在解锁时会并行拉起三个 PAM 服务：`kde`（密码�
 - 这是 RGB 前摄，不是结构光/ToF，也**不做**活体检测（2026-12-11 明确决定）：打印的照片、手机里的照片、对着屏幕播放的本人视频都能骗过它。它只是“免输密码的便利入口”，不能当成强认证。
 - 这个缺口用两条硬约束压住：开机后第一次解锁必须密码（`boot_id` 比对），每 72 小时必须重新输入密码（`max_age`）；`sudo` 不接受人脸。`pam_unix` 兜底必须保留。
 - 认证过程有硬超时：引擎卡死时 `pam_face` 在 `timeout+8` 秒内放弃并落回密码，不会把锁屏卡住；引擎侧还有每个请求的 `SIGALRM` 截止与相机熔断（连续两次开流失败后 60 秒内直接返回“无相机”）。
-- 口令以明文存在 root 0600 文件里，root 被攻破时它和 `/etc/shadow` 一样暴露；这是“无人值守也能解锁钱包”的代价。
+- 不再保存登录口令；升级会清理遗留的 `<user>.secret`。D-Bus 桥仅接受同一连接完成 Claim 后的操作，断线自动释放，避免本地其他会话冒用。
+- 发行镜像默认不启用两个服务；需要人脸时执行 `systemctl enable --now opdface.service opdface-fprint.service`，停用时执行 `systemctl disable --now opdface-fprint.service opdface.service`。
 - PAM 栈保留 `pam_unix` 兜底，人脸失败不会把用户锁在门外；`pam_faillock` 的锁定计数目前只统计密码失败。
 - 引擎只在认证请求期间打开摄像头，服务本身不常驻占用设备。
 

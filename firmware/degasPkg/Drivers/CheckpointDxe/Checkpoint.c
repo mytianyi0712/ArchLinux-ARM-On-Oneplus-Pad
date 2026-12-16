@@ -508,6 +508,59 @@ STATIC EFI_STATUS EFIAPI UfsBootLinux(DEGAS_UFS_BOOT_PROTOCOL *This,
      FdtCheckHeader(Dtb)!=0){
    S=EFI_COMPROMISED_DATA;goto Done;
   }
+  /*
+   * Pass the slot this attempt actually booted into Linux through the
+   * immutable kernel command line.  Userspace must never infer the running
+   * slot from misc: slot_suffix is the next-boot selector and can change
+   * while the old rootfs is still running.  Expand the DTB before publishing
+   * it so the property has room even when the original blob is tightly packed.
+   */
+  {
+   UINTN DtbCapacity=FdtTotalSize(Dtb)+0x1000,DtbPages;
+   INT32 Chosen,ArgsLength;
+   CONST CHAR8 *ExistingArgs;
+   CHAR8 SlotArg[32],NewArgs[8192];
+   UINTN BaseLength,ArgLength,NewLength;
+   VOID *ExpandedDtb;
+   if(DtbCapacity<0x1000 || DtbCapacity>DtbRead+0x1000){
+    S=EFI_COMPROMISED_DATA;goto Done;
+   }
+   ExpandedDtb=UfsAllocateLow(DtbCapacity);
+   if(ExpandedDtb==NULL){S=EFI_OUT_OF_RESOURCES;goto Done;}
+   if(FdtOpenInto(Dtb,ExpandedDtb,(INT32)DtbCapacity)!=0 ||
+      (Chosen=FdtPathOffset(ExpandedDtb,"/chosen"))<0){
+    FreePages(ExpandedDtb,EFI_SIZE_TO_PAGES(DtbCapacity));
+    S=EFI_COMPROMISED_DATA;goto Done;
+   }
+   ExistingArgs=FdtGetProp(ExpandedDtb,Chosen,"bootargs",&ArgsLength);
+   if(ExistingArgs==NULL || ArgsLength<1 || ArgsLength>8000 ||
+      ExistingArgs[ArgsLength-1]!=0 ||
+      AsciiStrStr(ExistingArgs,"opd.boot_slot=")!=NULL){
+    FreePages(ExpandedDtb,EFI_SIZE_TO_PAGES(DtbCapacity));
+    S=EFI_COMPROMISED_DATA;goto Done;
+   }
+   AsciiSPrint(SlotArg,sizeof(SlotArg)," opd.boot_slot=%c",mBootSlot);
+   BaseLength=(UINTN)ArgsLength-1;
+   ArgLength=AsciiStrLen(SlotArg);
+   NewLength=BaseLength+ArgLength;
+   if(NewLength+1>sizeof(NewArgs)){
+    FreePages(ExpandedDtb,EFI_SIZE_TO_PAGES(DtbCapacity));
+    S=EFI_COMPROMISED_DATA;goto Done;
+   }
+   CopyMem(NewArgs,ExistingArgs,BaseLength);
+   CopyMem(NewArgs+BaseLength,SlotArg,ArgLength);
+   NewArgs[NewLength]=0;
+   if(FdtSetProp(ExpandedDtb,Chosen,"bootargs",NewArgs,(UINT32)(NewLength+1))!=0 ||
+      FdtPack(ExpandedDtb)!=0){
+    FreePages(ExpandedDtb,EFI_SIZE_TO_PAGES(DtbCapacity));
+    S=EFI_COMPROMISED_DATA;goto Done;
+   }
+   DtbPages=EFI_SIZE_TO_PAGES(DtbRead);
+   FreePages(Dtb,DtbPages);
+   Dtb=ExpandedDtb;
+   DtbRead=DtbCapacity;
+   DEBUG((DEBUG_ERROR,"DEGAS LINUX bootargs slot=%c\n",mBootSlot));
+  }
   Stage=4;
   BootStage(Gop,5);
   AsciiSPrint(Text,sizeof(Text),"OPD LINUX KERNEL %Lx DTB %Lx",Tail->KernelSize,Tail->DtbSize);

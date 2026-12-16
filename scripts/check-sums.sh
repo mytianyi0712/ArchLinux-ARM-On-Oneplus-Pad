@@ -21,16 +21,20 @@
 #   -q        only report failures
 #   --strict  an artifact present in output/ but missing from the manifests is
 #             an error (what `make check` uses); without it, a warning.
+#   --release also require every manifest entry to exist and verify (for a
+#             candidate staging tree; never use this on a source checkout).
 # Exit: 0 consistent (or nothing to verify), 1 inconsistency, 2 bad usage.
 set -uo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/output"
 quiet=0
 strict=0
+release=0
 for arg in "$@"; do
     case "$arg" in
         -q|--quiet) quiet=1 ;;
         --strict) strict=1 ;;
+        --release) release=1; strict=1 ;;
         *) echo "check-sums: unknown argument $arg" >&2; exit 2 ;;
     esac
 done
@@ -81,6 +85,15 @@ while IFS= read -r -d '' f; do
 done < <(find "$OUT" -type f \
     \( -name '*.dtb' -o -name '*.img' -o -name '*.ko' -o -name '*.cpio' \
        -o -path "$OUT/kernel/*" \) -print0 2>/dev/null)
+
+if [ "$release" = 1 ] && [ "$missing" -gt 0 ]; then
+    printf 'check-sums: release gate requires all manifest entries present (%d missing)\n' "$missing"
+    err=$((err + 1))
+fi
+if [ "$release" = 1 ] && [ "$verified" = 0 ]; then
+    printf 'check-sums: release gate found no artifacts to verify\n'
+    err=$((err + 1))
+fi
 
 if [ "$err" -gt 0 ]; then
     printf 'check-sums: %d inconsistent entr%s (%d verified, %d not here)\n' \

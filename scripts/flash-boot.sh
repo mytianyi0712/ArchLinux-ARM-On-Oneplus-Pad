@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
 # Flash a complete 64 MiB OPDL boot image to exactly one slot.
 #
-# Usage: ./scripts/flash-boot.sh IMAGE a|b [--both]
+# Usage: ./scripts/flash-boot.sh IMAGE a|b
 #
 # Safety:
 #   * The slot is mandatory.  The two slots carry different UEFI FDs, so a
-#     single image must never be written to both by default (audit §3.2).
-#     --both is accepted only for the old single-image r220 rollback variant
-#     and must be requested explicitly.
+#     single image must never be written to both (audit §3.2).
 #   * The image content is verified before anything is written (audit §15.1):
 #     Android boot magic, OPDL table (magic/version/ranges), arm64 Image
 #     ("ARMd" + PE machine 0xaa64) and DTB FDT magic.  The firmware-side
@@ -18,18 +16,17 @@ set -euo pipefail
 
 BOOT_SIZE=67108864          # 64 MiB
 OPDL_OFFSET=$((0x700000))
-DTB_LIMIT=$((0x10000))      # UEFI rejects DtbSize > 0x10000
+DTB_LIMIT=65376             # measured safe limit (65,410 B failed to boot)
 DTB_SOFT_LIMIT=$((0xF000))  # 60 KiB: warn before the hard limit
 
 IMG="${1:-}"
 SLOT="${2:-}"
-BOTH=0
-for arg in "$@"; do
-    [ "$arg" = "--both" ] && BOTH=1
-done
 FB="${FASTBOOT:-fastboot}"
 
-[ -n "$IMG" ] && [ -f "$IMG" ] || { echo "usage: $0 IMAGE a|b [--both]" >&2; exit 2; }
+[ "$#" -eq 2 ] && [ -n "$IMG" ] && [ -f "$IMG" ] || {
+    echo "usage: $0 IMAGE a|b" >&2
+    exit 2
+}
 case "$SLOT" in a|b) ;; *) echo "refusing: slot must be 'a' or 'b' (got '${SLOT}')" >&2; exit 2 ;; esac
 
 # ------------------------------------------------------------------ helpers --
@@ -186,11 +183,20 @@ dtb_magic=$(od -An -tu1 -N4 -j "$d_off" "$IMG" | tr -s ' \n' ' ' | sed 's/^ //; 
     exit 1
 }
 [ "$d_size" -le $DTB_LIMIT ] || {
-    echo "refusing: DTB is $d_size bytes; UEFI rejects anything over $DTB_LIMIT (0x10000)" >&2
+    echo "refusing: DTB is $d_size bytes; measured boot-safe limit is $DTB_LIMIT bytes" >&2
     exit 1
 }
 [ "$d_size" -le $DTB_SOFT_LIMIT ] || {
     echo "warning: DTB is $d_size bytes (limit $DTB_LIMIT); almost no room for more properties" >&2
+}
+
+# The kernel embeds its own compressed initramfs.  Repacking a boot image with a
+# freshly built Image whose embedded init predates initramfs/init silently boots
+# the old script, so refuse unless the two are byte-identical.
+python3 "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/check-boot-init.py" \
+    "$IMG" --quiet || {
+    echo "refusing: embedded initramfs/init does not match this checkout's initramfs/init" >&2
+    exit 1
 }
 
 if [ -n "${EXPECTED_SHA256:-}" ]; then
@@ -226,21 +232,8 @@ fi
 echo "image: $IMG ($size bytes)"
 sha256sum "$IMG"
 
-# --both is only for the r220 single-image rollback: the boot FD in both slots
-# must match and the Image/DTB must be byte-identical.  Refuse it for anything
-# else, because writing an a-variant into boot_b silently replaces b's UEFI.
-if [ "$BOTH" = 1 ]; then
-    echo "refusing to use --both without OPD_ROLLBACK=1: the slots carry different UEFI FDs." >&2
-    echo "  Flashing one image to both slots is only correct for the legacy r220 rollback." >&2
-    echo "  Set OPD_ROLLBACK=1 to override if this really is that image." >&2
-    [ "${OPD_ROLLBACK:-0}" = "1" ] || exit 1
-    echo "== both slots -- legacy rollback image =="
-    "$FB" flash boot_a "$IMG"
-    "$FB" flash boot_b "$IMG"
-else
-    echo "== target slot $SLOT =="
-    "$FB" flash "boot_$SLOT" "$IMG"
-fi
+echo "== target slot $SLOT =="
+"$FB" flash "boot_$SLOT" "$IMG"
 
 echo "done. reboot with: $FB reboot"
 echo "do NOT use 'fastboot reboot recovery'"

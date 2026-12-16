@@ -19,7 +19,12 @@ FORCE=0
 [ "${1:-}" = "--force" ] && FORCE=1
 
 connected() {
-	iw dev wlan0 link 2>/dev/null | grep -q '^Connected to'
+	if command -v nmcli >/dev/null 2>&1; then
+		nmcli -t -f DEVICE,STATE device status 2>/dev/null |
+			grep -q '^wlan0:connected'
+	else
+		iw dev wlan0 link 2>/dev/null | grep -q '^Connected to'
+	fi
 }
 
 reg() {
@@ -30,8 +35,18 @@ reg() {
 dump() {
 	{
 		echo "==== $1 $(date -Is) uptime=$(cut -d. -f1 /proc/uptime)s boot=$(cat /proc/sys/kernel/random/boot_id)"
-		echo "-- link";      iw dev wlan0 link 2>&1
-		echo "-- info";      iw dev wlan0 info 2>&1
+		echo "-- link"
+		if command -v iw >/dev/null 2>&1; then
+			iw dev wlan0 link 2>&1
+		else
+			nmcli -f GENERAL,IP4,WIFI device show wlan0 2>&1
+		fi
+		echo "-- info"
+		if command -v iw >/dev/null 2>&1; then
+			iw dev wlan0 info 2>&1
+		else
+			cat /sys/class/net/wlan0/operstate /sys/class/net/wlan0/address 2>&1
+		fi
 		echo "-- wireless";  cat /proc/net/wireless 2>&1
 		echo "-- netdev";    ip -s link show wlan0 2>&1
 		echo "-- rfkill";    rfkill list 2>&1
@@ -49,8 +64,16 @@ dump() {
 		echo "   q0 dma $a -> $b in 150 ms"
 		echo "-- scan probe"
 		scan=$(mktemp "${TMPDIR:-/tmp}/wifi-diag-scan.XXXXXX") || scan=/dev/null
-		timeout 20 iw dev wlan0 scan > "$scan" 2>&1
-		echo "   rc=$? bss=$(grep -c '^BSS' "$scan" 2>/dev/null)"
+		if command -v iw >/dev/null 2>&1; then
+			timeout 20 iw dev wlan0 scan > "$scan" 2>&1
+			rc=$?
+			bss=$(grep -c '^BSS' "$scan" 2>/dev/null)
+		else
+			timeout 20 nmcli -f SSID,BSSID,SIGNAL,CHAN device wifi list --rescan yes > "$scan" 2>&1
+			rc=$?
+			bss=$(grep -cE '^[^ ].*:' "$scan" 2>/dev/null || true)
+		fi
+		echo "   rc=$rc bss=$bss"
 		grep -iE 'busy|failed|error' "$scan" 2>/dev/null | head -3
 		rm -f "$scan"
 		echo "-- dmesg";     dmesg | tail -300 2>&1

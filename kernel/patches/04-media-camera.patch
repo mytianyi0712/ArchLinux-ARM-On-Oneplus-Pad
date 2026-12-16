@@ -12,11 +12,11 @@ Signed-off-by: OPD2407 Port <opd2407@localhost>
  .../media/platform/mediatek/vcodec/Kconfig    |   26 +
  .../media/platform/mediatek/vcodec/Makefile   |    1 +
  .../platform/mediatek/vcodec/vcp/Makefile     |    5 +
- .../mediatek/vcodec/vcp/mtk_vcp_vdec.c        | 1132 +++++
+ .../mediatek/vcodec/vcp/mtk_vcp_vdec.c        | 1138 +++++
  .../mediatek/vcodec/vcp/mtk_vcp_vdec.h        |   68 +
  .../mediatek/vcodec/vcp/mtk_vcp_vdec_abi.h    |  271 ++
- .../vcodec/vcp/mtk_vcp_vdec_bitstream.h       | 1006 +++++
- .../mediatek/vcodec/vcp/mtk_vcp_vdec_drv.c    | 3662 +++++++++++++++++
+ .../vcodec/vcp/mtk_vcp_vdec_bitstream.h       | 1008 +++++
+ .../mediatek/vcodec/vcp/mtk_vcp_vdec_drv.c    | 3729 ++++++++++++++++++++++++++++
  .../mediatek/vcodec/vcp/mtk_vcp_vdec_hw.c     |  640 +++
  .../mediatek/vcodec/vcp/mtk_vcp_vdec_hw.h     |   38 +
  .../mediatek/vcodec/vcp/mtk_vcp_venc.c        | 1332 ++++++
@@ -28,7 +28,7 @@ Signed-off-by: OPD2407 Port <opd2407@localhost>
  .../mediatek/vcodec/vcp/mtk_vcp_venc_hw.h     |   20 +
  .../mediatek/vcodec/vcp/mtk_vcp_venc_layout.h |  136 +
  .../vcodec/vcp/mtk_vcp_vp9_bitstream.h        |  125 +
- 20 files changed, 10734 insertions(+), 32 deletions(-)
+ 20 files changed, 10809 insertions(+), 32 deletions(-)
  create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/Makefile
  create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec.c
  create mode 100644 drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec.h
@@ -810,7 +810,7 @@ new file mode 100644
 index 000000000..81a330c7e
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec.c
-@@ -0,0 +1,1132 @@
+@@ -0,0 +1,1138 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* MT6895 firmware protocol for the stateful decoder frontend. */
 +#include <linux/atomic.h>
@@ -1912,8 +1912,14 @@ index 000000000..81a330c7e
 +
 +	if (!d)
 +		return 0;
-+	if (after_reset ? !mtk_vcp_is_offline(d->vcp) :
-+	    (d->firmware_live || d->broken || d->cores)) {
++	/* after_reset means the caller confirmed the hardware engines are
++	 * stopped (a successful hw_stop break/reset as the last session),
++	 * so the firmware can no longer write this session's DMA.  The core
++	 * itself need not be offline: boot references held by
++	 * opd-vcp.service or another codec keep it running, and demanding
++	 * offline here left a broken session retained until reboot.
++	 */
++	if (!after_reset && (d->firmware_live || d->broken || d->cores)) {
 +		VCPDBG("destroy: busy, after_reset=%d live=%d broken=%d cores=%#lx offline=%d\n",
 +		       after_reset, d->firmware_live, d->broken, d->cores,
 +		       mtk_vcp_is_offline(d->vcp));
@@ -2299,7 +2305,7 @@ new file mode 100644
 index 000000000..fd720bc32
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_bitstream.h
-@@ -0,0 +1,1006 @@
+@@ -0,0 +1,1008 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef MTK_VCP_VDEC_BITSTREAM_H
 +#define MTK_VCP_VDEC_BITSTREAM_H
@@ -3099,8 +3105,10 @@ index 000000000..fd720bc32
 + * size can never run past the submitted buffer; tile and frame contents
 + * stay firmware-owned. Temporal units carrying more than three frame OBUs
 + * (hidden alt-ref packing from deep encoder lag) stall the firmware
-+ * without answering, so they are refused: single, dual and triple frame
-+ * units decode exactly up to 1280x720.
++ * without answering, so they are refused.  The 1280x720 ceiling that used
++ * to be documented here was wrong: a 1920x1080 temporal unit carrying one
++ * frame OBU decodes end to end on this firmware (libaom, lag 0), as does
++ * 320x240.  Resolution is not the gate; frames per temporal unit is.
 + */
 +static inline int vcp_av1_guard(const u8 *data, size_t size)
 +{
@@ -3311,7 +3319,7 @@ new file mode 100644
 index 000000000..13db9d55f
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/vcodec/vcp/mtk_vcp_vdec_drv.c
-@@ -0,0 +1,3662 @@
+@@ -0,0 +1,3729 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Stateful V4L2 decoding through the MT6895 VCP firmware. */
 +#include <linux/atomic.h>
@@ -3379,16 +3387,18 @@ index 000000000..13db9d55f
 +module_param_named(experimental_profiles, experimental_profiles, bool, 0644);
 +MODULE_PARM_DESC(experimental_profiles, "also advertise HEVC and VP9 profiles to clients");
 +
-+/* AV1, VP8, MPEG-2/4 and H.263 are listed by the local table but have no
++/* VP8, MPEG-2/4 and H.263 are listed by the local table but have no
 + * regression matrix on this firmware, and an unverified codec costs the whole
 + * boot: the firmware accepts the session, aborts the job, and the aborted
 + * session can never be destroyed, so VCP stays powered and s2idle is lost.
 + * Keep them out of VIDIOC_ENUM_FMT and out of VIDIOC_S_FMT by default.
++ * AV1 is the exception: single-frame temporal units decode end to end at
++ * 1080p on this firmware (see vcp_av1_guard), so it carries stable=1 below.
 + */
 +static bool enable_unverified_codecs;
 +module_param_named(enable_unverified_codecs, enable_unverified_codecs, bool, 0644);
 +MODULE_PARM_DESC(enable_unverified_codecs,
-+		 "advertise and accept AV1, VP8, MPEG-2/4 and H.263, which have no regression matrix");
++		 "advertise and accept VP8, MPEG-2/4 and H.263, which have no regression matrix");
 +
 +/* VP8 uses synchronous bitstream/frame pairing; VP9 chroma follows luma
 + * in the shared surface allocation. Both use the verified MM21 layout.
@@ -3433,7 +3443,7 @@ index 000000000..13db9d55f
 +	 * 'AV10'; the vcp_fourcc column carries the firmware spelling.
 +	 */
 +	{ V4L2_PIX_FMT_AV1, v4l2_fourcc('A', 'V', '1', '0'), VCP_VDEC_AV1,
-+	  { 16, 4096, 2, 16, 4096, 2 } },
++	  { 16, 4096, 2, 16, 4096, 2 }, 1 },
 +};
 +
 +static const struct vdec_codec *vdec_codec_by_fourcc(u32 fourcc)
@@ -3544,6 +3554,7 @@ index 000000000..13db9d55f
 +	bool direct_capture; /* CAPTURE holds the firmware's tiled frame buffer */
 +	bool direct_logged; /* frame-buffer mapping reported once per session */
 +	struct work_struct work;
++	struct delayed_work rescan_work;
 +	wait_queue_head_t wait;
 +	atomic_t notification;
 +	bool booted, initialized, header, stopping, failed, orphan, released;
@@ -3651,6 +3662,7 @@ index 000000000..13db9d55f
 +
 +static int session_teardown(struct vdec_ctx *c);
 +static u32 capture_stride(const struct vdec_ctx *c);
++static void rescan_work_fn(struct work_struct *w);
 +
 +/* Ask the firmware which formats it can decode and refuse a session whose
 + * negotiated format is not among them. A stream the firmware cannot handle
@@ -3934,6 +3946,16 @@ index 000000000..13db9d55f
 +		       ret, stopped, mtk_vcp_is_offline(c->dev->vcp), last);
 +		goto retain;
 +	}
++	/* A failed deinit reaching destroy as the last context means
++	 * hw_stop() just confirmed the engines stopped, so the firmware can
++	 * no longer write this session's DMA even though the core itself
++	 * stays online: opd-vcp.service and any encoder hold boot
++	 * references, so the offline state destroy used to demand after a
++	 * reset is unreachable, and the session stayed retained (every
++	 * later open -EIO) until reboot.  The firmware-side instance may
++	 * leak in the VCP heap; that is bounded and harmless next to
++	 * wedging the device.
++	 */
 +	stopped = mtk_vcp_vdec_destroy(c->decoder, !!ret);
 +	if (stopped) {
 +		VCPDBG("teardown: destroy failed: %d\n", stopped);
@@ -4010,6 +4032,7 @@ index 000000000..13db9d55f
 +		ret = session_stop(c);
 +		if (ret)
 +			return ret;
++		cancel_delayed_work_sync(&c->rescan_work);
 +		kfree(c);
 +	}
 +	return 0;
@@ -5581,6 +5604,39 @@ index 000000000..13db9d55f
 +	return 0;
 +}
 +
++static void rescan_work_fn(struct work_struct *w)
++{
++	struct vdec_ctx *c = container_of(to_delayed_work(w), struct vdec_ctx,
++					  rescan_work);
++	struct v4l2_m2m_ctx *m = c->fh.m2m_ctx;
++	int ret;
++
++	/* Runs on the device ordered queue, serialised with decode_work;
++	 * never flush_work() from here or the two would wait on each other.
++	 */
++	if (READ_ONCE(c->stopping) || READ_ONCE(c->failed) || !c->decoder ||
++	    !READ_ONCE(c->header) || READ_ONCE(c->wait_capture))
++		return;
++	ret = collect_events(c);
++	if (!ret)
++		ret = deliver_frames(c);
++	if (ret) {
++		dev_err(c->dev->dev, "rescan: delivery failed: %d\n", ret);
++		WRITE_ONCE(c->failed, true);
++		vb2_queue_error(v4l2_m2m_get_src_vq(m));
++		vb2_queue_error(v4l2_m2m_get_dst_vq(m));
++		return;
++	}
++	/* The firmware may still be producing pictures for access units
++	 * already handed over; keep polling until the rings stay empty
++	 * for a whole interval or the client feeds the next unit (which
++	 * runs decode_work and drains them itself).
++	 */
++	if (c->pending_count || mtk_vcp_vdec_collect(c->decoder) != -EAGAIN)
++		queue_delayed_work(c->dev->queue, &c->rescan_work,
++				   msecs_to_jiffies(20));
++}
++
 +static void decode_work(struct work_struct *work)
 +{
 +	struct vdec_ctx *c = container_of(work, struct vdec_ctx, work);
@@ -5663,7 +5719,8 @@ index 000000000..13db9d55f
 +			}
 +		}
 +		VCPDBG("work: header pass over output buffer %u\n", src->vb2_buf.index);
-+		if (c->codec_id == VCP_VDEC_H265 && !c->probe_done) {
++		if ((c->codec_id == VCP_VDEC_H265 || c->codec_id == VCP_VDEC_AV1) &&
++		    !c->probe_done) {
 +			ret = probe_surface(c);
 +			if (!ret)
 +				c->probe_done = true;
@@ -5883,6 +5940,9 @@ index 000000000..13db9d55f
 +	vb2_queue_error(v4l2_m2m_get_dst_vq(m));
 +finish:
 +	v4l2_m2m_job_finish(c->dev->m2m, m);
++	if (!ret && c->pic.input_driven && c->header && !READ_ONCE(c->stopping))
++		queue_delayed_work(c->dev->queue, &c->rescan_work,
++				   msecs_to_jiffies(20));
 +	VCPDBG("work: job finished\n");
 +}
 +
@@ -6146,6 +6206,7 @@ index 000000000..13db9d55f
 +		goto return_buffers;
 +	}
 +	WRITE_ONCE(c->stopping, false);
++	cancel_delayed_work_sync(&c->rescan_work);
 +	if (is_output(q->type)) {
 +		/* Reserve before returning success, even before a worker boots VCP.
 +		 * Encoders use the same reservation, in either startup order.
@@ -6199,6 +6260,7 @@ index 000000000..13db9d55f
 +	vdec_state(c, "stop_streaming/in");
 +	WRITE_ONCE(c->stopping, true);
 +	wake_up(&c->wait);
++	cancel_delayed_work_sync(&c->rescan_work);
 +	flush_work(&c->work);
 +	/* Direct capture holds CAPTURE buffers that are no longer on the m2m
 +	 * ready list, because they are the firmware's frame buffers. STREAMOFF
@@ -6638,6 +6700,7 @@ index 000000000..13db9d55f
 +	INIT_LIST_HEAD(&c->list);
 +	c->next_cookie = 0x1000;
 +	INIT_WORK(&c->work, decode_work);
++	INIT_DELAYED_WORK(&c->rescan_work, rescan_work_fn);
 +	init_waitqueue_head(&c->wait);
 +	atomic_set(&c->notification, 0);
 +	v4l2_fh_init(&c->fh, &d->video);
@@ -6664,6 +6727,17 @@ index 000000000..13db9d55f
 +			       V4L2_CID_MPEG_VIDEO_H264_LEVEL,
 +			       V4L2_MPEG_VIDEO_H264_LEVEL_5_1, 0,
 +			       V4L2_MPEG_VIDEO_H264_LEVEL_5_1);
++	/* AV1 profiles 0 (4:2:0) and 1 (4:4:4/4:2:2/4:2:0 4K) decode; profile 2
++	 * (4:2:2/10-bit+ hybrids) is not claimed.
++	 */
++	v4l2_ctrl_new_std_menu(&c->controls, NULL,
++			       V4L2_CID_MPEG_VIDEO_AV1_PROFILE,
++			       V4L2_MPEG_VIDEO_AV1_PROFILE_HIGH, 0,
++			       V4L2_MPEG_VIDEO_AV1_PROFILE_MAIN);
++	v4l2_ctrl_new_std_menu(&c->controls, NULL,
++			       V4L2_CID_MPEG_VIDEO_AV1_LEVEL,
++			       V4L2_MPEG_VIDEO_AV1_LEVEL_7_3, 0,
++			       V4L2_MPEG_VIDEO_AV1_LEVEL_7_3);
 +	if (experimental_profiles) {
 +		v4l2_ctrl_new_std_menu(&c->controls, NULL,
 +				       V4L2_CID_MPEG_VIDEO_HEVC_PROFILE,
@@ -6743,6 +6817,7 @@ index 000000000..13db9d55f
 +	WRITE_ONCE(c->stopping, true);
 +	wake_up(&c->wait);
 +	v4l2_m2m_ctx_release(c->fh.m2m_ctx);
++	cancel_delayed_work_sync(&c->rescan_work);
 +	flush_work(&c->work);
 +	if (session_stop(c))
 +		retry = true;

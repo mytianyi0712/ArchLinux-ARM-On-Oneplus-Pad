@@ -16,9 +16,10 @@ OPDL = 0x700000
 IMG = 0x800000
 DTB = 0x3400000
 TAIL_END = 0x4000000
-# The OPDL/UEFI side refuses a DTB above 64 KiB even though the layout has
-# room for more (audit §15.1: the shipped DTB is already 63,395 bytes).
-DTB_MAX = 0x10000
+# Measured boot limit: 65,374 B boots, 65,410 B does not.  The UEFI 64 KiB
+# check alone leaves no margin for firmware fixups; reject at the tested limit.
+SAFE_DTB_MAX = 65376
+DTB_MAX = SAFE_DTB_MAX
 
 
 def main(base_path, image_path, dtb_path, out_path):
@@ -34,7 +35,7 @@ def main(base_path, image_path, dtb_path, out_path):
         raise SystemExit("Image too big: %#x bytes, max %#x"
                          % (len(image), DTB - IMG))
     if len(dtb) > DTB_MAX:
-        raise SystemExit("DTB too big: %d bytes, max %d (64 KiB)"
+        raise SystemExit("DTB too big: %d bytes, max %d (safe limit)"
                          % (len(dtb), DTB_MAX))
     if DTB + len(dtb) > TAIL_END:
         raise SystemExit("DTB does not fit before the OPDL tail")

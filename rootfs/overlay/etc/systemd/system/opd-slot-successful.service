@@ -1,18 +1,13 @@
 [Unit]
 Description=Mark the current A/B slot successful once this boot proves healthy
-# No After=graphical.target: this unit is pulled in *by* graphical.target, so
-# ordering it after the target was a cycle (systemd breaks such cycles by
-# dropping edges, which made the boot log depend on luck).  opd-ota waits for
-# the desktop itself and leaves the slot pending if it never appears, which is
-# what the try counter needs to see.
+# Not pulled in by graphical.target: the success check must not sit inside the
+# target it is waiting for.  opd-slot-successful.timer starts it after boot;
+# opd-ota waits for graphical.target AND the display manager itself.
 After=local-fs.target
 ConditionPathExists=/dev/disk/by-partlabel/misc
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/opd-ota mark-successful --wait 180
-TimeoutStartSec=300
+TimeoutStartSec=240
 RemainAfterExit=yes
-
-[Install]
-WantedBy=graphical.target

@@ -2,13 +2,15 @@
 Description=OPD2407 GPU: GPUEB power-on, MFG clock gate, panthor
 After=systemd-udevd.service local-fs.target
 Before=display-manager.service
-ConditionPathExists=/usr/local/lib/opd-gpu/opd_gpu_pwr.ko
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 ExecStartPre=/usr/local/sbin/opd-gpu-guard.sh
-ExecStart=/sbin/insmod /usr/local/lib/opd-gpu/opd_gpu_pwr.ko
+# Resolve the module from the running release's module tree first (clean
+# /lib/modules/<release> packages).  Fall back to the legacy standalone copy
+# still used by the unsuffixed r252 slot so rollback keeps working.
+ExecStart=/bin/sh -c 'modprobe -q opd_gpu_pwr 2>/dev/null || { p=$$(modinfo -F filename opd_gpu_pwr 2>/dev/null | head -n 1); [ -n "$$p" ] && [ -f "$$p" ] || p=/usr/local/lib/opd-gpu/opd_gpu_pwr.ko; /sbin/insmod "$$p"; }'
 ExecStart=/usr/sbin/modprobe panthor
 ExecStartPost=/usr/local/sbin/opd-gpu-verify.sh
 

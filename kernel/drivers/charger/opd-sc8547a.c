@@ -307,6 +307,7 @@ struct opd_sc8547 {
 	u32 vooc_irq_count;		/* pump INTB entries (0 = pin silent) */
 	unsigned long vooc_irq_ts;	/* last observed INTB entry */
 	unsigned long vooc_last_frame_ts;	/* last received protocol frame */
+	unsigned long vooc_telemetry_ts;	/* last complete, valid ADC/status read */
 	unsigned long vooc_progress_ts;	/* last protocol phase progress */
 	unsigned long vooc_switch_ts;	/* grant or last confirmed conversion */
 	u32 vooc_adv_count;		/* frames that moved past ASK_FASTCHG */
@@ -654,6 +655,7 @@ static int opd_sc8547_update_data(struct opd_sc8547 *sc)
 	/* VAC is diagnostic only; do not report an old sample on error. */
 	ret = opd_sc8547_get_cp_vac(sc);
 	sc->cp_vac = ret < 0 ? 0 : ret;
+	sc->vooc_telemetry_ts = jiffies;
 	return 0;
 }
 
@@ -1396,6 +1398,17 @@ static int opd_vooc_force_r = -1;
 module_param(opd_vooc_force_r, int, 0644);
 MODULE_PARM_DESC(opd_vooc_force_r, "-1 auto, else raw SVOOC circuit-R value");
 
+/*
+ * Permission gate for SuperVOOC boost.  The wire allow bit asks the adapter
+ * to raise VBUS and is never sent unless explicitly authorized for a
+ * supervised experiment; disabling auto_chg_en alone leaves that request on
+ * the wire.
+ */
+static int opd_vooc_svooc_authorized;
+module_param(opd_vooc_svooc_authorized, int, 0644);
+MODULE_PARM_DESC(opd_vooc_svooc_authorized,
+		 "1 = explicitly authorize SuperVOOC wire allow (default: deny)");
+
 /* Whether the SVOOC ASK_FASTCHG reply asserts the allow bit once the identity
  * round and battery curve are through (the boost grant: measured cp4 boosts
  * within 120 ms of the R|allow answer, cp5 without it never boosts).
@@ -1865,6 +1878,7 @@ static void opd_sc8547_vooc_clear_session(struct opd_sc8547 *sc)
 	sc->cp_vsys = 0;
 	sc->cp_ichg = 0;
 	sc->cp_status = 0;
+	sc->vooc_telemetry_ts = 0;
 	/* Never zero a jiffies deadline: a session cleared long after boot would
 	 * then look overdue on the very next poll and restart in a tight loop.
 	 * Zero only surfaces within 5 s of boot, which is why the replay harness
@@ -1954,19 +1968,22 @@ static int opd_sc8547_vooc_set_main_suspend(struct opd_sc8547 *sc,
 
 static int opd_sc8547_vooc_disable_pump(struct opd_sc8547 *sc)
 {
+	u8 reg07;
 	int ret;
 
 	ret = opd_sc8547_set_chg_enable(sc, false);
-	if (ret) {
-		/* The pump may still be converting, so the main charger stays
-		 * suspended until it is provably off: bringing both paths up at
-		 * once would put two chargers on the same battery.  The caller
-		 * retries; opd_sc8547_remove() force-releases once nothing can
-		 * retry any more, so a failed shutdown cannot strand the battery
-		 * off charge after the module is gone.
-		 */
+	if (ret)
 		return ret;
-	}
+	/* A successful write is not enough: confirm the enable latch actually
+	 * cleared before handing the battery back to the main charger.  If the
+	 * readback fails or CHG_EN is still set, both paths could conduct, so
+	 * the main charger stays suspended and the caller retries.
+	 */
+	ret = opd_sc8547_read_byte(sc, SC8547_REG_07, &reg07);
+	if (ret)
+		return ret;
+	if (reg07 & SC8547_CHG_EN)
+		return -EIO;
 	sc->chg_en = false;
 	return opd_sc8547_vooc_set_main_suspend(sc, false);
 }
@@ -2292,6 +2309,8 @@ static int opd_sc8547_vooc_configure_grant(struct opd_sc8547 *sc)
 	u8 type = sc->vooc_adapter_type;
 	int ret;
 
+	if (type == ADAPTER_TYPE_SVOOC && !READ_ONCE(opd_vooc_svooc_authorized))
+		return -EPERM;
 	if (sc->vooc_grant_type == type &&
 	    (!opd_vooc_auto_chg_en || type != ADAPTER_TYPE_SVOOC ||
 	     sc->vooc_main_suspended))
@@ -2331,6 +2350,20 @@ static int opd_sc8547_vooc_configure_grant(struct opd_sc8547 *sc)
 
 static bool opd_sc8547_svooc_allow_ready(const struct opd_sc8547 *sc)
 {
+	/* Default-deny boost permission.  Even when an experiment explicitly
+	 * authorizes it, do not put the allow bit on the wire from stale or
+	 * implausible telemetry: a failed ADC read resets the session, and this
+	 * gate keeps the grant refused until a fresh complete sample proves the
+	 * battery and rail are in range.
+	 */
+	if (!READ_ONCE(opd_vooc_svooc_authorized))
+		return false;
+	if (!sc->vooc_telemetry_ts ||
+	    time_after_eq(jiffies, sc->vooc_telemetry_ts + msecs_to_jiffies(500)))
+		return false;
+	if (sc->cp_vbat < NORMAL_VBAT_MIN || sc->cp_vbus < 5000 ||
+	    sc->cp_vbus > VOOC_CHG_EN_MAX_MV)
+		return false;
 	return opd_vooc_svooc_allow && sc->vooc_fastchg_allow &&
 	       sc->vooc_batt_sys_finished && sc->vooc_model_ver &&
 	       (sc->vooc_ident_seen || opd_vooc_allow_on_ask);
@@ -3612,11 +3645,17 @@ static void opd_sc8547_vooc_poll(struct work_struct *work)
 			 * adapter has already given up on until it talks again.
 			 */
 			if (!sc->vooc_parked) {
+				int off = opd_sc8547_vooc_disable_pump(sc);
+
+				if (off) {
+					dev_err_ratelimited(&sc->client->dev,
+						"vooc: park handover failed (%d), stopping session\n",
+						off);
+					opd_sc8547_vooc_stop(sc);
+					return;
+				}
 				sc->vooc_parked = true;
 				sc->vooc_park_ts = jiffies;
-				opd_sc8547_set_chg_enable(sc, false);
-				sc->chg_en = false;
-				opd_sc8547_vooc_set_main_suspend(sc, false);
 			}
 		}
 	} else {
@@ -4192,17 +4231,24 @@ static void opd_sc8547_remove(struct i2c_client *client)
 	if (sc->vbus_nb_registered)
 		power_supply_unreg_notifier(&sc->vbus_nb);
 	debugfs_remove_recursive(sc->dbg_dir);
-	if (opd_sc8547_quiesce(sc) && opd_sc8547_quiesce(sc)) {
-		dev_err(&client->dev, "vooc: shutdown failed during removal\n");
-		/* Nothing will retry once this module is gone: hand the battery
-		 * back to the main charger rather than leave MT6375 suspended.
-		 */
-		opd_sc8547_vooc_set_main_suspend(sc, false);
-	}
+	if (opd_sc8547_quiesce(sc) && opd_sc8547_quiesce(sc))
+		dev_err(&client->dev,
+			"vooc: shutdown incomplete during removal, leaving main charger suspended\n");
 	if (sc->vooc_batt_psy)
 		power_supply_put(sc->vooc_batt_psy);
 	if (sc->usb_psy)
 		power_supply_put(sc->usb_psy);
+}
+
+static void opd_sc8547_shutdown(struct i2c_client *client)
+{
+	struct opd_sc8547 *sc = i2c_get_clientdata(client);
+
+	if (!sc)
+		return;
+	if (opd_sc8547_quiesce(sc))
+		dev_err(&client->dev,
+			"vooc: shutdown incomplete, leaving main charger suspended\n");
 }
 
 static const struct of_device_id opd_sc8547_of_match[] = {
@@ -4260,6 +4306,7 @@ static struct i2c_driver opd_sc8547_driver = {
 	},
 	.probe		= opd_sc8547_probe,
 	.remove		= opd_sc8547_remove,
+	.shutdown	= opd_sc8547_shutdown,
 	.id_table	= opd_sc8547_id,
 };
 

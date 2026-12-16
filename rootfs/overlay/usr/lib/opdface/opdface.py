@@ -3,7 +3,7 @@
 
 结构：
   opdface serve            —— 常驻进程，监听 /run/opdface/ctl.sock，按需开前摄
-  opdface enroll <user>    —— 采集人脸模板与登录口令，写入 /var/lib/opdface
+  opdface enroll <user>    —— 采集人脸模板，写入 /var/lib/opdface（不保存登录口令）
   opdface verify <user>    —— 直接做一次认证，打印结果（调试用）
   opdface status           —— 列出已登记用户
 
@@ -15,7 +15,6 @@
 """
 
 import argparse
-import getpass
 import json
 import os
 import re
@@ -94,8 +93,26 @@ def profile_path(user):
     return os.path.join(STATE, user + ".json")
 
 
-def secret_path(user):
+def legacy_secret_path(user):
+    """旧版本曾保存登录口令；仅用于升级清理，新版本不读取也不写入。"""
     return os.path.join(STATE, user + ".secret")
+
+
+def purge_legacy_secrets():
+    """升级时删除旧版本遗留的明文登录口令文件。"""
+    try:
+        names = os.listdir(STATE)
+    except OSError:
+        return
+    for name in names:
+        if not name.endswith(".secret"):
+            continue
+        path = os.path.join(STATE, name)
+        try:
+            os.unlink(path)
+            log("removed legacy plaintext password file %s" % path)
+        except OSError as exc:
+            log("could not remove legacy password file %s: %r" % (path, exc))
 
 
 def valid_user(user):
@@ -460,15 +477,6 @@ def enroll(user):
     print("睁眼基准 %.2f / %.2f，眨眼样本 %d 帧" %
           (open_ref[0], open_ref[1], len(closed)), flush=True)
 
-    pw1 = getpass.getpass("请输入 %s 的登录口令（用于解锁密钥环，不会显示）：" % user)
-    pw2 = getpass.getpass("再输入一次：" )
-    if pw1 != pw2:
-        log("两次口令不一致")
-        return 1
-    if not pw1:
-        log("口令为空，放弃")
-        return 1
-
     save_profile(user, {
         "embedding": emb,
         "open_ref": open_ref,
@@ -478,13 +486,8 @@ def enroll(user):
         "created": int(time.time()),
         "camera": CAMERA,
     })
-    path = secret_path(user)
-    tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(pw1 + "\n")
-    os.replace(tmp, path)
-    print("已登记 %s：%s" % (user, profile_path(user)))
+    purge_legacy_secrets()
+    print("已登记 %s：%s（未保存登录口令）" % (user, profile_path(user)))
     return 0
 
 
@@ -494,8 +497,8 @@ def enroll_quick(user, models=None, seconds=4.0, min_frames=8):
     """D-Bus 登记路径：只采人脸模板，不要求眨眼、不读口令。
 
     KDE 的“用户→指纹”向导没有命令行交互，也没有地方输入登录口令；它调
-    EnrollStart 时我们就走这条路径。睁闭眼基准用默认值（OCEC 实测高=睁眼），
-    之后可以用 `opdface set-secret` 补上口令，钱包才会跟着解锁。
+    EnrollStart 时我们就走这条路径。新版不收集、不落盘登录口令；PAM 在
+    没有口令时使用一次性随机占位值，钱包不会随刷脸自动解锁。
     """
     models = models or Models()
     cam = Camera()
@@ -556,6 +559,7 @@ def serve(socket_path=SOCKET):
     srv.bind(socket_path)
     os.chmod(socket_path, 0o600)
     srv.listen(8)
+    purge_legacy_secrets()
     log("listening on %s" % socket_path)
     lock = threading.Lock()
     models = None
@@ -662,36 +666,11 @@ def verify_image(user, path, models=None):
     }
 
 
-def set_secret(user):
-    """单独设置登录口令；D-Bus/图形界面登记后用它补齐 KWallet 解锁。"""
-    if os.geteuid() != 0:
-        log("需要 root 运行")
-        return 1
-    if not valid_user(user) or not os.path.exists(profile_path(user)):
-        log("用户未登记")
-        return 1
-    pw1 = getpass.getpass("请输入 %s 的登录口令（用于解锁密钥环）：" % user)
-    pw2 = getpass.getpass("再输入一次：")
-    if pw1 != pw2 or not pw1:
-        log("两次口令不一致或为空")
-        return 1
-    path = secret_path(user)
-    tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(pw1 + "\n")
-    os.replace(tmp, path)
-    print("已保存 %s 的口令" % user)
-    return 0
-
-
 def main(argv):
     ap = argparse.ArgumentParser(prog="opdface")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("serve")
     p = sub.add_parser("enroll")
-    p.add_argument("user")
-    p = sub.add_parser("set-secret")
     p.add_argument("user")
     p = sub.add_parser("verify")
     p.add_argument("user")
@@ -706,8 +685,6 @@ def main(argv):
         return serve()
     if args.cmd == "enroll":
         return enroll(args.user)
-    if args.cmd == "set-secret":
-        return set_secret(args.user)
     if args.cmd == "verify":
         if args.image:
             result = verify_image(args.user, args.image)

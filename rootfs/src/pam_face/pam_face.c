@@ -1,10 +1,10 @@
 /*
  * pam_face — OPD2407 前摄人脸认证的 PAM 模块。
  *
- * 认证委托给 opdface 守护进程（/run/opdface/ctl.sock），成功后从
- * /var/lib/opdface/<user>.secret 取出登录口令写入 PAM_AUTHTOK，后面的
- * pam_kwallet5 等模块就能用同一个口令解锁密钥环。守护进程不可用时返回
- * PAM_IGNORE，密码路径完全不受影响。
+ * 认证委托给 opdface 守护进程（/run/opdface/ctl.sock）。模块不读取、不
+ * 保存登录口令：成功后给 PAM_AUTHTOK 写入一次性随机占位值，让 sufficient
+ * 可以短路；依赖真实口令的 pam_kwallet5 等模块不会随刷脸解锁。守护进程
+ * 不可用时返回 PAM_IGNORE，密码路径完全不受影响。
  *
  * 参数：
  *   user=NAME     指定认证用户（默认取 PAM 用户）
@@ -207,25 +207,6 @@ static int connect_engine(double timeout)
     return fd;
 }
 
-static int read_secret(const char *user, char *buf, size_t len)
-{
-    char path[256];
-    int fd;
-    ssize_t n;
-    snprintf(path, sizeof(path), "%s/%s.secret", OPDFACE_STATE, user);
-    fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
-        return -1;
-    n = read(fd, buf, len - 1);
-    close(fd);
-    if (n <= 0)
-        return -1;
-    buf[n] = '\0';
-    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r'))
-        buf[--n] = '\0';
-    return n > 0 ? 0 : -1;
-}
-
 static int write_all(int fd, const char *buf, size_t len)
 {
     while (len > 0) {
@@ -345,37 +326,26 @@ PAM_FACE_EXPORT PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh,
         return PAM_AUTH_ERR;
     }
 
-    if (read_secret(user, secret, sizeof(secret)) < 0) {
-        /* 图形界面登记（KDE 的“用户→指纹”）不会收集登录口令；没有口令
-         * 时给 AUTHTOK 一个随机占位，sufficient 仍然短路，sudo/锁屏照常，
-         * 只是 pam_kwallet5 拿不到真口令、钱包不会自动解锁。 */
+    {
+        /* 不再从磁盘读取明文登录口令。没有真实口令时给 AUTHTOK 一个
+         * 一次性随机占位值，sufficient 仍然短路，sudo/锁屏照常；钱包不会
+         * 自动解锁。旧版本遗留的 .secret 由 opdface 启动时清理。 */
         unsigned char raw[24];
-        int i;
+        int j;
         if (getrandom(raw, sizeof(raw), 0) != (ssize_t)sizeof(raw)) {
-            for (i = 0; i < (int)sizeof(raw); i++)
-                raw[i] = (unsigned char)(random() & 0xff);
+            for (j = 0; j < (int)sizeof(raw); j++)
+                raw[j] = (unsigned char)(random() & 0xff);
         }
-        for (i = 0; i < (int)sizeof(raw); i++)
-            snprintf(secret + i * 2, 3, "%02x", raw[i]);
-        pam_syslog(pamh, LOG_INFO,
-                   "pam_face: %s has no stored password, using placeholder",
-                   user);
-        if (pam_set_item(pamh, PAM_AUTHTOK, secret) != PAM_SUCCESS)
+        for (j = 0; j < (int)sizeof(raw); j++)
+            snprintf(secret + j * 2, 3, "%02x", raw[j]);
+        if (pam_set_item(pamh, PAM_AUTHTOK, secret) != PAM_SUCCESS) {
+            pam_syslog(pamh, LOG_ERR,
+                       "pam_face: pam_set_item(PAM_AUTHTOK) failed");
+            explicit_bzero(secret, sizeof(secret));
             return PAM_IGNORE;
+        }
         explicit_bzero(secret, sizeof(secret));
-        /* Tell the session hook this unlock used the camera, so it must not
-         * refresh the 72-hour password timestamp. */
-        pam_putenv(pamh, "OPDFACE_METHOD=face");
-        return PAM_SUCCESS;
     }
-
-    if (pam_set_item(pamh, PAM_AUTHTOK, secret) != PAM_SUCCESS) {
-        pam_syslog(pamh, LOG_ERR, "pam_face: pam_set_item(PAM_AUTHTOK) failed");
-        explicit_bzero(secret, sizeof(secret));
-        return PAM_IGNORE;
-    }
-    explicit_bzero(secret, sizeof(secret));
-
     pam_putenv(pamh, "OPDFACE_METHOD=face");
     pam_syslog(pamh, LOG_INFO, "pam_face: matched %s", user);
     return PAM_SUCCESS;

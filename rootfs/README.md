@@ -20,6 +20,10 @@ rootfs/overlay/
 ├── etc/chromium-flags.conf    Chromium 的 Wayland/输入法/VCP 硬解 feature flags
 ├── etc/pam.d/                 sudo 与 KDE 锁屏（kde-face）的前摄人脸接线
 ├── etc/dbus-1/system.d/       net.reactivated.Fprint（人脸冒充指纹）总线策略
+├── etc/opd/user-config/       会话默认用户配置（niri、fcitx5 拼音、opd 状态）；由 tmpfiles.d/opd-user-config.conf 首次登录前布置到 /home/mytianyi/.config
+├── etc/tmpfiles.d/opd-user-config.conf  仅补齐缺失的用户配置，不覆盖已有文件
+├── usr/lib/gtk-3.0/3.0.0/immodules.cache  GTK3 输入法模块缓存（gtk-query-immodules-3.0 --update-cache 生成，缺失会导致 GTK3/Waterfox 无法使用 fcitx 拼音）
+├── usr/local/bin/wvkbd-{mobintl,deskintl}  已构建的屏幕键盘（mobintl 来自 userspace/wvkbd 的 uinput 补丁）
 ├── usr/lib/opdface/           人脸认证引擎、fprintd 兼容层与模型下载脚本
 ├── usr/local/sbin/            硬件初始化、GPU/Wi-Fi/蓝牙守护与自检脚本
 └── root/                      启动整机自检（opd-boot-check.sh）与相机脚本
@@ -32,10 +36,11 @@ rootfs/overlay/
 
 ## 部署方式
 
-在目标设备上同步覆盖层并重载 systemd 配置（同步前建议先备份设备上原有的对应文件）：
+在目标设备上同步覆盖层并重载 systemd 配置（同步前建议先备份设备上原有的对应文件）。仓库工作树不可信为 root 属主，必须像下面这样显式强制 root 属主并去掉组/其他写权限，保留脚本执行位：
 
 ```bash
-sudo rsync -aHAX rootfs/overlay/ root@<tablet-ip>:/
+sudo rsync -rlt --chown=root:root --chmod=Dgo-w,Fgo-w \
+  rootfs/overlay/ root@<tablet-ip>:/
 ssh root@<tablet-ip> 'systemctl daemon-reload && systemctl enable --now \
   opd-journal-persist.service opd-health.service opd-crash-report.service \
   opd-zram.service opd-wifi.service opd-wifi-doctor.service \
@@ -44,14 +49,14 @@ ssh root@<tablet-ip> 'systemctl daemon-reload && systemctl enable --now \
   opd-touch-bringup.service bt-boot-check.service wifi-boot-diag.service \
   opd-charger.service opd-dock-role.service opd-xhci-role.service \
   opd-vcp.service opd-set-kpoc-flag.service opd-kill-serial-shell.service \
-  opd-usb-sleep.service opd-slot-successful.service'
+  opd-slot-successful.timer opd-slot-successful.service'
 ```
 
-`opd-drm-perm.service` 与 `opd-seat-fix.service` 由 `opd-rootfix.sh` 生成并直接写入 `graphical.target.wants`，不需要手工 enable。**不要** enable `opd-power.service`、`opd-keys.service`、`opd-touch.service`（早期 GNOME 时代遗留，脚本已移除）与 `opd-wifi-capture.service`（仅调试采集，需 `/etc/opd-wifi-capture.campaign` 才运行）。`opd-powerkey.service` 由 `userspace/powerkey/install.sh` 单独安装并 enable。
+`opdface.service` 与 `opdface-fprint.service` 默认**不启用**，仅需人脸时按 `docs/face-unlock.md` 手动启用。`opd-drm-perm.service` 与 `opd-seat-fix.service` 由 `opd-rootfix.sh` 生成并直接写入 `graphical.target.wants`，不需要手工 enable。**不要** enable `opd-power.service`、`opd-keys.service`、`opd-touch.service`（早期 GNOME 时代遗留，脚本已移除）与 `opd-wifi-capture.service`（仅调试采集，需 `/etc/opd-wifi-capture.campaign` 才运行）。`opd-powerkey.service` 由 `userspace/powerkey/install.sh` 单独安装并 enable。
 
-`opd-sched.service` 的可执行文件不在覆盖层里，需要先用 `userspace/opd-sched/install.sh` 安装 `/usr/local/sbin/opd-sched` 与 `/usr/local/lib/opd-sched/`；覆盖层只提供 `/etc/opd/sched.toml` 默认配置（全部规则 `enabled=false`）与 unit。`lvts_thermal.ko` 同样不属于覆盖层，需按 [`docs/build.md`](../docs/build.md) 2.1 节安装到 `/lib/modules/7.3.4/extra/thermal/` 后执行 `depmod`，`opd-thermal.service` 才会生效；`opd-zram.service` 需要的 `zram.ko`/`zsmalloc.ko` 按同文档 2.2 节装到 `/lib/modules/7.3.4/extra/`，否则服务只记一条 `zram module unavailable` 并跳过。
+`opd-sched.service` 的可执行文件不在覆盖层里，需要先用 `userspace/opd-sched/install.sh` 安装 `/usr/local/sbin/opd-sched` 与 `/usr/local/lib/opd-sched/`；覆盖层只提供 `/etc/opd/sched.toml` 默认配置（全部规则 `enabled=false`）与 unit。`lvts_thermal.ko`、`zram.ko`/`zsmalloc.ko` 与 VCP/VDEC 模块不在覆盖层里，但都包含在按唯一 `kernelrelease` 构建的干净安装包 `modules-<release>.tar` 中（规范路径 `/lib/modules/<release>/kernel/...`）：解包后 `depmod "$(uname -r)"` 即可，`opd-thermal.service` 的 `ConditionPathExists` 指向 `/lib/modules/%v/kernel/drivers/thermal/mediatek/lvts_thermal.ko`。不要再手工复制到旧 `7.3.4/extra/`；构建与门禁详见 [`docs/build.md`](../docs/build.md) 2.0 节。`opd-zram.service` 找不到模块时仍只记一条 `zram module unavailable` 并跳过。
 
-VCP/VDEC 的二进制也不在覆盖层：`output/modules/vcp/*.ko` 装到 `/lib/modules/7.3.4/` 对应目录，`output/modules/vaapi/v4l2_drv_video.so` 装到 `/usr/lib/dri/`（必须世界可读）。覆盖层只提供 `etc/modprobe.d/90-opd-vcp.conf`、`etc/environment`、`etc/environment.d/90-opd-vaapi.conf` 与 `etc/chromium-flags.conf`（`/etc/environment` 会整文件覆盖，同步前先与设备比对）；调用方式见 [`docs/vcp-decode.md`](../docs/vcp-decode.md)。
+VCP/VDEC 的模块由同一安装包放入 `/lib/modules/<release>/kernel/` 对应目录；`output/modules/vaapi/v4l2_drv_video.so` 仍需装到 `/usr/lib/dri/`（必须世界可读）。覆盖层提供 `etc/modprobe.d/90-opd-vcp.conf`、`etc/environment`、`etc/environment.d/90-opd-vaapi.conf` 与 `etc/chromium-flags.conf`（`/etc/environment` 会整文件覆盖，同步前先与设备比对）；调用方式见 [`docs/vcp-decode.md`](../docs/vcp-decode.md)。
 
 ---
 
@@ -62,7 +67,7 @@ VCP/VDEC 的二进制也不在覆盖层：`output/modules/vcp/*.ko` 装到 `/lib
 | `opd-rootfix.sh` | 开机初期检查并修补基础系统环境（seat 配置、DRM 权限及登录管理器服务别名） |
 | `opd-gpu.service` | 加载 `opd_gpu_pwr`、启用 `profiling=2` 并等待 `panthor` 绑定完成 |
 | `opd-gpu-guard.sh` / `opd-gpu-verify.sh` | 上电前递增尝试计数并读回校验（写不进去就拒绝上电，避免只读根下无限重启）；`panthor` 渲染节点就绪后清零。验证窗口 30 s（probe 约 13 s），未就绪但已进用户态视为上电安全，清 `boot-count` 下轮重试；连续 3 次未绑定才把 `boot-count` 置 2 真正跳过（`unverified` 计数），成功绑定同时清两个计数；`rm /var/lib/opd-gpu/boot-count` 为人工重置（同时清 `unverified`） |
-| `opd-thermal.service` | 在 `opd-gpu.service` 之后先 `modprobe -r lvts_thermal` 再 `modprobe lvts_thermal`，让 GPU 域在 MFG 上电后重新 probe；`ConditionPathExists` 指向 `/lib/modules/%v/extra/thermal/lvts_thermal.ko`，模块缺失时单元跳过 |
+| `opd-thermal.service` | 在 `opd-gpu.service` 之后先 `modprobe -r lvts_thermal` 再 `modprobe lvts_thermal`，让 GPU 域在 MFG 上电后重新 probe；`ConditionPathExists` 指向规范路径 `/lib/modules/%v/kernel/drivers/thermal/mediatek/lvts_thermal.ko`，模块缺失时单元跳过 |
 | `opd-sched.service` | 运行 `/usr/local/sbin/opd-sched --config /etc/opd/sched.toml`；`ExecReload=kill -HUP`，`RestartPreventExitStatus=2` 避免配置错误引发重启循环，`RuntimeDirectory=opd-sched` |
 | `etc/opd/sched.toml` | `opd-sched` 的白名单配置：`whitelist_only=true`、未命中进程不改动，默认规则全部 `enabled=false`；频率上下限按 policy 取交集，亲和性优先走 cgroup v2 cpuset |
 | `opd-wifi.service` | 按依赖顺序加载 `mt76` / `mt7921soc` 并等待 `wlan0` 接口出现 |
@@ -99,6 +104,7 @@ plasma-meta kwin plasma-login-manager
 networkmanager bluez bluez-utils pipewire pipewire-pulse wireplumber rtkit
 libcamera libcamera-tools plasma-camera kamoso gst-plugins-ugly
 alsa-ucm-conf iio-sensor-proxy
+python-evdev python-dbus python-gobject   # 手写笔守护进程与侧键 uinput 依赖
 ```
 
 系统中保留 `gnome-keyring` 作为 Secret Service 后端；登录管理器采用 `plasma-login-manager`（`gdm.service` 仅作为指向 `plasmalogin.service` 的兼容别名使用）。

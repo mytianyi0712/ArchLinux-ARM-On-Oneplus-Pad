@@ -41,10 +41,10 @@ tar -xf linux-7.3.4.tar.xz
 
 1. 先把 `initramfs/init` 重新打包成 `build/arch-initramfs.cpio`（见 4. 节），并校验归档里的 `init` 与源码 sha256 一致；`build/` 是构建产物目录，已发布基线里的 `output/arch-initramfs.cpio` 不会被改写；
 2. 将 `kernel/config/opd2407-7.3.4.config` 复制为内核目录的 `.config`；
-3. 将 `CONFIG_INITRAMFS_SOURCE` 指向刚重建的 `build/arch-initramfs.cpio`；
-4. 按 `scripts/patch-order.txt` 的显式顺序打入 `kernel/patches/` 下的全部补丁（当前 01–23，含 `05b`，以清单为准；检测到已应用的补丁会自动跳过，并在 `build/stamps/<内核树绝对路径哈希>` 记一份幂等戳，避免二次运行时被后续本地修改干扰；戳记不写进内核树，拷贝出去的树不会继承"已打过"的假象）；
-5. 执行 `make ARCH=arm64 LLVM=1 olddefconfig` 并编译 `Image` 与内树模块；
-6. 重新生成设备树：`Image` 复制到 `output/kernel/Image`，DTB 复制到 `output/dtb/opd2407-<RELEASE>.dtb`（`RELEASE` 来自 `scripts/release.txt`，当前 `r252-vcp-deps`，可用第二个参数或 `RELEASE=` 覆盖；重建旧基线时用 `RELEASE=` 显式传名，不要为此改 `release.txt`——改了会让下一次无参构建覆盖已发布的 DTB 名）；
+3. 将 `CONFIG_INITRAMFS_SOURCE` 指向刚重建的 `build/arch-initramfs.cpio`，并把本次 `RELEASE` 写成 `CONFIG_LOCALVERSION="-$RELEASE"`、关闭 `CONFIG_LOCALVERSION_AUTO`，使 `kernelrelease` 唯一（如 `7.3.4-r254-audit-fixes`）；
+4. 按 `scripts/patch-order.txt` 的显式顺序打入 `kernel/patches/` 下的全部补丁（以清单为准；检测到已应用的补丁会自动跳过，并在 `build/stamps/<内核树绝对路径哈希>` 记一份幂等戳，避免二次运行时被后续本地修改干扰；戳记不写进内核树，拷贝出去的树不会继承"已打过"的假象）；
+5. 执行 `make ARCH=arm64 LLVM=1 olddefconfig` 后运行 `prepare` 同步 `auto.conf`，核对 `kernelrelease` 等于 `7.3.4-<RELEASE>`，再编译 `Image` 与内树模块；
+6. 重新生成设备树：`Image` 复制到 `output/kernel/Image`，DTB 复制到 `output/dtb/opd2407-<RELEASE>.dtb`（`RELEASE` 来自 `scripts/release.txt`，当前 `r254-audit-fixes`，可用第二个参数或 `RELEASE=` 覆盖；重建旧基线时用 `RELEASE=` 显式传名，不要为此改 `release.txt`——改了会让下一次无参构建覆盖已发布的 DTB 名）；
 7. 用 `scripts/update-sums.sh`（或 `make sums`）把本次重建的 `kernel/Image` 与 DTB 写回 `output/SHA256SUMS`。`make check` 只校验不改写，所以过期/被改的产物会直接失败。清单分两份：`output/SHA256SUMS` 是当前基线，`output/SHA256SUMS.history` 收调试产物与旧基线；两者都会被校验，“产物在盘上但两份清单都没登记”会直接报错。
 
 > **补丁顺序**：不要再用 `for p in kernel/patches/*.patch`。glob 的排序受 locale 影响，在 `zh_CN.UTF-8` 下 `05b-...` 会排在 `05-net-wireless.patch` 之前，而 `05b` 依赖 `05` 用 `/dev/null ->` 新建的 `soc.c/soc.h`，干净树必然失败。唯一事实来源是 `scripts/patch-order.txt`。补丁建立在更早补丁之上时，行尾用 `# needs: 更早的补丁` 声明；`scripts/check-order-deps.py` 会找出"两个补丁改同一文件却没声明依赖"的情况并报错，把顺序改坏时它直接指出是哪个文件、该补到谁后面。`make check-patches` 会检查清单与目录一致。`make check-patches TREE=/path/to/clean-7.3.4` 还会在临时 overlay 上建一个一次性 git 仓库，用 `git am` 按顺序把全系列重放成 25 个 commit，并核对 commit 数与工作区干净。
@@ -113,7 +113,10 @@ cp kernel/config/opd2407-7.3.4.config linux-7.3.4/.config
 # git apply 不做模糊匹配：基线偏移会直接失败，而不是半途“成功”
 sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' scripts/patch-order.txt \
   | while read -r p; do git -C linux-7.3.4 apply -p1 "kernel/patches/$p"; done
+sed -i -e 's#^CONFIG_LOCALVERSION=.*#CONFIG_LOCALVERSION="-r254-audit-fixes"#' \
+    -e 's#^CONFIG_LOCALVERSION_AUTO=.*#CONFIG_LOCALVERSION_AUTO=n#' linux-7.3.4/.config
 make -C linux-7.3.4 ARCH=arm64 LLVM=1 olddefconfig
+make -C linux-7.3.4 ARCH=arm64 LLVM=1 prepare
 # 删掉旧符号表，确保这次 modpost 同时写入 vmlinux 与内树模块导出
 rm -f linux-7.3.4/Module.symvers linux-7.3.4/vmlinux.symvers
 make -C linux-7.3.4 ARCH=arm64 LLVM=1 -j12 Image modules
@@ -137,8 +140,11 @@ make -C linux-7.3.4 ARCH=arm64 LLVM=1 -j12 Image modules
 | `kernel/drivers/camera` | `mtk-seninf.ko`、`mtk-camsv.ko`、`gt9779.ko` | 相机链路模块（`hi846.ko` 在内核树内编译，需在设备端由模块加载流程提供） |
 | `kernel/drivers/gpu` | `opd_gpu_pwr.ko` | MFG 时钟控制与 GPUEB 上电管理 |
 | `kernel/drivers/backlight` | `opd-ktz8866-bl.ko` | 双 KTZ8866 硬件 I2C 背光驱动（产物收到 `output/modules/core/`） |
-| `kernel/drivers/charger` | `opd-mt6375.ko` | MT6375 充电与电量计驱动（产物收到 `output/modules/core/`） |
+| `kernel/drivers/charger` | `opd-mt6375.ko`、`opd-sc8547a.ko` | MT6375 充电与电量计、SC8547A SuperVOOC 驱动（产物收到 `output/modules/core/`） |
 | `kernel/drivers/thermal-probe` | `opd_lvts_probe.ko` | LVTS 只读寄存器探针（调试用，产物收到 `output/modules/thermal/`） |
+| `kernel/drivers/sensors` | `opd-sensors.ko` | BMI3xy IMU + STK37660 ALS 传感器驱动 |
+| `kernel/drivers/wifi` | `opd-wifi-dump.ko` | Wi-Fi 调试采集辅助模块 |
+| `kernel/drivers/flash` | `opd-flash.ko` | PWM LED flash class + V4L2 flash 驱动（产物收到 `output/modules/leds/`） |
 
 脚本对模块目录的处理（审计 §2.9）：
 
@@ -147,23 +153,26 @@ make -C linux-7.3.4 ARCH=arm64 LLVM=1 -j12 Image modules
 - **构建后逐个校验**：每个 `obj-m` 声明的 `.ko` 都必须存在，若有 `modinfo` 还会核对 `vermagic` 与内核树 `kernelrelease` 一致。
 - `touch` **不在此列表**：`kernel/drivers/touch/` 是 r215 旧副本，现役触摸驱动随 `03-display.patch` 走面板驱动；该目录的 `Makefile` 只有一句 `$(error ...)`，防止 `make M=... modules` 重新产出可被误装的旧 `.ko`（审计 §2.4）。
 
-### 2.0 内树模块必须与 Image 同批安装
+### 2.0 Image 与全部模块必须按唯一 kernelrelease 同批安装
 
-`CONFIG_MTK_VCP=m` 的三个模块（`mtk_vcp.ko`、`mtk-vcp-vdec.ko`、`mtk-vcp-venc.ko`）属于内树模块，`output/modules/` 里树外那批不含它们。换 `Image` 时只要 `/lib/modules/<release>/` 里还是旧构建的这几个 `.ko`，`17020000.venc` / `16000000.vcodec` 就会停在 `deferred probe pending`，`/dev/video2`、`/dev/video3` 不出现。发布候选必须把 Image 与这些模块作为同一批刷写：
+`build-kernel.sh` 会把本次 `RELEASE` 写入 `CONFIG_LOCALVERSION="-<RELEASE>"`（同时关闭 `LOCALVERSION_AUTO`），例如 `7.3.4-r254-audit-fixes`。模块目录必须随内核版本变化；继续复用 `7.3.4` 会让旧 r252 的 `extra/wifi/` 等模块与新包并存，`modprobe` 可能选中旧模块并导致 Wi-Fi/probe 失败（发布审计 RC-15）。`build-modules.sh` 因此拒绝打包没有 localversion 后缀的裸 `7.3.4`。
 
-`build-modules.sh` 默认就会产出这份安装包（`--no-install-pkg` 可跳过）：
+`CONFIG_MTK_VCP=m` 的三个模块（`mtk_vcp.ko`、`mtk-vcp-vdec.ko`、`mtk-vcp-venc.ko`）属于内树模块；`build-modules.sh` 默认会把它们与全部树外模块装进同一份干净安装包（`--no-install-pkg` 可跳过）：
 
 ```bash
 ./scripts/build-modules.sh /path/to/linux-7.3.4
-# -> output/modules/install/modules-<release>.tar
-#    modules_install + INSTALL_MOD_STRIP=1，含 modules.builtin / modules.order
+# -> output/modules/install/modules-7.3.4-<RELEASE>.tar
+#    干净 stage：modules_install + strip 内树模块；声明的树外模块装到 extra/<分类>/
 
-# 包内成员是 lib/modules/7.3.4/…，直接解到 /，再 depmod
-tar -xf modules-7.3.4.tar -C /
-depmod 7.3.4
+# 包内成员是 lib/modules/7.3.4-<RELEASE>/…，直接解到 /，再 depmod
+rel="7.3.4-<RELEASE>"
+tar -xf "output/modules/install/modules-$rel.tar" -C /
+depmod "$rel"
 ```
 
-脚本会核对包里确实有 `modules.builtin`、`modules.order` 与 `mtk_vcp.ko`，缺任何一项就失败——这三种文件正是一次手工 `cp` 最容易漏掉的。
+打包前脚本会运行安全门 `scripts/check-modules-package.py`：检查 tar 只含 `lib/modules/<release>/` 下的普通文件/目录且无 `build`/`source` 链接，拒绝同名模块和未声明的 `extra/` 残留，确认设备关键模块的规范路径、`vermagic`、设备 modalias alias 唯一性，并用离线 `depmod -b <root> <release>` + `modprobe --show-depends` 验证解析到规范路径。设置 `OPD_BASELINE_MODULES_TAR=/path/to/modules-7.3.4.tar.gz` 可先在旧模块根上叠加新包再检查；`make check-package-selftest` 会额外注入两个旧 Wi-Fi PMIF 模块验证门禁拒绝它们。
+
+脚本还会核对包里确实有 `modules.builtin`、`modules.order` 与 `mtk_vcp.ko`，缺任何一项就失败——这三种文件正是一次手工 `cp` 最容易漏掉的。**不要**再把 `output/modules/*/*.ko` 手工复制到 `/lib/modules/<release>/extra/`；发布安装只从干净 tar 包解出并 `depmod`。
 
 两个容易踩的坑（`f6e1ba6` 修的就是这两个）：
 
@@ -183,12 +192,13 @@ mkdir -p output/modules/thermal
 cp /path/to/linux-7.3.4/drivers/thermal/mediatek/lvts_thermal.ko output/modules/thermal/
 ```
 
-安装到设备：
+发布安装包已把 LVTS 放在规范路径 `/lib/modules/<release>/kernel/drivers/thermal/mediatek/lvts_thermal.ko`，`opd-thermal.service` 的 `ConditionPathExists` 也指向该路径，不需要再复制到 `extra/thermal/`。仅在临时调试单个模块时使用：
 
 ```bash
+rel="$(uname -r)"
 install -Dm644 output/modules/thermal/lvts_thermal.ko \
-    /lib/modules/7.3.4/extra/thermal/lvts_thermal.ko
-depmod -a 7.3.4
+    "/lib/modules/$rel/kernel/drivers/thermal/mediatek/lvts_thermal.ko"
+depmod -a "$rel"
 systemctl restart opd-thermal.service     # 未安装服务时直接 modprobe lvts_thermal
 ```
 
@@ -204,12 +214,14 @@ make -C /path/to/linux-7.3.4 M=/path/to/linux-7.3.4/drivers/block/zram \
      ARCH=arm64 LLVM=1 -j12 modules
 ```
 
-安装到设备（放在 `extra/` 下即可被 `depmod` 索引）：
+发布安装包同样已包含规范路径 `/lib/modules/<release>/kernel/mm/zsmalloc.ko` 与 `kernel/drivers/block/zram/zram.ko`，无需手工复制。临时调试时：
 
 ```bash
-install -Dm644 output/modules/core/zsmalloc.ko /lib/modules/7.3.4/extra/zsmalloc.ko
-install -Dm644 output/modules/core/zram.ko     /lib/modules/7.3.4/extra/zram.ko
-depmod -a 7.3.4
+rel="$(uname -r)"
+install -Dm644 output/modules/core/zsmalloc.ko "/lib/modules/$rel/kernel/mm/zsmalloc.ko"
+install -Dm644 output/modules/core/zram.ko \
+    "/lib/modules/$rel/kernel/drivers/block/zram/zram.ko"
+depmod -a "$rel"
 systemctl restart opd-zram.service
 swapon --show                 # 期望 /dev/zram0 4G PRIO 100
 ```
@@ -244,7 +256,7 @@ python3 patch-dts.py        # 生成 opd2407-frontrear.dts 与 opd2407-frontrear
 # 或在根目录直接执行：make dtb
 ```
 
-`kernel/dts/base/opd2407-r215.dts` 是冻结的基线源文件，`patch-dts.py` 在此基础上以脚本化方式完成前后摄端点配置、CAMSV C（`camsv@1a102000` / larb29）接入、`mdp` IOMMU larb 列表修正（改为 `<0x54 0x55 0x77>`，避免与显示 IOMMU 争抢 larb13/14）、288 MHz 链路频率，以及 3 个 `lvts` 节点、30 个温区与 42 条 cooling-map 的生成。`build-kernel.sh` 会把结果复制为 `output/dtb/opd2407-<RELEASE>.dtb`（`RELEASE` 取自 `scripts/release.txt`，当前 `r252-vcp-deps`，或用第二个参数 / `RELEASE=` 指定；`make dtb` 同样使用该变量）。
+`kernel/dts/base/opd2407-r215.dts` 是冻结的基线源文件，`patch-dts.py` 在此基础上以脚本化方式完成前后摄端点配置、CAMSV C（`camsv@1a102000` / larb29）接入、`mdp` IOMMU larb 列表修正（改为 `<0x54 0x55 0x77>`，避免与显示 IOMMU 争抢 larb13/14）、288 MHz 链路频率，以及 3 个 `lvts` 节点、30 个温区与 42 条 cooling-map 的生成。`build-kernel.sh` 会把结果复制为 `output/dtb/opd2407-<RELEASE>.dtb`（`RELEASE` 取自 `scripts/release.txt`，当前 `r254-audit-fixes`，或用第二个参数 / `RELEASE=` 指定；`make dtb` 同样使用该变量）。
 
 生成后跑一次校验，再往下走：
 
@@ -337,7 +349,8 @@ python3 -m venv /tmp/venv-mu
 
 ```bash
 # 主机侧核对 output/SHA256SUMS（含 r252、r251、r243-dvfsrc-start、r240-dvfsrc、r239-uefi-ab、r238-flash、r237/r236/r235 与 r224/r221/r220 回滚基线及 VCP/VDEC 产物）
-make check                 # scripts/check-sums.sh --strict + 当前基线三项 --verify + check-patches
+make check                 # 源码检查（干净检出可无产物）
+make check-release         # 发布门：清单每项必须存在且匹配，任何缺件/混装失败
 
 # 主机侧确认自建镜像哈希
 sha256sum output/images/boot-custom.img
@@ -386,7 +399,7 @@ kscreen-doctor -o
 
 ### 干净树构建验证
 
-每次发布前至少跑一次：
+每次发布前至少要在一个**空 staging 目录**放入完整候选包后跑 `make check-release`；源码检出上的 `make check` 通过不代表生成物齐全或可发布：
 
 ```bash
 # 1) 在全新解压的 7.3.4 上按 patch-order.txt 回放全部补丁（临时 overlay，不动原树）

@@ -1,0 +1,11 @@
+[Unit]
+Description=Start the A/B slot health check after boot settles
+After=local-fs.target
+
+[Timer]
+OnBootSec=30s
+AccuracySec=5s
+Unit=opd-slot-successful.service
+
+[Install]
+WantedBy=timers.target
