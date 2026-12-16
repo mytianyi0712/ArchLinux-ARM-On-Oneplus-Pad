@@ -386,13 +386,13 @@ boot-r252-vcp-deps.img (回退)       2d0c5fb3d4f56d87de1b66b8d79c9cfe6e40963fb9
 systemctl status opd-zram --no-pager
 zramctl; cat /proc/swaps; cat /sys/block/zram0/mm_stat
 
-# 首次登录 60 Hz 默认（脚本只在标记不存在时执行一次）
-ls ~/.config/opd/display-refresh.applied
-journalctl --user -b | grep opd-display
-kscreen-doctor -o
+# 刷新率：niri 下 60 Hz 由 config.kdl 固化，opd-tabletctl 手动切 120 Hz
+opd-tabletctl status; niri msg outputs
+# 旧 KDE 脚本只在旧栈生效（一次性写入 ~/.config/opd/display-refresh.applied）
+ls ~/.config/opd/display-refresh.applied 2>/dev/null
 ```
 
-`opd-zram.service` 会在 `/etc/systemd/zram-generator.conf` 存在时自动让位；`opd-display-refresh` 在 `kscreen-doctor` 缺失或无 Wayland 会话时静默退出，不会写标记，下一次登录重试。
+`opd-zram.service` 会在 `/etc/systemd/zram-generator.conf` 存在时自动让位；旧 KDE 的 `opd-display-refresh` 仅在 `kscreen-doctor` 存在时执行，niri 桌面栈由 `etc/opd/user-config/niri/config.kdl` 固定 60 Hz。
 
 ### 干净树构建验证
 

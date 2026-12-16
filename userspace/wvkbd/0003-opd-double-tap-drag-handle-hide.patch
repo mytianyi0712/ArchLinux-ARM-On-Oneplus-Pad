@@ -1,0 +1,108 @@
+--- a/main.c
++++ b/main.c
+@@ -80,6 +80,12 @@
+ static int drag_touch_id = -1;
+ static int drag_start_x = 0, drag_start_y = 0;
+ static int drag_start_margin_x = 0, drag_start_margin_y = 0;
++/* OPD2407: double-tap the drag handle to hide the keyboard. */
++static bool drag_moved = false;
++static bool drag_tap_valid = false;
++static uint32_t drag_tap_time = 0;
++#define DRAG_TAP_SLOP 12
++#define DRAG_DOUBLE_TAP_MS 400
+ static struct kbd keyboard;
+ static uint32_t height, normal_height, landscape_height;
+ static int rounding = DEFAULT_ROUNDING;
+@@ -303,6 +309,7 @@
+     drag_start_y = y;
+     drag_start_margin_x = float_margin_x;
+     drag_start_margin_y = float_margin_y;
++    drag_moved = false;
+ }
+ 
+ static void
+@@ -310,6 +317,12 @@
+ {
+     int dx = x - drag_start_x;
+     int dy = y - drag_start_y;
++    if (!drag_moved) {
++        if (abs(dx) <= DRAG_TAP_SLOP && abs(dy) <= DRAG_TAP_SLOP)
++            return;
++        drag_moved = true;
++        drag_tap_valid = false;
++    }
+     int nx = drag_start_margin_x;
+     int ny = drag_start_margin_y - dy;
+ 
+@@ -335,6 +348,22 @@
+     }
+ }
+ 
++static void
++drag_tap_end(uint32_t time)
++{
++    if (drag_moved) {
++        drag_tap_valid = false;
++        return;
++    }
++    if (drag_tap_valid && time - drag_tap_time <= DRAG_DOUBLE_TAP_MS) {
++        drag_tap_valid = false;
++        hide();
++        return;
++    }
++    drag_tap_valid = true;
++    drag_tap_time = time;
++}
++
+ static bool
+ drag_start_ok(uint32_t x, uint32_t y)
+ {
+@@ -384,6 +413,7 @@
+     if (drag_action == 1 && id == drag_touch_id) {
+         drag_action = 0;
+         drag_touch_id = -1;
++        drag_tap_end(time);
+         return;
+     }
+     if(!layer_surface_configured || !popup_xdg_surface_configured) {
+@@ -424,6 +454,7 @@
+     if (drag_action == 1) {
+         drag_action = 0;
+         drag_touch_id = -1;
++        drag_tap_valid = false;
+         return;
+     }
+     if(!layer_surface_configured || !popup_xdg_surface_configured) {
+@@ -459,6 +490,7 @@
+                  struct wl_surface *surface)
+ {
+     cur_x = cur_y = -1;
++    drag_tap_valid = false;
+ }
+ 
+ void
+@@ -490,6 +522,7 @@
+     if (!pressed && drag_action == 2) {
+         drag_action = 0;
+         cur_press = false;
++        drag_tap_end(time);
+         return;
+     }
+     if(!layer_surface_configured || !popup_xdg_surface_configured) {
+@@ -861,7 +894,7 @@
+     fprintf(stderr, "  --corner-radius [pixels] - Corner radius of keyboard window\n");
+     fprintf(stderr, "  --float-margin [pixels]  - Horizontal inset for floating keyboard\n");
+     fprintf(stderr, "  --float-margin-y [pixels] - Bottom inset for floating keyboard\n");
+-    fprintf(stderr, "  --drag-handle [pixels]   - Top grab strip height; drag to move floating keyboard (0 disables)\n");
++    fprintf(stderr, "  --drag-handle [pixels]   - Top grab strip height; drag to move, double-tap to hide floating keyboard (0 disables)\n");
+     fprintf(stderr, "  --drag-min-margin [pixels] - Minimum distance kept from screen edges while dragging\n");
+     fprintf(stderr, "  --bg-alpha [0-255]       - Independent opacity for keyboard baseplate\n");
+     fprintf(stderr, "  --double-space-period    - Double tap space to insert period and space\n");
+@@ -895,6 +928,7 @@
+     kbd_unpress_key(&keyboard, time);
+     drag_action = 0;
+     drag_touch_id = -1;
++    drag_tap_valid = false;
+     cur_press = false;
+ 
+     if (wfs_draw_surf) {

@@ -83,6 +83,8 @@
 - **RC-13 · 待验，取证与日用矩阵。** `rootfs/overlay/usr/local/sbin/opd-crash-report:31-65` 能复制现有 ramoops；需要明确暖重启可达、硬挂/断电何种情形可取证，以及是否由发行系统的 `systemd-pstore` 先归档（本机该服务禁用）。现场确认 `opd-journal-persist` 启用且 `After=systemd-tmpfiles-setup.service`、`Before=systemd-journald.service`，而 tmpfiles 又在 journald 之后；依赖构成环（`rootfs/overlay/etc/systemd/system/opd-journal-persist.service:7-9`），本次没有观察到实际丢日志。发行版应只保留一条持久化/归档路径。EFI pstore 要作为独立候选后端验证，不能仅看配置项。再在同一候选包上覆盖多次冷启/挂起及唤醒、带坞开机与插拔/PD 角色、不同电量及温度下充电、相机/VCP/GPU/手写笔和输入回归；没有矩阵证据的能力不要标成发行承诺。
 - **RC-14 · 仅工作树：平板 UX 尚未纳入发布。** 现场有 `opd-tabletctl`、`opd-wvkbd.sh` 和新增背光规则，不代表 HEAD 可安装。`rootfs/overlay/etc/tmpfiles.d/opd-user-config.conf:3-12` 是固定用户/home 的配置种子；`userspace/wvkbd/README.md:15-17` 声称 active seat 可用，但 OSK 需写 `/dev/uinput`（`userspace/wvkbd/0001-opd-uinput-virtual-keyboard.patch:21-27,51-62`），既有 `rootfs/overlay/etc/udev/rules.d/99-uinput-perms.rules:4` 清 ACL，仅 `root:uinput 0660`，授权又依赖单独的 stylus 安装路径（`userspace/stylus/install.sh:34-41`）。若列入发行目标，打包会话、固定补丁/依赖、去掉固定用户假设；干净系统不装笔也要能用 OSK 提交英文和拼音，不用放宽为全局可写。否则本轮发行不承诺该工作树功能。
 
+  > **2026-12-16 进展**：文档层面已将当前桌面栈统一为 niri-tablet + Noctalia（新增 `docs/desktop.md`，同步 `README.md`、`docs/status.md`、`docs/install.md`、`rootfs/README.md` 与 `docs/sensors.md`）；RC-14 的剩余功能项（纳入发布打包、wvkbd 补丁与二进制提交、去固定用户、干净系统 uinput 授权）仍开放，归入第二阶段。
+
 ## 5. 已通过、未复测、以及收敛顺序
 
 - **本轮通过：** 干净 `git archive HEAD` 静态 `make check`（仅源码/有文件才校验语义）、75 个 shell / 222 个 Python 语法检查（本次筛选规则）、31 个 unit 静态检查、scheduler 69 项（1 跳过）、PAM parser 11 项零失败且本机 `.so` 编译通过。用本机只读的干净 Linux 7.3.4 源码作为输入，隔离 `git am` 重放 **HEAD 与既有工作树均 25/25**；独立重建 HEAD DTB 通过，576 节点、186 phandle、0 悬空引用、392 条 dtc warning。结构检查通过不等于可刷机。

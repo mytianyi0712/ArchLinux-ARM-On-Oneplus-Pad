@@ -1,0 +1,15 @@
+--- a/main.c
++++ b/main.c
+@@ -1336,6 +1336,12 @@
+         keyboard.schemes[1].bg.bgra[3] = bg_alpha;
+     }
+ 
++    /* OPD2407: keep the gamepad focus ring invisible unless --gamepad is used. */
++    if (gamepad == -1) {
++        keyboard.schemes[0].focus = keyboard.schemes[0].fg;
++        keyboard.schemes[1].focus = keyboard.schemes[1].fg;
++    }
++
+     if (fc_font_pattern) {
+         for (i = 0; i < countof(schemes); i++)
+             schemes[i].font = fc_font_pattern;

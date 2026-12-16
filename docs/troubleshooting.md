@@ -152,7 +152,7 @@ dmesg | grep -E '1e810000.iommu: bound|mtk-camsv|larb:29|hi846'
 - **唤醒 `larb29` 时内核 oops**：通常是因为设备树中 `mdp` IOMMU 的 larb 列表错误包含了显示侧的 larb13/14，请换回正确的 DTB。
 - **同时打开前后摄提示 `pad 0/0 busy`**：目前受限于 libcamera simple pipeline 单实例设计，不支持双摄同时出流。
 - **画面整体偏绿**：缺少 `hi846.yaml` 传感器标定文件，属于软件 ISP 白平衡与色彩矩阵未标定问题，并非硬件链路故障。
-- **`Kamoso` 等 Qt 多媒体应用看不到摄像头**：Qt6 的多媒体后端会跳过纯 Bayer `IO_MC` 节点或 PipeWire 视频源，请改用基于 libcamera 的 `plasma-camera` 或 `qcam`。
+- **`Kamoso` 等 Qt 多媒体应用看不到摄像头**：Qt6 的多媒体后端会跳过纯 Bayer `IO_MC` 节点或 PipeWire 视频源，请改用 `qcam`、`opd-record` 或 `/root/cam-app/`（当前 niri 桌面栈不安装 `plasma-camera`/`kamoso`）。
 
 ---
 
@@ -291,18 +291,17 @@ cat /sys/block/zram0/mm_stat # 压缩前后字节数、已用内存
 
 ## 15. 刷新率与息屏（禁止 DPMS）
 
-默认策略是**首次登录设 60 Hz**、需要时手动切 120 Hz；息屏只关背光（`bl_power`），**不走 DPMS**。
+默认策略是**内屏固定 60 Hz**（niri `config.kdl`），需要时手动切 120 Hz；息屏只关背光（`bl_power`），**不走 DPMS**。
 
 ```bash
-kscreen-doctor -o                                   # 查看输出与模式
-kscreen-doctor output.DSI-1.mode.2800x2000@120      # 手动切 120 Hz
-rm ~/.config/opd/display-refresh.applied            # 下次登录重新应用 60 Hz 默认
+opd-tabletctl status                                # 查看旋转/亮度/缩放/键盘/刷新状态（JSON）
+opd-tabletctl refresh 120                           # 切 120 Hz；refresh 60 切回 60 Hz
+niri msg outputs                                    # 直接查看输出当前模式与 transform
 ```
 
-- **登录后仍是 120 Hz**：看 `journalctl --user -b | grep opd-display`；`kscreen-doctor` 不在 PATH、没有 Wayland 会话或找不到 60 Hz 模式时脚本会直接退出且不写标记，下次登录重试。也可手动执行 `/usr/local/bin/opd-display-refresh`。
-- **不要用 `kscreen-doctor --dpms off` 或 KDE 的 `TurnOffDisplayWhenIdle`**：NT36532 是 TDDI，停 DSI 会打死触摸核并可能硬复位。`userspace/powerkey/install.sh` 已把三个电源 profile 的该项写为 `false`，升级 KDE 后如被重开需重新执行。
-- **想恢复 120 Hz 常开**：按上面的命令切到 120 Hz 即可；脚本只在标记文件不存在时应用一次，不会覆盖手动选择。
-- **为什么不做“交互时自动升 120 Hz”**：KWin/KScreen 没有按输入活动动态切刷新率的接口，而本机每次模式切换都会触发 panel reset 与触摸固件重载（TDDI），频繁切换的代价大于收益。因此策略固定为“默认 60 Hz，手动/按场景切 120 Hz”。
+- **登录后仍是 120 Hz**：niri 下 60 Hz 由 `etc/opd/user-config/niri/config.kdl` 的 `output "DSI-1" { mode "2800x2000@60" }` 固化；若被 Noctalia/opd-tabletctl 改过，重启会话或 `opd-tabletctl refresh 60`。旧 KDE 脚本 `opd-display-refresh`（`kscreen-doctor`）在 niri 下不生效。
+- **不要用任何 DPMS 息屏**（旧栈的 `kscreen-doctor --dpms off` / KDE `TurnOffDisplayWhenIdle`，或 niri 配置中启用 DPMS 息屏）：NT36532 是 TDDI，停 DSI 会打死触摸核并可能硬复位。息屏统一由 `opd-powerkey` 翻转 `bl_power`；`userspace/powerkey/install.sh` 已将旧 KDE 电源 profile 的该项写为 `false`。
+- **为什么不做“交互时自动升 120 Hz”**：niri 没有按输入活动动态切刷新率的接口，而本机每次模式切换都会触发 panel reset 与触摸固件重载（TDDI），频繁切换的代价大于收益。因此策略固定为“默认 60 Hz，手动/按场景切 120 Hz”。
 
 ---
 

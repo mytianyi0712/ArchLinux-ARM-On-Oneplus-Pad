@@ -63,7 +63,7 @@ LK / ABL（原厂已解锁的 Bootloader）
        ├─ 0x0800000  ARM64 Linux Image（内嵌 initramfs）
        └─ 0x3400000  DTB（设备树）
             └─ initramfs：拉起 USB ACM 串口与 UMS → 挂载 userdata → switch_root
-                 └─ Arch Linux ARM + KDE Plasma
+                 └─ Arch Linux ARM + niri-tablet 26.04 + Noctalia（旧栈 KDE Plasma 已退役，见 docs/desktop.md）
 ```
 
 UEFI 在启动时会读取 `misc` 分区中的 `bootloader_control.slot_suffix`（若字段无效则回落到 `_a`，与原厂 LK 逻辑一致）。两槽的 `Image`/`DTB` 必须保持一致，避免切槽后版本错配；但 r221/r224-audit 起的两个 boot 变体各自保留槽位原有的 UEFI FD（`*-a.img` / `*.img`），因此不能用单个文件 `both` 覆盖两槽。

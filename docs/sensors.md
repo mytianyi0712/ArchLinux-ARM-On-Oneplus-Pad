@@ -1,7 +1,7 @@
 # 离散传感器（IMU / ALS / 磁力计）接入
 
 本文记录 OPD2407 上加速度计、陀螺仪、环境光与磁力计的总线定位、驱动实现和验证方法。
-闪光灯仍未接入，见文末「未完成」。
+闪光灯现已接入（`opd-flash.ko`，见 `status.md`），不再属于未完成项。
 
 ## 1. 总线定位结论
 
@@ -130,56 +130,51 @@ cat /sys/bus/iio/devices/iio:device2/in_magn_x_raw
 cat /sys/bus/iio/devices/iio:device2/in_magn_x_scale  # 0.001500 (Gauss/LSB)
 ```
 
-`iio-sensor-proxy` 目前不上报磁力计，KDE 也没有内置指南针；该设备主要留给后续
+`iio-sensor-proxy` 目前不上报磁力计，niri 与 Noctalia 也没有内置指南针；该设备主要留给后续
 指南针/AR 类应用，翻盖亮息屏不依赖它。
 
-## 8. 自动旋转与自动亮度（KDE）
+## 8. 自动旋转与自动亮度（niri 桌面栈）
 
-传感器本身正常，但 KWin 的输出配置里有两项默认关闭：
+平板当前桌面栈为 niri-tablet + Noctalia（会话与脚本见 [`desktop.md`](desktop.md)），
+旋转与自动亮度不再依赖 KWin，而是由覆盖层的两个用户态守护进程完成：
 
-- `autoRotation` 默认是 `InTabletMode`。本机没有 `SW_TABLET_MODE`（可拆卸键盘），
-  KWin 永远认为“不在平板模式”，所以屏幕不旋转。改为 `Always` 即可。
-- `automaticBrightness` 默认 `false`，所以环境光只被 `iio-sensor-proxy` 读到，
-  KWin 不会调亮度。改为 `true`。
+- **自动旋转**：`opd-rotate`（`rootfs/overlay/usr/local/bin/opd-rotate`）订阅 `monitor-sensor`，
+    仅在 `~/.config/opd/rotation_mode` 为 `auto`（默认）时调用 niri IPC 设置 DSI-1 的 output transform；
+    切回 `auto` 会立即应用最新姿态。
+- **自动亮度**：`opd-autobright`（`rootfs/overlay/usr/local/bin/opd-autobright`）读 STK37660 环境光，
+    仅在 `~/.config/opd/autobright` 为 `1` 时调节 KTZ8866 背光（经 `brightnessctl`）。
+    由 Noctalia 平板面板（`opd-tabletctl`）开关。
 
-配置在 `~/.config/kwinoutputconfig.json` 的 `outputs[].data[]` 里（每输出一项），
-修改后重启会话生效。`iio-sensor-proxy` 必须处于运行状态（udev 会在 IIO 设备出现时
-启动它）。
+旧 KDE Plasma 桌面栈曾用 KWin 的 `autoRotation`/`automaticBrightness`（`kwinoutputconfig.json`），
+已随 KDE 退役；其学习式 `autoBrightnessCurve` 经验不再适用。
+
+`iio-sensor-proxy` 必须处于运行状态（udev 会在 IIO 设备出现时启动它）。
 
 BMI3xy 的安装方向比 iio-sensor-proxy 假设的坐标架转了 90°：面板原生是横向
-（2800×2000），传感器 +X 指向屏幕的“下方”。不加矩阵时代理会把横向持握报成
-`left-up`，KWin 就把屏幕转成竖屏。用 udev 属性修正：
+（2800×2000），传感器 +X 指向屏幕的“下方”。不加矩阵时代理把横向持握报成
+`left-up`（旧栈下屏幕被转成竖屏，niri 栈下会让 `opd-rotate` 反向旋转）。用 udev 属性修正：
 
 ```
 # /etc/udev/rules.d/61-opd-accel-mount-matrix.rules
 ACTION=="add|change", SUBSYSTEM=="iio", ATTR{name}=="bmi3xy", \
-  ENV{ACCEL_MOUNT_MATRIX}="0,1,0;-1,0,0;0,0,1"
+    ENV{ACCEL_MOUNT_MATRIX}="0,1,0;-1,0,0;0,0,1"
 ```
 
 `0,1,0;-1,0,0;0,0,1` 把 sensor X 映射到 device -Y、sensor Y 映射到 device +X。
-加上后横向持握时代理报 `normal`，KWin 保持原生横向；转到竖屏时正常切换。
+加上后横向持握时代理报 `normal`，保持原生横向；转到竖屏时正常切换。
 
-### 自动亮度的学习曲线
+### 验证方法
 
-Plasma 6.8 的自动亮度是**学习式**的：`autoBrightnessCurve` 是一组
-`[照度(lux), 亮度(0–1)]` 采样点，KWin 在你手动拖亮度滑块时，把“当前照度 → 你选的亮度”
-记成一个点，再用这些点插值。所以：
-
-- **只有一两个点时，亮度几乎不随光照变化**——这不是驱动问题，而是曲线还没长出来。
-- 训练方法：在几种明显不同的光照下（全黑房间、室内、窗边、强光下）各手动调一次到舒服的
-  亮度。每次调整都会新增/更新一个点，之后就会自己跟。
-- 想重来：停掉 KWin，删掉 `~/.config/kwinoutputconfig.json` 里该输出的
-  `autoBrightnessCurve`（或整个 `data[]` 项），再启动会话。
-
-本机 2026-12-02 实测：`iio-sensor-proxy` 报 `ambient light 4.15 lux`，
-`autoBrightnessCurve` 已有 4 个点
-`[0.085, 0] [0.28, 0.45] [3.95, 0.6] [252, 1]`，自动亮度在跟。整条链路
-（STK37660 → `opd-sensors` → `iio-sensor-proxy` → KWin）是通的；
-如果哪天又“不跟”，先看 `monitor-sensor` 有没有 `Has ambient light sensor`。
+```bash
+monitor-sensor                       # 应看到 Has accelerometer / Has ambient light sensor
+cat ~/.config/opd/rotation_mode      # auto 表示交给 opd-rotate
+cat ~/.config/opd/autobright         # 1 表示开启自动亮度
+opd-tabletctl status                 # 当前旋转/亮度/缩放/键盘状态（JSON）
+```
 
 ## 9. 未完成
 
-- **闪光灯 `flashlights_dunhuang`**：vendor 是 PWM + GPIO 的 V4L2 subdev（引脚 GPIO16 EN、
-  GPIO120 FLASH/PWM），mainline 无源码；需要按 vendor ko 的行为重写成 LED class 或
-  V4L2 flash，并补 PWM 通道描述。
 - **电源管理**：传感器挂在 PMIC 常开轨上，驱动未做 runtime PM；suspend 后是否掉电待测。
+- **磁力计**：尚无用户态消费者。
+
+（闪光灯已作为 `opd-flash.ko` 接入 LED flash class 与 V4L2 flash，见 `status.md` 与 `rootfs/README.md`。）

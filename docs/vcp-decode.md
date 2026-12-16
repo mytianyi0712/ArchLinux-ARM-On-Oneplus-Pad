@@ -78,7 +78,7 @@ HEVC 320×240 与 3840×2160 均连续解码通过；2026-12-09 起 8-bit 出图
 | `/etc/systemd/system/opd-vcp.service` | 启动 VCP、等待 `remoteproc0` running，再加载 `mtk-vcp-vdec` |
 | `/usr/lib/dri/v4l2_drv_video.so` | libva-v4l2 桥（VA-API on V4L2 stateful M2M），世界可读 |
 | `/etc/environment.d/90-opd-vaapi.conf` | `LIBVA_DRIVER_NAME=v4l2`（systemd 用户单元） |
-| `/etc/environment` | 同上，覆盖 PAM 登录会话（SDDM → Plasma）；两处取值必须一致 |
+| `/etc/environment` | 同上，覆盖 PAM 登录会话（greetd/login → niri）；两处取值必须一致 |
 | `/etc/chromium-flags.conf` | Chromium 的 Wayland/输入法与硬解 feature flags |
 
 **不要启用 `manual_release=1`**。它只写 `SW_RSTN_CLR` 把核放出来，跳过 ATF

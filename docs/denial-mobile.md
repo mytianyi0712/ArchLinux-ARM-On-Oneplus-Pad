@@ -76,20 +76,22 @@ mobile 的 phone 策略（窗口铺满、最小化暂停）。
 | 项 | 判断 | 依据 |
 |---|---|---|
 | GPU | 低–中风险 | Denial 渲染为 Stagecraft Vulkan 直绘 + Impeller GLES 回退双路径（`DENIAL_DRM_DEVICE`/`DENIAL_RENDER_DEVICE` 可分离指定），panthor 同支持 Vulkan 与 GLES3/EGL；但 Mali-G615 上两条路径均未验证，矩阵需上机补 |
-| 显示 | 低风险 | 本机 `mediatek-drm` + `DSI-1` 2800×2000 已在 KWin/panthor 下正常合成（见 `status.md:23`）；注意 60/120 Hz 当前靠 KWin 侧一次性设定（见下） |
-| 触摸/背光/传感器 | 低风险 | NT36532、双 KTZ8866、IIO IMU/ALS 均为内核/系统服务层，与合成器无关；Denial 的旋转走 iio-sensor-proxy，本机已接入（见 `../docs/sensors.md:70,174-177`、`../rootfs/README.md:101`） |
+| 显示 | 低风险 | 本机 `mediatek-drm` + `DSI-1` 2800×2000 已在 niri/panthor 下正常合成（见 `status.md:23`）；60 Hz 由 niri `config.kdl` 固化，120 Hz 由 `opd-tabletctl` 切换 |
+| 触摸/背光/传感器 | 低风险 | NT36532、双 KTZ8866、IIO IMU/ALS 均为内核/系统服务层，与合成器无关；Denial 的旋转走 iio-sensor-proxy，本机已接入（旋转/亮度现由 `opd-rotate`/`opd-autobright` 负责，见 [`desktop.md`](desktop.md)、[`sensors.md`](sensors.md)） |
 | 指纹/蜂窝/振动 | 不适用但无害 | 本机无指纹（`face-unlock.md:3`）、无 haptic/NFC（`status.md:38`），Denial 对应项自动隐藏，PIN/密码解锁始终可用；人脸解锁 `opdface` 提供 `net.reactivated.Fprint` 兼容层（session 侧），与 Denial 期望的真 fprintd 的互操作性**未验证** |
-| KDE 共存 | **最可能踩坑** | 官方声明不保证与 KDE 预装系统兼容。预期的硬冲突：xdg-desktop-portal 后端（wlr vs kde）、secret-service、SDDM/plasmalogin 会话选择；建议 Denial 与 KWin 不同时抢占 portal |
-| KDE 绑定服务失效 | Denial 会话下需停用或补等价物 | `etc/xdg/autostart/opd-display-refresh.desktop:6`（`OnlyShowIn=KDE`，kscreen-doctor 切 60 Hz）；`etc/pam.d/kde-face`、`etc/pam.d/plasmalogin` 人脸挂载；`etc/environment:2` 的 `XDG_CURRENT_DESKTOP=KDE`、`etc/opd/sched.toml:41` 的 `kwin_wayland` 进程名匹配；KWin 的 `autoRotation`/`automaticBrightness` 在 `~/.config/kwinoutputconfig.json`（`status.md:36`） |
+| 与现行桌面栈共存 | 中风险 | 官方声明不保证与预装桌面兼容。预期的硬冲突：xdg-desktop-portal 后端（wlr vs gnome/gtk）、secret-service、greetd 会话选择；建议 Denial 与 niri（niri-tablet）不同时抢占 portal |
+| 旧 KDE 绑定项（历史） | Denial 会话下无需再处理 | `etc/xdg/autostart/opd-display-refresh.desktop:6`（`OnlyShowIn=KDE`，niri 下不生效）；`etc/pam.d/kde-face`、`etc/pam.d/plasmalogin` 人脸挂载（旧 KDE 栈入口）；`etc/environment:2` 的 `XDG_CURRENT_DESKTOP`、`etc/opd/sched.toml:41` 的 `kwin_wayland` 规则；KWin 的 `autoRotation`/`automaticBrightness` 已由 `opd-rotate`/`opd-autobright` 取代 |
 | 成熟度 | 注意 | Denial 0.7.x 仍 public beta，单人维护，配置接口在 1.0 前可变；长期采用需接受跟随上游 breaking change 的成本 |
 
 ## 与现行 niri-tablet 方案的比较
 
-本机已有一套拼凑触控方案：`rootfs/overlay/usr/local/bin/niri-osk.sh:2-7`
+本机现行桌面栈已是 niri-tablet + Noctalia（会话、手势、配置见 [`desktop.md`](desktop.md)）：`rootfs/overlay/usr/local/bin/niri-osk.sh:2-7`
 （wvkbd 自绘 OSK）、`opd-tabletctl`/`opd-rotate`/`opd-autobright`（全绑 niri
 IPC）。Denial mobile 的键盘、手势、玻璃下拉、锁屏是一体化原生实现，工程重心
 可从「拼外壳」转到「维护 `opd-*` 硬件服务与 Denial 的接口层」。但 niri 路线
 的现有投入（脚本、配置）只有在正式切换后才产生沉没成本，本评估不预判去留。
+
+> **2026-12-16 注**：本文成稿于 KDE Plasma 桌面栈时期；当前实际栈为 niri-tablet + Noctalia，下表中的 KDE/KWin 路径（`kwinoutputconfig.json`、`opd-display-refresh.desktop`、`plasmalogin` 等）已不再生效或仅作历史保留。若日后尝试 Denial 会话，应以 niri 会话为当前基线（`docs/desktop.md`），不需卸载任何 KDE。
 
 ## Perpetua 的长期价值
 

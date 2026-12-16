@@ -10,10 +10,10 @@ OPD2407 没有指纹，也没有 TPM。这里用前摄做一套人脸认证，�
 >
 > 2026-12-04 的整机硬复位（`sudo` 刷脸时 CAMSV `dma_en` 之后）已加 `hi846` 开流防护与 `trace_stream` 阶段日志，之后未再复现。密码路径始终兜底。
 
-覆盖范围：
+覆盖范围（当前桌面栈为 niri-tablet + Noctalia，见 [`desktop.md`](desktop.md)）：
 
-- KDE 锁屏（kscreenlocker 的 `kde-face`）；
-- 登录界面（plasmalogin）。
+- 登录界面：`greetd`/`login` 的 PAM 接线；
+- `etc/pam.d/kde-face`、`etc/pam.d/plasmalogin` 是旧 KDE 桌面栈（kscreenlocker / plasmalogin）的入口，当前 niri/Noctalia 会话锁屏尚未接入人脸 PAM。
 
 `sudo` 与其它提权不再接受人脸：前摄是 RGB、无活体，照片即可骗过，而 sudo 背后是 root。
 

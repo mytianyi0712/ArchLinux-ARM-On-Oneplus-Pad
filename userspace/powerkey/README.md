@@ -1,4 +1,9 @@
-# 电源键开关屏（OPD2407 / KDE Plasma）
+# 电源键开关屏（OPD2407）
+
+> **2026-12-16 注**：当前桌面栈为 niri-tablet + Noctalia（见 [`../../docs/desktop.md`](../../docs/desktop.md)）。
+> 本文成稿于旧 KDE Plasma 时期；涉及 KWin、PowerDevil、`kscreen-doctor`、`plasmalogin` 的段落
+> 是旧栈的历史说明，当前栈下以 `opd-powerkey` 的 `bl_power` 息屏与设备上的用户级 `opd-idle-watch`
+> 为准，不再有 PowerDevil 空闲息屏设置步骤。
 
 让 PMIC 电源键短按**只开关背光**：按一次黑屏，再按一次点亮；不休眠、不锁屏、
 不弹关机对话框、也不走 DPMS。第二颗 PMIC 键（`KEY_VOLUMEUP`）继续原样转发。

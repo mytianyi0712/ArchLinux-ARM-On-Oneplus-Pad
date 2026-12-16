@@ -31,7 +31,7 @@ stylus/
 ├── oplus-pen-daemon.py       后台守护进程（BLE 配对、电量读取、侧键转 uinput 按键）
 ├── oplus-pen-config.py       GTK4 图形化配置界面
 ├── systemd/                  systemd user service 定义
-├── extension/                早期 GNOME Shell 顶栏扩展（KDE 环境下无需安装）
+├── extension/                早期 GNOME Shell 顶栏扩展（当前桌面栈无需安装）
 ├── default-config.json       默认按键映射配置
 └── install.sh                设备端安装脚本
 ```
@@ -46,14 +46,14 @@ stylus/
 
 `uinput` 由安装脚本用 `modprobe uinput` 加载——内核配置里它是 `CONFIG_INPUT_UINPUT=m`——本目录**不再附带** `uinput.ko`（`*.ko` 被 `.gitignore` 排除，干净检出里本来也不存在）。若 `modprobe` 失败，脚本会给出可读的报错并中止，而不是留下装了一半的系统。
 
-手写笔侧键在内核与守护进程侧默认映射为 `KEY_F21`，并由守护进程按配置转换为组合键发送至 `uinput`。`extension/` 目录仅为早期 GNOME 环境遗留代码，在当前 KDE Plasma 桌面下只需使用 `oplus-pen-daemon.py` 与 GTK4 配置工具即可。
+手写笔侧键在内核与守护进程侧默认映射为 `KEY_F21`，并由守护进程按配置转换为组合键发送至 `uinput`。`extension/` 目录仅为早期 GNOME 环境遗留代码，在当前 niri 桌面栈下只需使用 `oplus-pen-daemon.py` 与 GTK4 配置工具即可。
 
 ## `powerkey/` — 电源键只开关背光
 
 短按 PMIC 电源键只翻转 KTZ8866 背光（`bl_power`），不休眠、不锁屏、不弹关机
 对话框，**也不使用 DPMS**：本机是 TDDI，DSI 一停触摸核就死，随后 IRQ 风暴会把
 整机硬复位。守护进程以 root 系统服务运行，独占 `mtk-spmi-keys` 输入设备，避免
-KWin/ksmserver 把 `KEY_POWER` 变成关机动作，并把同设备的其它按键经 uinput 转发：
+旧 KDE 栈的 KWin/ksmserver 把 `KEY_POWER` 变成关机动作（当前 niri 栈下则避免合成器/会话接管电源键），并把同设备的其它按键经 uinput 转发：
 
 ```bash
 # 设备上（root）
@@ -61,8 +61,8 @@ KWin/ksmserver 把 `KEY_POWER` 变成关机动作，并把同设备的其它按�
 ```
 
 同时安装 `/etc/modprobe.d/opd-powerkey.conf`，把驱动参数设为
-`power_keycode=143`（`KEY_WAKEUP`；247 是 `KEY_RFKILL`，不能用），并把 KDE
-PowerDevil 的空闲息屏/自动休眠关掉（它默认走 DPMS，同样会触发 TDDI 复位）。
+`power_keycode=143`（`KEY_WAKEUP`；247 是 `KEY_RFKILL`，不能用），并关闭旧 KDE
+PowerDevil 的空闲息屏/自动休眠（它默认走 DPMS，同样会触发 TDDI 复位；该步骤仅对 KDE 栈生效）。
 详见 [`powerkey/README.md`](powerkey/README.md)。
 
 ---

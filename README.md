@@ -2,7 +2,7 @@
 
 为 **OnePlus Pad / OPPO Pad 3**（型号 `OPD2407`，MediaTek MT6897 / 天玑 8350）提供基于 Mu-Silicium UEFI 与 Linux 7.3.4 的主线化内核移植、设备树、引导打包脚本及 Arch Linux ARM 系统配置。
 
-目前平板已经可以作为日常桌面设备使用（Arch Linux ARM + KDE Plasma Wayland），显示、触控、Wi-Fi、蓝牙、四扬声器、GPU 加速、手写笔与前后摄像头均可工作，但部分硬件特性仍在完善中，整体仍属于实验性移植。
+目前平板已经可以作为日常桌面设备使用（Arch Linux ARM + niri-tablet 26.04 + Noctalia，fcitx5 拼音与 wvkbd 屏幕键盘，桌面栈说明见 [`docs/desktop.md`](docs/desktop.md)），显示、触控、Wi-Fi、蓝牙、四扬声器、GPU 加速、手写笔与前后摄像头均可工作，但部分硬件特性仍在完善中，整体仍属于实验性移植。
 
 > **刷机风险提示**
 >
@@ -17,7 +17,7 @@
 | 子系统 | 状态 | 说明 |
 |---|---|---|
 | UEFI 引导 | 可用 | 基于 Mu-Silicium `degas` 平台包适配 OPD2407，支持 UFS、GOP 显示、输入枚举与 A/B 槽位识别 |
-| 显示输出 | 可用 | `mediatek-drm` 接管 2800×2000；默认 60 Hz（首次登录由 `opd-display-refresh` 设定，可手动切 120 Hz），配合 `panthor` 运行 KWin Wayland |
+| 显示输出 | 可用 | `mediatek-drm` 接管 2800×2000；默认 60 Hz（niri 配置 `output "DSI-1" { mode "2800x2000@60" }` 固化，`opd-tabletctl` 可切 120 Hz），配合 `panthor` 运行 niri Wayland |
 | 触摸与手写笔 | 可用 | Novatek NT36532 多点触控；支持 OnePlus Pencil 蓝牙配对、电量读取与侧键映射 |
 | 背光控制 | 可用 | 双 KTZ8866 驱动屏幕左右分区，支持重启后亮度持久化 |
 | Wi-Fi | 基本可用 | 支持 2.4 GHz / 5 GHz、WPA2 与 DHCP，实测单跳速率可达 654 / 519 Mbps；冷启动顺序修复已合入（`softdep btmtkbeif pre: mt7921soc`，60 轮 0 失败），校准缓存保留为兜底；WPA3-SAE 等尚未实网验证（见下文已知问题） |
@@ -27,7 +27,7 @@
 | 温度传感器与热管理 | 可用 | MT6897 LVTS 三域（MCU / AP / GPU）共 30 个温区，叠加 `mt6375-battery` 后共 31 个；CPU 三簇 12 路与 GPU 2 路为 75 / 85 / 95 °C passive + 119 °C critical，DSU/SoC/MD 仅 critical；CPU 三簇与 GPU 按档降频（见下文“温度与调度”） |
 | 内存与 swap | 可用 | `opd-zram.service` 建 4 GiB（上限 RAM 75%）lz4 zram0 并设为优先 swap，内存压力不再直接写 UFS；失败不阻塞启动 |
 | CPU 调度与亲和性 | 可选 | `opd-sched` 按 TOML 白名单绑定 CPU 簇、设置 per-policy 频率范围 / governor / nice / ioprio / sched 策略，默认配置不接管任何进程 |
-| 摄像头 | 部分可用 | 前后摄均可在 libcamera / PipeWire / `plasma-camera` 中以 3264×2448 @ 30 fps 出流并支持自动对焦；色彩尚待标定，暂不支持双摄同时开启 |
+| 摄像头 | 部分可用 | 前后摄均可在 libcamera / PipeWire / `qcam`、`opd-record` 与 `/root/cam-app/` 中以 3264×2448 @ 30 fps 出流并支持自动对焦；色彩尚待标定，暂不支持双摄同时开启 |
 | USB-C 与扩展坞 | 可用 | source + host 与 sink + host 两种角色下键鼠、读卡器、NVMe 均正常；先插坞后接供电时由 `opd-dock-role` 主动请求 PR_Swap，自动切到坞供电 |
 | 电池与充电 | 部分可用 | 原厂 5 V、直插 9 V PD 与经扩展坞 9 V PD 均已实测通过；SuperVOOC 自动握手并可稳定灌流：72–78 % SOC 段为 8.9–9.05 V / 2.4–2.95 A（约 26 W），83–87 % 段为 8.95 V / 2.0 A（约 18 W），容量稳步上升。此前“8 V 无电流”已定位为 2:1 泵输出低于电池电压，以及默认死区把适配器稳压点判成 LOW 后一路逼高到自身上限。**周期性掉压根因已定稿（2026-12-14）**：适配器偶发 move 头帧（rx=0x41，正常帧右移一位），按厂商 move 转换回包会被双移位解码失败、适配器静默罢工，表现为每几十秒掉压；已改为普通转换回答 move 帧（`opd_vooc_move_mode` 默认 1），9.2 V/2.76 A 连稳 4 分钟零掉压。P0 协调退场（`opd_vooc_exit_soc` 默认 93）亦已上机验收，90 % 退场后交主充、0 次掉压。尚未解决：holding 交接时 USB 仍整轮重枚举（P1）、约 27 % 回包未被芯片确认、move 转换对 VOOC2/VOOC3 适配器未实测。开机自动接管由 `rootfs/overlay/etc/modprobe.d/opd-sc8547a.conf` 打开；现场 overlay/OCP 与断连根因见 `../supervooc-状态.md` §12.11–§12.16 及 `../官方OTA-SuperVOOC取证-2026-12-13.md` |
 | 硬件视频解码 | 可用（H.264/HEVC/VP9；HEVC 4K） | VCP 冷启动后注册 `/dev/videoN`（节点号由 probe 顺序决定，用 `v4l2-ctl --list-devices` 查）；ffmpeg、GStreamer 与 Chromium 均可调用；2026-12-06 修复 HEVC 首帧/4K 的 START 参数顺序后，HEVC 320×240 10/10、3840×1920/2160 30 帧 3/3、VP9 320×240 3/3 通过；2026-12-09 修回属性表双键（`layout.debug 1` + `layout.mode 0`）后出图与软件解码**逐字节一致**（320×240 与 1080p High+B 帧的 Y/UV 均 PSNR=inf），Chromium 播 4K 画面正常；2026-12-09 另加入 10-bit（固件 `MT2R` 布局）支持：H.264 High 10 解码到 P010，亮度与软件解码逐像素相等、色度差 ≤3；teardown 失败自动重试，最后会话关闭时释放 PM 引用。注意 3840×2160 的 H.264 在 ffmpeg 下受客户端 capture buffer 数量限制会报 `can't request capture buffers`（HEVC 4K 不受影响） |
@@ -95,11 +95,12 @@
 
 ## 快速开始
 
-开始操作前，建议按顺序阅读以下三份文档：
+开始操作前，建议按顺序阅读以下文档：
 
 1. [`docs/install.md`](docs/install.md) — 分区备份、A/B 槽位机制、刷写步骤与回滚至 Android 的方法。
 2. [`docs/build.md`](docs/build.md) — 从源码编译 UEFI、Linux 内核、树外模块并打包 boot 镜像。
-3. [`docs/troubleshooting.md`](docs/troubleshooting.md) — 启动异常与各子系统常见故障的排查方法。
+3. [`docs/desktop.md`](docs/desktop.md) — 桌面栈总览：greeter → niri 会话、手势、旋转/自动亮度、屏幕键盘与输入法、已知限制。
+4. [`docs/troubleshooting.md`](docs/troubleshooting.md) — 启动异常与各子系统常见故障的排查方法。
 
 ### 1. 构建内核与 DTB
 
@@ -209,7 +210,7 @@ fastboot reboot
 - **设备树 DTB**：`output/dtb/opd2407-r254-audit-fixes.dtb`（`bd1b63f7…`，65,358 B）
 - **模块安装包**：`output/modules/install/modules-7.3.4-r254-audit-fixes.tar`（`d1f08cc2…`，92,620,800 B，唯一 release，内树 + 树外模块，换 Image 必须同批）
 - **UEFI FD**：`output/images/SILICIUM_UEFI-opd2407-r254-audit-fixes.fd`（`76a9d81e…`，2,097,152 B）
-- **回滚基线**：`r252`、`r250`、`r249`、`r247`、`r246`、`r245`、`r244`、`r243`、`r240`、`r239`、`r238`、`r237`、`r236`、`r235`、`r224`、`r221`、`r220`
+- **回滚基线**：仅 `r252`（上一版可用回退，仍需按 `docs/install.md` §3 用 `scripts/check-boot-init.py` 核对内嵌 init）；旧库存中 `r220`/`r221`/`r223` 及 r222 实验镜像使用未认证 root shell 的旧 init，已隔离，不得分发或推荐
 - **审计修复**：2026-12-15/16 全量审计与 r254 实机验收见 [`docs/release-audit-2026-12-15.md`](docs/release-audit-2026-12-15.md)（RC-01～RC-19）；旧 R2/R3 记录见 `审计-代码缺陷.md` §21；闪光灯死锁见 §22.10；A/B 自动回滚见 §22.18
 
 基线细节与逐项校验值见 [`output/README.md`](output/README.md) 与 [`docs/status.md`](docs/status.md)。

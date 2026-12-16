@@ -18,12 +18,13 @@ rootfs/overlay/
 ├── etc/environment            PAM 登录会话环境（含 LIBVA_DRIVER_NAME=v4l2）
 ├── etc/environment.d/         systemd 用户单元的 VA-API 驱动选择
 ├── etc/chromium-flags.conf    Chromium 的 Wayland/输入法/VCP 硬解 feature flags
-├── etc/pam.d/                 sudo 与 KDE 锁屏（kde-face）的前摄人脸接线
+├── etc/pam.d/                 sudo 与登录/锁屏的前摄人脸接线（kde-face/plasmalogin 为旧 KDE 栈，当前 greetd/login 需手动接线）
 ├── etc/dbus-1/system.d/       net.reactivated.Fprint（人脸冒充指纹）总线策略
-├── etc/opd/user-config/       会话默认用户配置（niri、fcitx5 拼音、opd 状态）；由 tmpfiles.d/opd-user-config.conf 首次登录前布置到 /home/mytianyi/.config
+├── etc/opd/user-config/       会话默认用户配置（niri、fcitx5 拼音、opd 状态）；由 tmpfiles.d/opd-user-config.conf 首次登录前布置到 /home/mytianyi/.config（当前硬编码 mytianyi，见已知缺口）
 ├── etc/tmpfiles.d/opd-user-config.conf  仅补齐缺失的用户配置，不覆盖已有文件
 ├── usr/lib/gtk-3.0/3.0.0/immodules.cache  GTK3 输入法模块缓存（gtk-query-immodules-3.0 --update-cache 生成，缺失会导致 GTK3/Waterfox 无法使用 fcitx 拼音）
-├── usr/local/bin/wvkbd-{mobintl,deskintl}  已构建的屏幕键盘（mobintl 来自 userspace/wvkbd 的 uinput 补丁）
+├── usr/local/bin/             niri/桌面脚本（niri-osk.sh、opd-wvkbd.sh、opd-rotate、opd-autobright、opd-tabletctl、opd-display-refresh、waterfox 包装）与已构建的屏幕键盘 wvkbd-{mobintl,deskintl}
+├── usr/local/lib/opd/         niri-session-delayed.sh（greeter 启动会话延迟/重试脚本）
 ├── usr/lib/opdface/           人脸认证引擎、fprintd 兼容层与模型下载脚本
 ├── usr/local/sbin/            硬件初始化、GPU/Wi-Fi/蓝牙守护与自检脚本
 └── root/                      启动整机自检（opd-boot-check.sh）与相机脚本
@@ -83,6 +84,13 @@ VCP/VDEC 的模块由同一安装包放入 `/lib/modules/<release>/kernel/` 对�
 | `systemd-backlight@backlight:opd-ktz8866.service.d` | 确保等待背光驱动加载完成后再恢复上次保存的屏幕亮度 |
 | `opd-touch-bringup.service` | 首次 modeset 前预热 NT36532 触摸固件（`Before=display-manager.service`），避免首屏触摸不可用 |
 | `opd-wifi-rollback.sh` | 只读网络状态快照脚本（由上面已启用的 unit 调用） |
+| `usr/local/lib/opd/niri-session-delayed.sh` | 桌面会话启动器：等待 uptime ≥ 25 s（避开 mediatek-drm 首次 open timeout），清除 greeter 泄漏的 `MANAGERPID`/`SYSTEMD_EXEC_PID`/`WAYLAND_DISPLAY`，最多 15 次重试 `/usr/bin/niri-session -l`；日志 `/tmp/opd-niri-session.log` |
+| `usr/local/bin/niri-osk.sh` / `opd-wvkbd.sh` | wvkbd 屏幕键盘开关/方向自适应（`NIRI_SOCKET`、`niri msg -j outputs` 判横竖屏，横屏 380 / 竖屏 560 高，宽度比 0.60/0.86，`--non-exclusive --wayland-layer overlay`） |
+| `usr/local/bin/opd-rotate` | 屏幕旋转守护进程：`monitor-sensor` → niri output transform，仅 `~/.config/opd/rotation_mode` 为 `auto` 时接管 |
+| `usr/local/bin/opd-autobright` | 环境光自动亮度守护进程：仅 `~/.config/opd/autobright` 为 `1` 时启用 |
+| `usr/local/bin/opd-tabletctl` | Noctalia 平板控制面板后端（JSON `status`、旋转/亮度/缩放/键盘切换、状态存 `~/.config/opd/`） |
+| `usr/local/bin/opd-display-refresh` | 旧 KDE 桌面的一次性 60 Hz 设定（`kscreen-doctor`，niri 下不生效，由 `config.kdl` 固化 60 Hz） |
+| `etc/opd/user-config/niri/{config.kdl,gestures.kdl}` | niri 会话默认配置：DSI-1 2800×2000@60 scale 2.0、输入法环境、spawn-at-startup（noctalia、fcitx5、niri-osk daemon、xwayland-satellite、opd-rotate、opd-autobright、opd-tabletctl apply-saved）与触控手势 |
 | `opd-touch.service` / `opd-power.service` / `opd-keys.service` | 早期独立 GNOME 时代 unit，对应脚本已移除，默认保持禁用；unit 内用 `ConditionPathExists` 防止误启用后启动失败 |
 | `opd-journal-persist.service` + `etc/systemd/journald.conf.d/50-opd-persistent.conf` | 让 journal 落盘（`/var/log/journal`），静默冻结/看门狗复位的证据不再随断电丢失（P0-8） |
 | `opd-crash-report.service` / `opd-crash-report` | 开机导出上一次启动的崩溃证据：`/sys/fs/pstore`、`expdb` 的 `wdt_status`/`LASTPC`、initramfs 的上一轮诊断，写入 `/var/log/opd-crash/`（只读，不清除源） |
@@ -97,17 +105,18 @@ VCP/VDEC 的模块由同一安装包放入 `/lib/modules/<release>/kernel/` 对�
 
 ## 推荐安装的用户态软件包
 
-在基础 Arch Linux ARM 系统之外，桌面与硬件功能通常需要安装以下组件：
+在基础 Arch Linux ARM 系统之外，桌面与硬件功能通常需要安装以下组件（当前 niri 桌面栈）：
 
 ```text
-plasma-meta kwin plasma-login-manager
+greetd noctalia noctalia-greeter niri-tablet fcitx5 fcitx5-chinese-addons fcitx5-gtk fcitx5-qt
+fcitx5-pinyin-zhwiki fcitx5-rime xwayland-satellite xorg-xwayland foot brightnessctl grim slurp wl-clipboard
 networkmanager bluez bluez-utils pipewire pipewire-pulse wireplumber rtkit
-libcamera libcamera-tools plasma-camera kamoso gst-plugins-ugly
-alsa-ucm-conf iio-sensor-proxy
-python-evdev python-dbus python-gobject   # 手写笔守护进程与侧键 uinput 依赖
+libcamera libcamera-tools libcamera-ipa gst-plugins-ugly iio-sensor-proxy
+alsa-ucm-conf
+python-evdev python-dbus python-gobject   # 手写笔守护进程、opd-tabletctl 与侧键 uinput 依赖
 ```
 
-系统中保留 `gnome-keyring` 作为 Secret Service 后端；登录管理器采用 `plasma-login-manager`（`gdm.service` 仅作为指向 `plasmalogin.service` 的兼容别名使用）。
+旧 KDE 桌面栈（`plasma-meta`/`kwin`/`plasma-login-manager`/`plasma-camera`/`kamoso`）已不再是当前桌面栈，覆盖层里的 `kde-face`/`plasmalogin` PAM 与 `kscreen-doctor` 脚本仅作历史保留。系统中保留 `gnome-keyring` 作为 Secret Service 后端；登录管理器采用 `greetd`（设备上 `/etc/greetd/config.toml` 用 Noctalia greeter 拉起 niri，详见 [`../docs/desktop.md`](../docs/desktop.md)）；`gdm.service` 只是 `plasmalogin.service` 的兼容别名。
 
 ---
 

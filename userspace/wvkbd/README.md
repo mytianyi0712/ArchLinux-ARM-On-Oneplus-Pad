@@ -16,6 +16,16 @@ Floating on-screen keyboard for the tablet UI. Upstream:
   `uinput` udev/tag rule granting the active seat user access to
   `/dev/uinput`.
 
+- `0002-opd-hide-idle-gamepad-focus.patch`: do not paint the gamepad focus ring
+  on one key (upstream defaults focus to index 20, i.e. `d`) when `--gamepad` is
+  not passed. With a gamepad attached the focus ring still uses its own color.
+
+- `0003-opd-double-tap-drag-handle-hide.patch`: double-tap the floating
+  keyboard's top drag handle (`--drag-handle`) to hide it without closing the
+  input session. The keyboard stays hidden while the text field remains focused
+  and appears again when the user taps an input field; dragging the handle still
+  moves the keyboard, and a single tap does nothing.
+
 Requires `<linux/uinput.h>` (linux-api-headers) at build time.
 
 ## Build
@@ -25,6 +35,8 @@ git clone https://git.sr.ht/~sircmpwn/wvkbd
 cd wvkbd
 git checkout 2800fd8e8358feb5b3c6c5b77c05ceb03055c425
 git apply /path/to/0001-opd-uinput-virtual-keyboard.patch
+git apply /path/to/0002-opd-hide-idle-gamepad-focus.patch
+git apply /path/to/0003-opd-double-tap-drag-handle-hide.patch
 make LAYOUT=mobintl -j"$(nproc)"
 install -m755 wvkbd-mobintl /usr/local/bin/wvkbd-mobintl
 ```
