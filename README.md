@@ -204,7 +204,7 @@ fastboot reboot
 
 ## 当前版本基线
 
-- **基线版本**：`r254-audit-fixes`（2026-12-16：Linux `7.3.4-r254-audit-fixes`；修复发布审计 RC-01～RC-19 的可发布范围项，含 UEFI 槽位 token 与 OTA 事务/健康门禁、唯一 release 模块包、驱动回收与相机/GPU/充电修复、USB 睡眠钩子和人脸桥授权；开发候选已完成本机 a/b 双槽验收；公开安装仍待冻结包与新 rootfs 复验）
+- **基线版本**：`r254-audit-fixes`（2026-12-16：Linux `7.3.4-r254-audit-fixes`；修复发布审计 RC-01～RC-19 的可发布范围项，含 UEFI 槽位 token 与 OTA 事务/健康门禁、唯一 release 模块包、驱动回收与相机/GPU/充电修复、USB 睡眠钩子和人脸桥授权；开发候选已完成本机 a/b 双槽验收；冻结候选包已预发布；公开安装仍待新 rootfs 复验与故障矩阵）
 - **boot 镜像**：`output/images/boot-r254-audit-fixes-clean-a.img`（`4663ee06…`，64 MiB，两槽同文件；r252 `boot-r252-vcp-deps.img` = `2d0c5fb3…` 仍是上一版可用回退）
 - **内核 Image**：`output/kernel/Image`（`d401fc98…`，45,525,504 B）
 - **设备树 DTB**：`output/dtb/opd2407-r254-audit-fixes.dtb`（`bd1b63f7…`，65,358 B）

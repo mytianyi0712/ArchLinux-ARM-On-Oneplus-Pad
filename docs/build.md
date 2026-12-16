@@ -350,7 +350,8 @@ python3 -m venv /tmp/venv-mu
 ```bash
 # 主机侧核对 output/SHA256SUMS（含 r254 当前基线、r252/r251 等历史回滚基线及 VCP/VDEC 产物）
 make check                 # 源码检查（干净检出可无产物）
-make check-release         # 发布门：清单每项必须存在且匹配，任何缺件/混装失败
+make check-release         # 本地发布门：清单每项必须存在且匹配，任何缺件/混装失败
+make check-release STAGING=/path/to/empty-dir  # 冻结候选 staging 发布门（见下）
 
 # 主机侧确认自建镜像哈希
 sha256sum output/images/boot-custom.img
@@ -394,9 +395,20 @@ ls ~/.config/opd/display-refresh.applied 2>/dev/null
 
 `opd-zram.service` 会在 `/etc/systemd/zram-generator.conf` 存在时自动让位；旧 KDE 的 `opd-display-refresh` 仅在 `kscreen-doctor` 存在时执行，niri 桌面栈由 `etc/opd/user-config/niri/config.kdl` 固定 60 Hz。
 
+### 候选冻结与空 staging 发布门
+
+唯一版本清单在 `release/<RELEASE>.json`：固定必需件（boot、Image、DTB、模块安装包、UEFI FD）的平铺文件名、大小、SHA256，`source_commit`、固件上游与校验、工具链，以及构建输入源码（内核配置、补丁、DTS 生成脚本、树外驱动、initramfs、固件覆盖层等）的 SHA256。生成空 staging 并校验：
+
+```bash
+make freeze-release STAGING=/path/to/empty-dir   # 从 output/ 复制清单产物并逐个复核
+make check-release STAGING=/path/to/empty-dir    # 冻结候选发布门
+```
+
+`freeze-release.py` 要求目标目录不存在或为空，只复制清单列出的文件并核对大小与哈希；`check-release.py` 要求 staging 内只含清单文件，验证 boot 镜像 OPDL 描述符与内嵌 kernel/DTB/init 哈希、DTB ≤ 65,376 B、gzip 负载中含与独立 FD 逐字节一致的 UEFI FD，模块包通过 `check-modules-package.py`，并对照当前检出核对 `build_inputs` 与 `initramfs/init`。缺件、多余文件、混装或任何哈希不符都失败（退出 1）；`--skip-build-inputs` 只用于没有源码检出的下载机。
+
 ### 干净树构建验证
 
-每次发布前至少要在一个**空 staging 目录**放入完整候选包后跑 `make check-release`；源码检出上的 `make check` 通过不代表生成物齐全或可发布：
+每次发布前至少要在一个**空 staging 目录**放入完整候选包后跑 `make check-release STAGING=...`；源码检出上的 `make check` 通过不代表生成物齐全或可发布：
 
 ```bash
 # 1) 在全新解压的 7.3.4 上按 patch-order.txt 回放全部补丁（临时 overlay，不动原树）

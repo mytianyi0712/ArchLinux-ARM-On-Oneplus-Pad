@@ -38,7 +38,7 @@ stylus/
 
 ### 安装方式
 
-在设备端以 root 权限运行安装脚本（如桌面登录用户名不是脚本中默认的 `mytianyi`，请先修改 `install.sh` 顶部的 `USER_NAME` 变量）：
+在设备端以 root 权限运行安装脚本（桌面账号按 `OPD_DESKTOP_USER` → `/etc/opd/desktop-user` → `mytianyi` 的顺序解析，不再需要改脚本；service/desktop 模板里的 `/home/mytianyi` 会按实际 `$HOME` 重写）：
 
 ```bash
 ./userspace/stylus/install.sh
@@ -46,7 +46,7 @@ stylus/
 
 `uinput` 由安装脚本用 `modprobe uinput` 加载——内核配置里它是 `CONFIG_INPUT_UINPUT=m`——本目录**不再附带** `uinput.ko`（`*.ko` 被 `.gitignore` 排除，干净检出里本来也不存在）。若 `modprobe` 失败，脚本会给出可读的报错并中止，而不是留下装了一半的系统。
 
-手写笔侧键在内核与守护进程侧默认映射为 `KEY_F21`，并由守护进程按配置转换为组合键发送至 `uinput`。`extension/` 目录仅为早期 GNOME 环境遗留代码，在当前 niri 桌面栈下只需使用 `oplus-pen-daemon.py` 与 GTK4 配置工具即可。
+`opd-rootfix.sh` 已把桌面账号加入 `uinput` 组（屏幕键盘也需要），本脚本的 `usermod -aG uinput` 保留为幂等补齐。手写笔侧键在内核与守护进程侧默认映射为 `KEY_F21`，并由守护进程按配置转换为组合键发送至 `uinput`。`extension/` 目录仅为早期 GNOME 环境遗留代码，在当前 niri 桌面栈下只需使用 `oplus-pen-daemon.py` 与 GTK4 配置工具即可。
 
 ## `powerkey/` — 电源键只开关背光
 

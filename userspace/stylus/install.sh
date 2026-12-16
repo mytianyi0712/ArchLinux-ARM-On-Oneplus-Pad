@@ -3,7 +3,12 @@
 # Run as root on the tablet.
 set -e
 
-USER_NAME=mytianyi
+# Desktop account: OPD_DESKTOP_USER > /etc/opd/desktop-user > mytianyi.
+USER_NAME="${OPD_DESKTOP_USER:-}"
+if [ -z "$USER_NAME" ] && [ -r /etc/opd/desktop-user ]; then
+    USER_NAME=$(head -n1 /etc/opd/desktop-user | tr -d '[:space:]')
+fi
+[ -n "$USER_NAME" ] || USER_NAME=mytianyi
 USER_UID=$(id -u "$USER_NAME")
 HOME_DIR=$(getent passwd "$USER_NAME" | cut -d: -f6)
 APP_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -77,8 +82,12 @@ install -o "$USER_NAME" -g "$USER_NAME" -m 755 "$APP_DIR/oplus-pen-daemon.py" \
 install -o "$USER_NAME" -g "$USER_NAME" -m 755 "$APP_DIR/oplus-pen-config.py" \
     "$HOME_DIR/.local/bin/oplus-pen-config"
 install -d -o "$USER_NAME" -g "$USER_NAME" "$HOME_DIR/.local/share/applications"
-install -o "$USER_NAME" -g "$USER_NAME" -m 644 "$APP_DIR/oplus-pen-config.desktop" \
-    "$HOME_DIR/.local/share/applications/oplus-pen-config.desktop"
+# The shipped unit/desktop templates carry the default /home/mytianyi path;
+# rewrite it to this account's real home so another username works too.
+sed "s|/home/mytianyi|$HOME_DIR|g" "$APP_DIR/oplus-pen-config.desktop" \
+    > "$HOME_DIR/.local/share/applications/oplus-pen-config.desktop"
+chown "$USER_NAME:$USER_NAME" "$HOME_DIR/.local/share/applications/oplus-pen-config.desktop"
+chmod 644 "$HOME_DIR/.local/share/applications/oplus-pen-config.desktop"
 
 echo "== config"
 install -d -o "$USER_NAME" -g "$USER_NAME" "$HOME_DIR/.config/oplus-pen"
@@ -89,8 +98,10 @@ fi
 
 echo "== systemd user service"
 install -d -o "$USER_NAME" -g "$USER_NAME" "$HOME_DIR/.config/systemd/user"
-install -o "$USER_NAME" -g "$USER_NAME" -m 644 "$APP_DIR/systemd/oplus-pen.service" \
-    "$HOME_DIR/.config/systemd/user/oplus-pen.service"
+sed "s|/home/mytianyi|$HOME_DIR|g" "$APP_DIR/systemd/oplus-pen.service" \
+    > "$HOME_DIR/.config/systemd/user/oplus-pen.service"
+chown "$USER_NAME:$USER_NAME" "$HOME_DIR/.config/systemd/user/oplus-pen.service"
+chmod 644 "$HOME_DIR/.config/systemd/user/oplus-pen.service"
 run_user systemctl --user daemon-reload
 run_user systemctl --user enable oplus-pen.service
 run_user systemctl --user restart oplus-pen.service

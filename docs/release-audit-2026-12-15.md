@@ -1,30 +1,30 @@
 # OPD2407 发布就绪审计 · 2026-12-15
 
-**结论：公开可安装版本门禁仍为 NO-GO；开发候选 r254 已通过本机双槽核心验收。** 2026-12-16 设备已从 r252 更新到 `7.3.4-r254-audit-fixes`，新 UEFI 槽位 token、A/B 写入切换/自动成功标记/回滚及 Wi-Fi、蓝牙、充电、GPU、相机、热区均实测通过（§8）。但还没有可匿名获取的冻结公开候选包、全新 rootfs 安装复验和完整硬件/故障矩阵，因此不能把它宣传为普通用户可直接安装的成品；尤其不要按现有文档推荐 r220 回滚，或把 `opd-ota` 的未测试故障路径当作已验证的无人值守更新器。
+**结论：公开可安装版本门禁仍为 NO-GO；开发候选 r254 已通过本机双槽核心验收。** 2026-12-16 设备已从 r252 更新到 `7.3.4-r254-audit-fixes`，新 UEFI 槽位 token、A/B 写入切换/自动成功标记/回滚及 Wi-Fi、蓝牙、充电、GPU、相机、热区均实测通过（§8）。冻结候选包（`release/r254-audit-fixes.json`）已通过空 staging 发布门并在 GitHub Releases 预发布（tag `r254-audit-fixes`），但全新 rootfs 基础安装与权限校验已复验（§RC-02），桌面首次启动和完整硬件/故障矩阵仍未完成，因此不能把它宣传为普通用户可直接安装的成品；尤其不要按现有文档推荐 r220 回滚，或把 `opd-ota` 的未测试故障路径当作已验证的无人值守更新器。
 
 **范围与口径。** 已提交源码 `9640b5c`（与当时本地 `origin/main` 一致）、既有未提交工作树、本地 `output/`、经 SSH 只读观察的一台 OPD2407 分开取证。下文源码路径相对 Git 根 `main/`，默认行号为当时工作树；涉及既有未提交改动时另注。**P0**＝发布路径存在严重安全/设备风险，须先撤掉该路径或修复；**P1**＝公开安装/回滚或所宣称功能的阻断；**P2 / 待验**＝边界、诊断或覆盖矩阵，不能把没有复测当作故障已复现。源码缺陷不等于这台机器已经受影响。初审未写设备。随后经授权分阶段验证：先部署用户态修复（§6），再构建并尝试上机 r254（§7）；首次 r254 因模块混装导致 Wi-Fi/蓝牙初始化失败并回退至 r252，修复打包后重新构建唯一 `kernelrelease` 并在本机 a/b 槽完成验收（§8）。以下区分历史结果与当前状态。
 
 
 ## 0. 本轮修复进展（2026-12-15 工作树；2026-12-16 实机更新）
 
-> **公开安装结论仍为 NO-GO；开发候选 r254 已通过本机双槽核心验收。** 使用唯一 `kernelrelease` `7.3.4-r254-audit-fixes` 重建模块包，修掉 RC-15 及实机暴露的 RC-16～RC-19。设备 a/b 槽均已冷启，新 UEFI 的 `opd.boot_slot=a/b`、`opd-ota write` 切换、自动成功标记和手动回滚实测通过（§8）。公开冻结包/匿名下载、全新 rootfs 安装、睡醒/硬复位/快充/故障注入矩阵仍未完成。
+> **公开安装结论仍为 NO-GO；开发候选 r254 已通过本机双槽核心验收。** 使用唯一 `kernelrelease` `7.3.4-r254-audit-fixes` 重建模块包，修掉 RC-15 及实机暴露的 RC-16～RC-19。设备 a/b 槽均已冷启，新 UEFI 的 `opd.boot_slot=a/b`、`opd-ota write` 切换、自动成功标记和手动回滚实测通过（§8）。冻结候选包与匿名下载链已于 2026-12-16 建立（GitHub Releases 预发布 `r254-audit-fixes`）；全新 rootfs 基础安装（ArchLinuxARM 底包 + overlay + r254 模块 + 离线 enable + 权限门禁）已复验，桌面首次启动、睡醒/硬复位/快充/故障注入矩阵仍未完成。
 
 | ID | 当前状态 | 已完成与验证 |
 |---|---|---|
 | RC-01 | **已撤销危险推荐；产物已隔离（2026-12-16）** | `docs/install.md` 删除 r220 回滚步骤并标注 r251 以前须用 `scripts/check-boot-init.py` 验证；`flash-boot.sh` 默认比对当前 `initramfs/init`，旧 init 镜像直接被拒绝。旧的未登记 r220/r221 等归档已从 `output/` 移入仓库外 `../归档/隔离-危险旧init镜像-20261216/`（含 r222/r223、r253 及配套 DTB/test 件，清单条目已移除），仍需轮换曾用设备凭据。 |
-| RC-02 | **已修安装流程** | `rootfs/README.md` 改用 `rsync -rlt --chown=root:root --chmod=Dgo-w,Fgo-w`；`docs/install.md` 明确必须强制 root 属主并补首次用户/密码准备。未在全新 rootfs 实装复验。 |
+| RC-02 | **已修并复验（2026-12-16）** | 新增 `scripts/install-rootfs.sh`（临时 staging 显式 `chown 0:0`/0755/0644/符号链接、`tar --no-overwrite-dir` 写入、离线 `systemctl --root enable`、`--fresh` 解官方底包、`--modules` 解包并 `depmod`）与 `scripts/check-rootfs-perms.py`（属主、组/其他写位、overlay 缺件/类型/符号链接、unit `Exec*` 可执行、`/etc/pam.d` 与共享目录检查）；`rootfs/README.md`、`docs/install.md`、`docs/wifi-calibration-cache.md` 改用它，不再推荐 `rsync`。已在平板全新 rootfs 实装：底包 49,306 文件，enable 23 个 unit 共 42 个符号链接，`check-rootfs-perms: OK (118 dirs, 741 files)`；升级重跑幂等，篡改属主/组写位（含 0775）/缺 overlay 文件/符号链接被替换成普通文件/共享目录组写均被检查器或安装门禁拒绝（rc=1、无部分写入），重跑安装修复后恢复通过；`--modules` 实装 r254 模块包 1701 条 `modules.dep`，经 `/lib -> usr/lib` 正确落到 `/usr/lib/modules/7.3.4-r254-audit-fixes`。全新 rootfs 的桌面包安装与首次启动仍未验。 |
 | RC-03 | **新门禁已上机验证默认降级；矩阵未跑** | `opd-sc8547a.conf` 默认 `opd_vooc_svooc_authorized=0` 与 `opd_vooc_auto_chg_en=0`；驱动把安全许可门放在线上授权前，停泵失败/错误路径不再盲目交接主充，增加 `.shutdown`，补互斥与错误处理。r254 新模块实机参数两值均为 0，普通 5 V 充电工作（USB 约 5.16 V/1.40 A，电池 Charging），适配器 VOOC 握手仍周期性报 stall/重启但泵未被授权。多适配器、热态、温升和故障注入矩阵未跑；电池温度缺口仍未验收。 |
 | RC-04 | **已修并实机验收** | `opd-slot-successful.timer` + service 后置健康确认，不再让 oneshot 等待 `graphical.target` 自阻塞。新 UEFI 在 a/b 槽分别传递 `opd.boot_slot=a/b`；b 槽启动后由 timer 自动健康检查并标记成功，回滚到 a 后正常 running。 |
 | RC-05 | **A→B 写入/切换/自动成功与 B→A 回滚已实机验证；掉电/坏槽自动回退未测** | `opd-ota` 增加运行槽 token 校验、锁与事务状态，写前撤销目标成功标记、保留已知好槽，拒绝用不明槽位作当前槽；实机暴露并修复分区大小校验对块设备返回 0 的 RC-16。真机验证 `opd-ota write` 从 a 写 b 并切 b，b 启动后自动标记 `successful=1`；`opd-ota rollback` 从 b 切回 a 并正常启动。两槽均已刷入含新 UEFI/Image/DTB 的干净镜像；未验证故意写坏目标、掉电或 tries 耗尽后的自动回退。 |
-| RC-06 | **发布门已加；缺候选包** | `scripts/check-sums.sh --release` 要求所有清单项存在并匹配、至少验证到产物；`make check-release` 已加入。初审发现 14 项不一致（11 模块哈希、3 未登记）；r254 构建产物不是冻结发布包。公开候选包与匿名下载链尚未建立。 |
+| RC-06 | **已修：发布门、冻结候选包与公开预发布（2026-12-16）** | `scripts/check-sums.sh --release` 要求所有清单项存在并匹配；新增 `release/r254-audit-fixes.json`（必需件、大小/SHA256、source_commit、固件/工具链、build_inputs 哈希）与 `scripts/check-release.py`/`scripts/freeze-release.py`；`make freeze-release STAGING=...` 在空目录重建 staging，`make check-release STAGING=...` 校验 staging 无多余/缺件/哈希不符、内嵌 kernel/DTB/init/FD 与模块包；r254 在空 staging 通过，缺件/多件/同尺寸篡改均按预期失败；补登 r254 FD 后本地 143 项校验全部通过。候选包已作为 GitHub 预发布 `r254-audit-fixes` 匿名公开，公开安装仍因桌面首次启动与故障矩阵保持 NO-GO。 |
 | RC-07 | **已修门禁与命名；r253 实验件已隔离** | `scripts/release.txt` 改用新标签 `r254-audit-fixes`；`build-kernel.sh` 禁止覆盖已有同名但内容不同的 DTB；`mk-boot.py` 与 `flash-boot.sh` 改用实测 65,376 B 安全门。未重建发布包，r253 实验件已于 2026-12-16 移入仓库外隔离区（RC-01 同批）。 |
-| RC-08 | **唯一 release 构建与干净模块包已实机验证；全新 rootfs 安装未验** | `build-modules.sh` 显式打包树外模块并生成/校验随包 `modules.dep`、`modules.alias`，不再依赖主机搜索顺序；`build-kernel.sh` 设置 `CONFIG_LOCALVERSION=-r254-audit-fixes`、关闭 `LOCALVERSION_AUTO`。模块包 1701 个模块、11 个 extra，含旧副本注入自检会失败；`check-modules-package.py` 放行最终包。实机 `/lib/modules/7.3.4-r254-audit-fixes` 中 GPU、相机、充电、Wi-Fi 均解析到包内规范路径。全新 rootfs 从公开底包安装仍未复验。 |
+| RC-08 | **唯一 release 构建、干净模块包与全新 rootfs 模块实装已验；首次启动未验** | `build-modules.sh` 显式打包树外模块并生成/校验随包 `modules.dep`、`modules.alias`，不再依赖主机搜索顺序；`build-kernel.sh` 设置 `CONFIG_LOCALVERSION=-r254-audit-fixes`、关闭 `LOCALVERSION_AUTO`。模块包 1701 个模块、11 个 extra，含旧副本注入自检会失败；`check-modules-package.py` 放行最终包。实机 `/lib/modules/7.3.4-r254-audit-fixes` 中 GPU、相机、充电、Wi-Fi 均解析到包内规范路径。全新 rootfs（公开底包）上经 `scripts/install-rootfs.sh --root /mnt/freshroot --modules ...` 实装并 `depmod` 通过（1701 条 `modules.dep`，含 `lvts_thermal.ko`、`extra/core/opd-sc8547a.ko`、`extra/gpu/opd_gpu_pwr.ko`）；完整首次启动未验。 |
 | RC-09 | **已修并改默认；实机桥验证通过** | `opdface.service`/`opdface-fprint.service` 默认不 enable；CLI/PAM 去除 `.secret` 口令存取并在启动时清理旧文件；D-Bus 桥的 Claim/验证/登记/删除绑定原连接，断线撤销并冻结异步请求。`pam_face selftest` 11/11、Python 编译检查通过；实机部署后确认旧 `.secret` 被清理、独占 Claim 被拒、其他连接 Release 被拒、原连接断开后可重新 Claim/Release。当前实机旧 enable 符号仍保留，公测安装包默认停用需另行确认。 |
 | RC-10 | **已修；实机钩子验证通过，完整睡醒待测** | 新增 `systemd-sleep` pre/post 钩子；旧 `opd-usb-sleep.service` 变兼容 no-op，文档改为钩子方案。实机部署钩子后执行 pre/post，UDC 按预期解绑并恢复；待连续两次完整睡醒及 ACM/UMS/Wi-Fi/图形恢复复测。 |
 | RC-11 | **发布边界已写清** | `docs/install.md` 明示解锁、关闭 AVB、无 Secure Boot/lockdown，救援 shell 不属于安全模型；未新增签名链，发行镜像仍必须区分开发救援模式。 |
 | RC-12 | **已编译；待独立实机验证与故障注入** | CAMSV 加入 kref 延续设备对象至 V4L2 最后释放，并在停流/启动错误路径以 `hw_stop` + 两次 reset 成功作为 DMA 隔离硬门槛；GPU GPUEB 注册失败补 PM domain 回滚；MT6375 温度区注册后改为 devm 注销。r254 模块编译通过；未验收相关回收路径或真机故障注入。 |
 | RC-13 | **依赖环已修并上机；矩阵未跑** | `opd-journal-persist.service` 删除与 `systemd-tmpfiles-setup.service` 的冲突排序，避免与 journald 成环；实机已启用，`/var/log/journal` 存在且 `system.journal`/`user-1001.journal` 已生成。硬复位/pstore/睡醒/充电/相机矩阵尚未完成。 |
-| RC-14 | **未纳入发布，仍开放** | 工作树平板 UX、wvkbd/uinput 授权与固定用户配置未打包成可复现发布件；`docs/install.md` 已注明默认用户假设。若不纳入本轮公测，发行说明必须明确不承诺这些功能。 |
+| RC-14 | **已修（2026-12-16 工作树）；待部署与冷启复验** | 平板 UX 已入覆盖层：Noctalia `opd-tablet` 插件与 `config.toml` 收录到 `rootfs/overlay/etc/opd/user-config/noctalia/`，由新脚本 `usr/local/bin/opd-seed-user-config` 在 `niri-session-delayed.sh` 中按当前登录用户 `$HOME` 补齐缺失配置/插件（不硬编码用户名，已存在则不覆盖，`--force` 才覆盖；原 `etc/tmpfiles.d/opd-user-config.conf` 已删除）。`opd-rootfix.sh` 每次启动把桌面账号加入专用 `uinput` 组（组不存在则创建），干净系统不装手写笔 OSK 也能写 `/dev/uinput`，规则仍只给 `root:uinput 0660` 并清 ACL。桌面用户名可由 `/etc/opd/desktop-user` 或 `OPD_DESKTOP_USER` 指定（默认 `mytianyi`），`opd-rootfix.sh`、`opd-firstboot-passwd`、`userspace/stylus/install.sh`（service/desktop 模板按真实 `$HOME` 重写）、`userspace/powerkey/install.sh` 均按此解析。wvkbd 3 个补丁与 `wvkbd-mobintl` 二进制已在 HEAD。待上机部署后冷启验证插件/OSK。 |
 | RC-15 | **已修并实机验收通过** | 唯一 release 干净模块包，显式树外列表，删除 `build/source` 链接，门禁检查按 ELF 名去重和随包索引。r254 在设备 a/b 两槽干净启动：`spmi_mtk_pmif`、PMIC/regulator、CONNSYS、`mt7921soc`、蓝牙、GPU/相机/充电/热区全部绑定规范路径，Wi-Fi 关联、DHCP `10.0.0.202`、SSH 正常。包 SHA256 `d1f08cc2904d06bb16c534cc20dc7982b4acbbdb11aac97531a536687d005c18`，干净 boot 镜像 SHA256 `4663ee06c7ff222d531cde973017529368beea28db2194dc30cf48757ed290b2`。 |
 | RC-16 | **已修并实机验收** | `opd-ota write` 用 `os.path.getsize()` 检查 `/dev/disk/by-partlabel/boot_b`；块设备 `stat.st_size` 为 0，导致真实设备上 OTA 直接拒绝写入。新增 `storage_size()`：普通文件读 `st_size`，块设备用 `blockdev --getsize64`（`rootfs/overlay/usr/local/sbin/opd-ota:83-98,542-544`）。离线测试覆盖该分支；实机 `opd-ota write` 写入并激活 b 成功。 |
 | RC-17 | **已修并实机验收** | `opd-gpu.service` 原先直接 `insmod` 固定路径；干净模块索引使 udev 自动加载 `opd_gpu_pwr` 后，服务再次 `insmod` 报 `File exists` 失败，阻塞槽位成功标记。改为先 `modprobe -q opd_gpu_pwr`，失败再回退旧路径 `insmod`（`rootfs/overlay/etc/systemd/system/opd-gpu.service:13`）。实机 a/b 冷启 GPU 服务均为 active，panthor 正常。 |
@@ -55,6 +55,7 @@
 - **证据：源码与文件属主实测。** `rootfs/README.md:39-43` 推荐从普通用户 checkout 用 `rsync -aHAX` 向远端根目录同步；归档模式会保留属主/组与目录属性。源 `rootfs/overlay/`、`etc/`、`usr/` 及 `opd-rootfix.sh` 在常规检出均由普通账户所有。远端存在可映射的普通账户时，照此部署可能让关键目录、unit/PAM 或 root 开机脚本变为普通用户可写；`initramfs/init:358-376` 以 root 执行该脚本。
 - **现场未发现该状态。** 本机 SSH 抽查 `/`、`/etc`、`/usr`、`/usr/local/sbin`、systemd unit 目录、rootfix、sudo PAM 文件均为 `root:root`；没有运行有风险的同步方式。
 - **关门条件：** 使用带明确 owner/group/mode 的安装包或受控 staging；不从 Git 工作树覆盖共享顶层目录属性。全新与升级安装都校验 root 执行链及 PAM/unit 不可由普通账户写入。
+- **2026-12-16 处理与复验：** 新增受控安装入口 `scripts/install-rootfs.sh` 与门禁 `scripts/check-rootfs-perms.py`：overlay 先在临时目录 staging（显式 `chown 0:0`、目录 0755、文件 0644、脚本保留执行位、符号链接原样），`tar --no-overwrite-dir` 写入目标根；`--fresh` 只在空目录解官方底包；`--modules` 同批解包并 `depmod`；离线启用 unit 后跑完整检查，任何失败非零退出。在平板全新 rootfs 与升级路径实装通过，篡改属主/组写/缺件/符号链接被替换/共享目录组写均被正确拒绝；仓库中两个缺执行位脚本（`rootfs/overlay/usr/local/bin/opd-wvkbd.sh`、`rootfs/overlay/usr/local/lib/opd/niri-session-delayed.sh`）已补。另记：检查器对现场 `/` 报 `opdface.py`、`opdface-fprint.py`、`cam-libcamera.sh` 缺执行位（设备上为 0644、脚本由 `python3`/`/bin/sh` 调用，实际可运行，但说明现场 overlay 有漂移、下次用安装脚本重部署即可归位）。
 
 ### RC-03 · SuperVOOC 默认授权缺失安全门，停泵失败路径未闭合
 
@@ -84,6 +85,7 @@
 - **RC-14 · 仅工作树：平板 UX 尚未纳入发布。** 现场有 `opd-tabletctl`、`opd-wvkbd.sh` 和新增背光规则，不代表 HEAD 可安装。`rootfs/overlay/etc/tmpfiles.d/opd-user-config.conf:3-12` 是固定用户/home 的配置种子；`userspace/wvkbd/README.md:15-17` 声称 active seat 可用，但 OSK 需写 `/dev/uinput`（`userspace/wvkbd/0001-opd-uinput-virtual-keyboard.patch:21-27,51-62`），既有 `rootfs/overlay/etc/udev/rules.d/99-uinput-perms.rules:4` 清 ACL，仅 `root:uinput 0660`，授权又依赖单独的 stylus 安装路径（`userspace/stylus/install.sh:34-41`）。若列入发行目标，打包会话、固定补丁/依赖、去掉固定用户假设；干净系统不装笔也要能用 OSK 提交英文和拼音，不用放宽为全局可写。否则本轮发行不承诺该工作树功能。
 
   > **2026-12-16 进展**：文档层面已将当前桌面栈统一为 niri-tablet + Noctalia（新增 `docs/desktop.md`，同步 `README.md`、`docs/status.md`、`docs/install.md`、`rootfs/README.md` 与 `docs/sensors.md`）；RC-14 的剩余功能项（纳入发布打包、wvkbd 补丁与二进制提交、去固定用户、干净系统 uinput 授权）仍开放，归入第二阶段。
+  > **2026-12-16 第二阶段修复**：配置种子改为按登录用户 `$HOME` 布置的 `opd-seed-user-config`（`niri-session-delayed.sh` 在 niri 启动前调用），删除硬编码 `mytianyi` 的 `tmpfiles.d/opd-user-config.conf`；Noctalia `opd-tablet` 插件及 `config.toml` 收入 `etc/opd/user-config/noctalia/`；`opd-rootfix.sh` 自动把桌面账号加入专用 `uinput` 组，OSK 不再依赖手写笔安装路径；`userspace/stylus/install.sh` 与 `powerkey/install.sh` 解析 `OPD_DESKTOP_USER` → `/etc/opd/desktop-user` → `mytianyi`，模板路径按真实 `$HOME` 重写。仍待在设备上部署并复验冷启后插件与 OSK。
 
 ## 5. 已通过、未复测、以及收敛顺序
 
@@ -157,11 +159,11 @@
 
 **仍未达公开安装标准的项目：**
 
-1. 仍未生成/上传冻结公开候选包与匿名下载链；`make check-release` 的本地清单缺件/不一致问题未清零，必须重新冻结整套产物、更新索引和安装文档中的旧哈希/版本说明。
-2. 未在全新 rootfs 上用公开底包按文档完整安装复验；已验收的是从实机 r252 rootfs 升级并换 boot/模块树。
+1. ~~仍未生成/上传冻结公开候选包与匿名下载链；`make check-release` 的本地清单缺件/不一致问题未清零~~ **2026-12-16 已关闭：** r254 冻结清单与 5 个产物经空 staging 发布门通过，并已上传 GitHub Releases 预发布（tag `r254-audit-fixes`）；发布文档旧哈希/版本说明同步更新。
+2. ~~未在全新 rootfs 上用公开底包按文档完整安装复验~~ **基础安装已复验（2026-12-16）：** 在平板对官方 `ArchLinuxARM-aarch64-latest.tar.gz` 解出的全新 rootfs 用 `scripts/install-rootfs.sh --fresh` 安装 overlay（权限门禁 `OK (118 dirs, 741 files)`，23 个 unit 离线 enable），再用 `--modules` 实装 r254 模块包并 `depmod`；升级重跑、篡改检测/拒绝与修复均已实测。**未完成部分：** chroot 内安装桌面包（niri 等）后的首次启动整链路。另：2026-12-16 已在现有实机冷启验证 greeter → `niri.desktop` → `niri-session-delayed.sh` → niri 会话整链路（`wait-boot-25.sh` 使 greetd 等到启动后 25 s，`niri.service` active、DSI-1 输出存在）。
 3. `opd-ota` 未验证目标槽写坏、掉电中断、tries 耗尽后自动回退，以及 `rollback` 的故障分支；自动成功仅走健康 timer 的正常路径。
 4. 快充仍只验证保守默认降级；未跑多适配器/异常适配器、热态/低温、温升和故障注入矩阵，握手周期 stall 日志仍在；电池温度缺口未关闭。
 5. 未做真正 suspend/resume 循环、硬复位/pstore 跨复位保留、显示/触控/音频/摄像头实时取流等完整硬件矩阵；DTB 与 UEFI 的 OTA 边界仅用同版镜像验证，未测跨版本升级。
 6. 发布文档中历史 r220 回滚警告仍需随最终公开包重新审校；本轮没有提交 Git，最终发布前需按项目规范生成提交。
 
-**结论。** 本机开发候选的启动、模块、Wi-Fi/蓝牙、GPU、相机、普通充电、双槽 OTA 写入/切换/自动成功/回滚路径已从“未验”提升为实机通过；公开可安装版本仍因冻结包、全新安装和故障矩阵缺失保持 **NO-GO**。
+**结论。** 本机开发候选的启动、模块、Wi-Fi/蓝牙、GPU、相机、普通充电、双槽 OTA 写入/切换/自动成功/回滚路径已从“未验”提升为实机通过；冻结候选包已预发布；公开可安装版本仍因桌面首次启动与故障矩阵缺失保持 **NO-GO**（全新 rootfs 基础安装与权限门禁已实机复验）。

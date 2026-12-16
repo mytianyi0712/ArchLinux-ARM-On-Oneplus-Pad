@@ -14,6 +14,11 @@ up=$(cut -d" " -f1 /proc/uptime 2>/dev/null || echo 99)
 up=${up%%.*}
 [ "$up" -lt 25 ] && sleep $((25 - up))
 unset MANAGERPID SYSTEMD_EXEC_PID WAYLAND_DISPLAY
+# Seed missing per-user desktop config (niri, fcitx5 pinyin, opd state,
+# Noctalia config and the opd-tablet plugin) into this session's $HOME before
+# niri starts anything; existing files are left alone.  No username is baked
+# into the seed: it follows whichever account greetd logged in.
+/usr/local/bin/opd-seed-user-config
 i=1
 while [ $i -le 15 ]; do
 	echo "attempt $i $(date -Is)"

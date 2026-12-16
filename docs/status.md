@@ -6,7 +6,7 @@
 > 新 UEFI `opd.boot_slot=a/b`、`opd-ota write` A→B 自动成功与手动回滚、Wi-Fi/蓝牙/GPU/相机/充电/热区验收。
 > 模块与内核现在使用唯一 `kernelrelease`，换 Image 必须同批解包 `modules-7.3.4-r254-audit-fixes.tar`
 > 并 `depmod 7.3.4-r254-audit-fixes`；不要混用旧 `7.3.4` 目录。r252 仍是可用回退（`2d0c5fb3…`）。
-> 公开可安装版本仍为 **NO-GO**：冻结公开包、全新 rootfs 安装与故障注入矩阵尚未完成，见
+> 公开可安装版本仍为 **NO-GO**：冻结候选包已预发布，全新 rootfs 基础安装与权限门禁已复验（`scripts/install-rootfs.sh`），但桌面首次启动与故障注入矩阵尚未完成，见
 > [`release-audit-2026-12-15.md`](release-audit-2026-12-15.md)。
 
 本文档记录当前验收基线（**r254-audit-fixes**，2026-12-16：Linux 7.3.4 + r254 审计修复内核与树外模块

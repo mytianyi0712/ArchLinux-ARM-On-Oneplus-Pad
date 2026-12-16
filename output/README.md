@@ -10,7 +10,7 @@
 开发候选 `r254-audit-fixes` 基于 Linux 7.3.4，修复发布审计 RC-01～RC-19 的可发布范围项，并把
 内核/树外模块统一到唯一 `kernelrelease` `7.3.4-r254-audit-fixes`。2026-12-16 已在设备 a/b 双槽冷启，
 验证新 UEFI `opd.boot_slot=a/b`、`opd-ota write` A→B 自动成功与手动回滚，以及 Wi-Fi/蓝牙/GPU/相机/
-充电/热区；公开可安装版本仍为 **NO-GO**（冻结公开包、全新 rootfs 安装和故障矩阵未完成，见
+充电/热区；冻结候选包与清单已通过空 staging 发布门并在 GitHub 预发布；全新 rootfs 基础安装与权限门禁已复验（`scripts/install-rootfs.sh`/`scripts/check-rootfs-perms.py`），公开可安装版本仍为 **NO-GO**（桌面首次启动和故障矩阵未完成，见
 `../docs/release-audit-2026-12-15.md`）。
 
 | 项 | 文件 | SHA256 |

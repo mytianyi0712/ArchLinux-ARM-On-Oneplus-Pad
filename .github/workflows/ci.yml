@@ -59,8 +59,17 @@ jobs:
       - uses: actions/checkout@v4
       - name: checksum inventory
         run: ./scripts/check-sums.sh --strict
+      - name: release manifest
+        run: ./scripts/check-release.py --manifest release/r254-audit-fixes.json --manifest-only
       - name: patch series
         run: ./scripts/check-patches.sh
+      - name: rootfs overlay install and permission gate
+        run: |
+          set -e
+          rm -rf build/rootfs-check
+          mkdir -p build/rootfs-check
+          sudo ./scripts/install-rootfs.sh --root build/rootfs-check --no-enable
+          ./scripts/check-rootfs-perms.py --root build/rootfs-check --overlay rootfs/overlay
 
   pam_face:
     runs-on: ubuntu-latest

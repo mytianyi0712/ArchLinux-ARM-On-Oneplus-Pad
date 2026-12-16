@@ -12,9 +12,11 @@ Floating on-screen keyboard for the tablet UI. Upstream:
   focused client, bypassing the compositor input-method grab, so fcitx5 never
   saw on-screen-keyboard keys. A uinput device goes through libinput like a
   real keyboard and reaches fcitx5; pinyin then commits through text-input-v3.
-  The keymap upload calls are compiled out. The OPD2407 image ships a
-  `uinput` udev/tag rule granting the active seat user access to
-  `/dev/uinput`.
+  The keymap upload calls are compiled out. On OPD2407 `/dev/uinput` is
+  `root:uinput 0660` (`rootfs/overlay/etc/udev/rules.d/99-uinput-perms.rules`
+  clears ACLs); `opd-rootfix.sh` adds the desktop account to the dedicated
+  `uinput` group on every boot, so the on-screen keyboard works on a clean
+  install without running the stylus installer first.
 
 - `0002-opd-hide-idle-gamepad-focus.patch`: do not paint the gamepad focus ring
   on one key (upstream defaults focus to index 20, i.e. `d`) when `--gamepad` is
@@ -49,7 +51,7 @@ changes.
 ## Input method notes
 
 - `fcitx5` + `fcitx5-chinese-addons` provide pinyin. Config in
-  `rootfs/overlay/home/mytianyi/.config/fcitx5/` selects `pinyin` by default
+  `rootfs/overlay/etc/opd/user-config/fcitx5/` selects `pinyin` by default
   and uses `Tools` as an alternate trigger (the physical keyboard's
   `Super+Space` is also a niri binding, so the wvkbd `中/英` key emits `Tools`).
 - GTK3 input in Wayland needs `/usr/lib/gtk-3.0/3.0.0/immodules.cache`. It is

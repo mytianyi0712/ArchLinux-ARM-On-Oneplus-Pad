@@ -14,17 +14,20 @@ rootfs/overlay/
 ├── etc/udev/rules.d/          seat、uinput 权限、UFS LUN 识别、DMA heap 规则
 ├── etc/sysctl.d/              Wi-Fi DMA 窗口、网络调优与 zram swap 参数
 ├── etc/xdg/autostart/         会话级默认策略（首次登录 60 Hz）
+├── etc/greetd/config.toml     greetd 默认会话（noctalia-greeter-session -- --session niri，user=greeter）
+├── etc/systemd/system/greetd.service.d/10-opd-boot-delay.conf  greetd 启动前 wait-boot-25.sh
+├── usr/share/wayland-sessions/niri.desktop  会话定义（Exec=/usr/local/lib/opd/niri-session-delayed.sh）
 ├── etc/ssh/sshd_config.d/     sshd 加固（仅密钥登录）
 ├── etc/environment            PAM 登录会话环境（含 LIBVA_DRIVER_NAME=v4l2）
 ├── etc/environment.d/         systemd 用户单元的 VA-API 驱动选择
 ├── etc/chromium-flags.conf    Chromium 的 Wayland/输入法/VCP 硬解 feature flags
 ├── etc/pam.d/                 sudo 与登录/锁屏的前摄人脸接线（kde-face/plasmalogin 为旧 KDE 栈，当前 greetd/login 需手动接线）
 ├── etc/dbus-1/system.d/       net.reactivated.Fprint（人脸冒充指纹）总线策略
-├── etc/opd/user-config/       会话默认用户配置（niri、fcitx5 拼音、opd 状态）；由 tmpfiles.d/opd-user-config.conf 首次登录前布置到 /home/mytianyi/.config（当前硬编码 mytianyi，见已知缺口）
-├── etc/tmpfiles.d/opd-user-config.conf  仅补齐缺失的用户配置，不覆盖已有文件
+├── etc/opd/user-config/       会话默认用户配置种子（niri、fcitx5 拼音、opd 状态、noctalia/config.toml 及其 plugins/opd-tablet）；会话启动时由 usr/local/bin/opd-seed-user-config 按当前登录用户的 $HOME 补齐缺失文件，不覆盖已有文件（--force 才覆盖），不含用户名
+├── etc/opd/user-config/noctalia/plugins/opd-tablet/  Noctalia 平板控制面板插件（布置到 ~/.local/share/noctalia/plugins/opd-tablet）
 ├── usr/lib/gtk-3.0/3.0.0/immodules.cache  GTK3 输入法模块缓存（gtk-query-immodules-3.0 --update-cache 生成，缺失会导致 GTK3/Waterfox 无法使用 fcitx 拼音）
-├── usr/local/bin/             niri/桌面脚本（niri-osk.sh、opd-wvkbd.sh、opd-rotate、opd-autobright、opd-tabletctl、opd-display-refresh、waterfox 包装）与已构建的屏幕键盘 wvkbd-{mobintl,deskintl}
-├── usr/local/lib/opd/         niri-session-delayed.sh（greeter 启动会话延迟/重试脚本）
+├── usr/local/bin/             niri/桌面脚本（niri-osk.sh、opd-wvkbd.sh、opd-seed-user-config、opd-rotate、opd-autobright、opd-tabletctl、opd-display-refresh、waterfox 包装）与已构建的屏幕键盘 wvkbd-{mobintl,deskintl}
+├── usr/local/lib/opd/         niri-session-delayed.sh 与 wait-boot-25.sh（greeter 启动会话延迟/重试脚本）
 ├── usr/lib/opdface/           人脸认证引擎、fprintd 兼容层与模型下载脚本
 ├── usr/local/sbin/            硬件初始化、GPU/Wi-Fi/蓝牙守护与自检脚本
 └── root/                      启动整机自检（opd-boot-check.sh）与相机脚本
@@ -37,20 +40,31 @@ rootfs/overlay/
 
 ## 部署方式
 
-在目标设备上同步覆盖层并重载 systemd 配置（同步前建议先备份设备上原有的对应文件）。仓库工作树不可信为 root 属主，必须像下面这样显式强制 root 属主并去掉组/其他写权限，保留脚本执行位：
+在目标设备上用 `scripts/install-rootfs.sh`（root 运行）部署覆盖层（同步前建议先备份设备上原有的对应文件）。仓库工作树不可信为 root 属主，脚本不会把工作树属主带进目标根：它把 `rootfs/overlay/` 复制到临时 staging（目录 `0755`、文件 `0644`、脚本按源保留执行位、符号链接原样如指向 `/dev/null` 的 `opd-serial.service`，显式 `chown 0:0`），再以 `tar --no-overwrite-dir` 写入目标根，不覆盖 `/etc`、`/usr` 等共享顶层目录的属主与属性；随后离线 `systemctl --root ... enable` 下列 unit，并用 `scripts/check-rootfs-perms.py` 校验目录/文件属主、组/其他写权限、overlay 文件与符号链接类型齐全、unit `Exec*` 可执行，任一项失败即非零退出。不要用 `rsync -aHAX` 或不带 `--no-overwrite-dir` 的方式从工作树直接覆盖，否则会把目录和 PAM/unit 文件一起保留为普通用户可写。
 
 ```bash
-sudo rsync -rlt --chown=root:root --chmod=Dgo-w,Fgo-w \
-  rootfs/overlay/ root@<tablet-ip>:/
-ssh root@<tablet-ip> 'systemctl daemon-reload && systemctl enable --now \
-  opd-journal-persist.service opd-health.service opd-crash-report.service \
-  opd-zram.service opd-wifi.service opd-wifi-doctor.service \
-  opd-wifi-rollback.service opd-camera.service opd-thermal.service \
-  opd-sched.service opd-gpu.service opd-gpu-display-env.service \
-  opd-touch-bringup.service bt-boot-check.service wifi-boot-diag.service \
-  opd-charger.service opd-dock-role.service opd-xhci-role.service \
-  opd-vcp.service opd-set-kpoc-flag.service opd-kill-serial-shell.service \
-  opd-slot-successful.timer opd-slot-successful.service'
+# 已有系统升级 / 实机
+sudo ./scripts/install-rootfs.sh --root /
+# 同时解包唯一 release 的模块包并 depmod
+sudo ./scripts/install-rootfs.sh --root / --modules output/modules/install/modules-$(uname -r).tar
+# 全新 rootfs（目标挂载目录须为空）
+sudo ./scripts/install-rootfs.sh --root /mnt --fresh /path/to/ArchLinuxARM-aarch64-latest.tar.gz
+# 只检查不写入（普通用户可用）
+./scripts/install-rootfs.sh --root / --check-only
+ssh root@<tablet-ip> 'systemctl daemon-reload'
+```
+
+脚本默认启用的 23 个 unit（`--no-enable` 可跳过）：
+
+```
+opd-journal-persist.service opd-health.service opd-crash-report.service
+opd-zram.service opd-wifi.service opd-wifi-doctor.service
+opd-wifi-rollback.service opd-camera.service opd-thermal.service
+opd-sched.service opd-gpu.service opd-gpu-display-env.service
+opd-touch-bringup.service bt-boot-check.service wifi-boot-diag.service
+opd-charger.service opd-dock-role.service opd-xhci-role.service
+opd-vcp.service opd-set-kpoc-flag.service opd-kill-serial-shell.service
+opd-slot-successful.timer opd-slot-successful.service
 ```
 
 `opdface.service` 与 `opdface-fprint.service` 默认**不启用**，仅需人脸时按 `docs/face-unlock.md` 手动启用。`opd-drm-perm.service` 与 `opd-seat-fix.service` 由 `opd-rootfix.sh` 生成并直接写入 `graphical.target.wants`，不需要手工 enable。**不要** enable `opd-power.service`、`opd-keys.service`、`opd-touch.service`（早期 GNOME 时代遗留，脚本已移除）与 `opd-wifi-capture.service`（仅调试采集，需 `/etc/opd-wifi-capture.campaign` 才运行）。`opd-powerkey.service` 由 `userspace/powerkey/install.sh` 单独安装并 enable。

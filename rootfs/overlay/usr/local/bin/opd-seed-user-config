@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Seed the OPD2407 desktop user's config from /etc/opd/user-config.
+
+Runs as the desktop user at session start (niri-session-delayed.sh, before
+niri launches noctalia/fcitx5) so nothing here needs a hardcoded username or
+home directory: the files land under the current $HOME.  Missing files are
+copied from the system seed; existing files are left alone unless --force is
+given (so user edits survive upgrades).  No-op when the seed directory is
+absent (a rootfs without the overlay, e.g. a chroot before deploy).
+
+Seed layout (/etc/opd/user-config):
+  niri/config.kdl niri/gestures.kdl   -> ~/.config/niri/
+  fcitx5/config fcitx5/profile        -> ~/.config/fcitx5/   (profile 0600)
+  opd/{scale,autobright,rotation_mode}-> ~/.config/opd/
+  noctalia/config.toml                -> ~/.config/noctalia/
+  noctalia/plugins/<id>/*             -> ~/.local/share/noctalia/plugins/<id>/
+"""
+import os
+import shutil
+import sys
+
+SRC = os.environ.get("OPD_SEED_SRC", "/etc/opd/user-config")
+FORCE = False
+
+
+def copy_tree(src_dir, dst_dir, dirmode, skip_dirs=()):
+    """Copy files recursively, creating missing parent dirs; returns count."""
+    copied = 0
+    for root, dirs, files in os.walk(src_dir):
+        if root == src_dir:
+            dirs[:] = [d for d in dirs if d not in skip_dirs]
+        dst_root = os.path.join(dst_dir, os.path.relpath(root, src_dir))
+        try:
+            os.makedirs(dst_root, mode=dirmode, exist_ok=True)
+        except OSError as exc:
+            print(f"opd-seed-user-config: {dst_root}: {exc}", file=sys.stderr)
+            continue
+        for name in files:
+            if name.endswith(".example"):
+                continue
+            src = os.path.join(root, name)
+            dst = os.path.join(dst_root, name)
+            if os.path.lexists(dst) and not FORCE:
+                continue
+            rel = os.path.relpath(src, SRC)
+            mode = 0o600 if rel == "fcitx5/profile" else 0o644
+            try:
+                tmp = dst + ".opd-seed.tmp"
+                shutil.copyfile(src, tmp)
+                os.chmod(tmp, mode)
+                os.replace(tmp, dst)
+                copied += 1
+            except OSError as exc:
+                print(f"opd-seed-user-config: {dst}: {exc}", file=sys.stderr)
+    return copied
+
+
+def main(argv):
+    global FORCE
+    FORCE = "--force" in argv
+    if not os.path.isdir(SRC):
+        return 0
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    # (seed dir, destination, dir mode, subdirs handled elsewhere)
+    trees = (
+        ("niri", ".config/niri", 0o755, ()),
+        ("fcitx5", ".config/fcitx5", 0o700, ()),
+        ("opd", ".config/opd", 0o755, ()),
+        ("noctalia", ".config/noctalia", 0o755, ("plugins",)),
+        ("noctalia/plugins", ".local/share/noctalia/plugins", 0o755, ()),
+    )
+    for sub, dst_rel, dirmode, skip in trees:
+        src_dir = os.path.join(SRC, sub)
+        if os.path.isdir(src_dir):
+            copy_tree(src_dir, os.path.join(home, dst_rel), dirmode, skip)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

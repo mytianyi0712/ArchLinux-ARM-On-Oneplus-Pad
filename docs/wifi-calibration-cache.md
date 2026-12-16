@@ -123,9 +123,9 @@ struct mt7921_soc_cal_cache {
 ./scripts/build-kernel.sh /path/to/linux-7.3.4
 ./scripts/build-modules.sh /path/to/linux-7.3.4
 
-# 2. 同步 rootfs 覆盖层并重载 systemd
-sudo rsync -aHAX rootfs/overlay/ root@<tablet-ip>:/
-ssh root@<tablet-ip> 'systemctl daemon-reload && systemctl enable --now opd-wifi-doctor.service'
+# 2. 部署 rootfs 覆盖层并离线启用/校验 unit（目标根为 / 时在本机；也可 scp 后在设备上跑）
+sudo ./scripts/install-rootfs.sh --root /
+ssh root@<tablet-ip> 'systemctl daemon-reload'
 ```
 
 首次启动没有缓存，驱动会强制校准；健康连接（IPv4 且 RSSI > -75 dBm）后医生保存缓存。后续启动应看到：

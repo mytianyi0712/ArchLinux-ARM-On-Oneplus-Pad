@@ -4,7 +4,11 @@
 set -e
 
 APP_DIR=$(cd "$(dirname "$0")" && pwd)
-DESKTOP_USER=${OPD_DESKTOP_USER:-mytianyi}
+DESKTOP_USER="${OPD_DESKTOP_USER:-}"
+if [ -z "$DESKTOP_USER" ] && [ -r /etc/opd/desktop-user ]; then
+    DESKTOP_USER=$(head -n1 /etc/opd/desktop-user | tr -d '[:space:]')
+fi
+[ -n "$DESKTOP_USER" ] || DESKTOP_USER=mytianyi
 
 echo "== modprobe: report the power key as KEY_WAKEUP"
 install -D -m 644 "$APP_DIR/modprobe-mtk-spmi-keys.conf" \

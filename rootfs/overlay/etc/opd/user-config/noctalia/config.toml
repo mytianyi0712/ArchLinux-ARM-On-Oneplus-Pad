@@ -1,0 +1,21 @@
+# OPD2407 Noctalia user config: tablet shortcuts on Control Center Home.
+[control_center]
+show_shortcut_labels = true
+
+[[control_center.shortcuts]]
+type = "wifi"
+
+[[control_center.shortcuts]]
+type = "bluetooth"
+
+[[control_center.shortcuts]]
+type = "opd/tablet:control"
+
+[[control_center.shortcuts]]
+type = "opd/tablet:rotate"
+
+[[control_center.shortcuts]]
+type = "opd/tablet:osk"
+
+[[control_center.shortcuts]]
+type = "opd/tablet:autobright"

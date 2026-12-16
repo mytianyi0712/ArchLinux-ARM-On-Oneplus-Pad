@@ -188,27 +188,50 @@ rm -f /etc/systemd/system/multi-user.target.wants/opd-serial.service \
 # on a fresh install the account has no usable password until that happens,
 # which is the intended fail-closed state (SSH key login still works if a key
 # is provisioned through the normal Arch flow).
-if ! grep -q '^mytianyi:' /etc/passwd; then
-  if useradd -m -G wheel,video,audio,input,render -s /bin/bash mytianyi; then
+#
+# The account name defaults to mytianyi (what the docs use) and is not yanked
+# into this script from the outside: put the wanted name on one line in
+# /etc/opd/desktop-user (or export OPD_DESKTOP_USER) to use another account.
+OPD_USER="${OPD_DESKTOP_USER:-}"
+if [ -z "$OPD_USER" ] && [ -r /etc/opd/desktop-user ]; then
+  OPD_USER=$(head -n1 /etc/opd/desktop-user | tr -d '[:space:]')
+fi
+[ -n "$OPD_USER" ] || OPD_USER=mytianyi
+OPD_USER_HOME=$(getent passwd "$OPD_USER" 2>/dev/null | cut -d: -f6)
+[ -n "$OPD_USER_HOME" ] || OPD_USER_HOME="/home/$OPD_USER"
+if ! grep -q "^$OPD_USER:" /etc/passwd; then
+  if useradd -m -G wheel,video,audio,input,render -s /bin/bash "$OPD_USER"; then
     # Lock the password field explicitly: `useradd` without -p leaves "!" on
     # most setups, but do not rely on the distro default.
-    usermod -p '!' mytianyi 2>/dev/null || true
-    say "created mytianyi (password locked; set it with 'passwd mytianyi')"
-    if ! grep -qs '^mytianyi:' /etc/shadow; then
-      echo 'mytianyi:!:::::::' >> /etc/shadow
+    usermod -p '!' "$OPD_USER" 2>/dev/null || true
+    say "created $OPD_USER (password locked; set it with 'passwd $OPD_USER')"
+    if ! grep -qs "^$OPD_USER:" /etc/shadow; then
+      echo "$OPD_USER:!:::::::" >> /etc/shadow
     fi
   fi
+fi
+# The on-screen keyboard injects keys through /dev/uinput (wvkbd-uinput, see
+# userspace/wvkbd/README.md), which is root:uinput 0660 by 99-uinput-perms.rules.
+# Granting the desktop account membership here makes OSK work on a clean
+# install without running the stylus installer first; the group stays
+# dedicated (not the generic "input" group), so no other local account gets
+# keystroke injection.
+if ! getent group uinput >/dev/null 2>&1; then
+  groupadd --system uinput || true
+fi
+if id "$OPD_USER" >/dev/null 2>&1; then
+  usermod -aG uinput "$OPD_USER" 2>/dev/null || true
 fi
 # Only take ownership of files that are still root-owned, so re-running the
 # fixup cannot hand a user's own chown'd tree back to uid 1001.  Derive the
 # uid/gid from the account instead of hard-coding 1001: the audit found the
 # literal 1001:1001 here, and a distro or a re-created account can use another
 # id, which would leave the home directory owned by the wrong user.
-U_UID=$(id -u mytianyi 2>/dev/null || true)
-U_GID=$(id -g mytianyi 2>/dev/null || true)
-if [ -d /home/mytianyi ] && [ -n "$U_UID" ] && [ -n "$U_GID" ]; then
-  chown -R --from=0:0 "$U_UID:$U_GID" /home/mytianyi 2>/dev/null || true
-  chmod 700 /home/mytianyi 2>/dev/null || true
+U_UID=$(id -u "$OPD_USER" 2>/dev/null || true)
+U_GID=$(id -g "$OPD_USER" 2>/dev/null || true)
+if [ -d "$OPD_USER_HOME" ] && [ -n "$U_UID" ] && [ -n "$U_GID" ]; then
+  chown -R --from=0:0 "$U_UID:$U_GID" "$OPD_USER_HOME" 2>/dev/null || true
+  chmod 700 "$OPD_USER_HOME" 2>/dev/null || true
 fi
 mkdir -p /etc/sudoers.d
 # wheel keeps full sudo, but the group now contains exactly one account whose
@@ -227,17 +250,21 @@ cat > /usr/local/sbin/opd-firstboot-passwd <<'EOF'
 # Set the desktop account password.  Run from the local console after logging
 # in as root, or over SSH with a provisioned key.
 set -e
-user="${1:-mytianyi}"
+user="${1:-}"
+if [ -z "$user" ] && [ -r /etc/opd/desktop-user ]; then
+  user=$(head -n1 /etc/opd/desktop-user | tr -d '[:space:]')
+fi
+[ -n "$user" ] || user=mytianyi
 id "$user" >/dev/null 2>&1 || { echo "no such user: $user" >&2; exit 2; }
 exec passwd "$user"
 EOF
 chmod 755 /usr/local/sbin/opd-firstboot-passwd
-if awk -F: '$1=="mytianyi"{print $2}' /etc/shadow 2>/dev/null | grep -q '^!'; then
-  cat > /etc/issue <<'EOI'
+if awk -F: -v u="$OPD_USER" '$1==u{print $2}' /etc/shadow 2>/dev/null | grep -q '^!'; then
+  cat > /etc/issue <<EOI
 
-OPD2407: the desktop account "mytianyi" has no password yet.
+OPD2407: the desktop account "$OPD_USER" has no password yet.
          Log in as root on this console and run:  opd-firstboot-passwd
-         (then reboot or log in graphically as "mytianyi").
+         (then reboot or log in graphically as "$OPD_USER").
 
 EOI
 else

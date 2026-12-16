@@ -84,7 +84,7 @@ while IFS= read -r -d '' f; do
     fi
 done < <(find "$OUT" -type f \
     \( -name '*.dtb' -o -name '*.img' -o -name '*.ko' -o -name '*.cpio' \
-       -o -path "$OUT/kernel/*" \) -print0 2>/dev/null)
+       -o -name '*.fd' -o -path "$OUT/kernel/*" \) -print0 2>/dev/null)
 
 if [ "$release" = 1 ] && [ "$missing" -gt 0 ]; then
     printf 'check-sums: release gate requires all manifest entries present (%d missing)\n' "$missing"

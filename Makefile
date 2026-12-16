@@ -5,10 +5,13 @@ KDIR ?= ../linux-7.3.4
 JOBS ?= 12
 # Release tag used to name output/dtb/opd2407-<RELEASE>.dtb (scripts/release.txt).
 RELEASE ?= $(shell cat scripts/release.txt 2>/dev/null || echo r221)
+# Frozen candidate manifest (release/$(RELEASE).json) and staging directory.
+MANIFEST ?= release/$(RELEASE).json
+STAGING ?=
 # A pristine 7.3.4 tree for `make check-patches TREE=...` (clean-tree replay).
 TREE ?=
 
-.PHONY: help kernel modules initramfs dtb boot sums check check-release check-package check-package-selftest check-patches check-units selftest clean-output
+.PHONY: help kernel modules initramfs dtb boot sums check check-release freeze-release check-package check-package-selftest check-patches check-units check-rootfs selftest clean-output
 
 help:
 	@echo "make kernel   KDIR=/path/to/linux-7.3.4 [RELEASE=r221]   build Image + DTB + initramfs"
@@ -19,9 +22,12 @@ help:
 	@echo "make sums                                               refresh SHA256SUMS for built artifacts"
 	@echo "make check                                              source checks (may have no artifacts)"
 	@echo "make check-release                                      require every manifest artifact to verify"
+	@echo "make check-release STAGING=/path/to/dir                 verify a frozen candidate staging (check-release.py)"
+	@echo "make freeze-release STAGING=/path/to/empty-dir          copy manifest artifacts from output/ into a staging"
 	@echo "make check-package                                      validate modules-7.3.4-$(RELEASE).tar clean release tree"
 	@echo "make check-package-selftest                             run package gate plus stale Wi-Fi PMIF injection tests"
 	@echo "make check-patches [TREE=/path/to/clean-7.3.4]          validate patch series"
+	@echo "make check-rootfs                                       install overlay into build/rootfs-check (needs sudo) and run the ownership/permission gate"
 	@echo "make clean-output                                       remove built kernel/modules"
 
 kernel:
@@ -62,10 +68,19 @@ check: check-patches
 	./scripts/update-sums.sh --verify \
 	    "kernel/Image" "dtb/opd2407-$(RELEASE).dtb" modules/thermal/lvts_thermal.ko
 
-check-release: check-patches check-package
-	./scripts/check-sums.sh --release
-	./scripts/update-sums.sh --verify \
-	    "kernel/Image" "dtb/opd2407-$(RELEASE).dtb" modules/thermal/lvts_thermal.ko
+check-release: check-patches
+	@if [ -n "$(STAGING)" ]; then \
+	    ./scripts/check-release.py --manifest "$(MANIFEST)" --staging "$(STAGING)"; \
+	else \
+	    $(MAKE) check-package; \
+	    ./scripts/check-sums.sh --release; \
+	    ./scripts/update-sums.sh --verify \
+	        "kernel/Image" "dtb/opd2407-$(RELEASE).dtb" modules/thermal/lvts_thermal.ko; \
+	fi
+
+freeze-release:
+	@test -n "$(STAGING)" || { echo "usage: make freeze-release STAGING=/path/to/empty-dir [MANIFEST=release/$(RELEASE).json]" >&2; exit 2; }
+	./scripts/freeze-release.py --manifest "$(MANIFEST)" --staging "$(STAGING)"
 
 check-package:
 	./scripts/check-modules-package.py \
@@ -82,6 +97,12 @@ check-patches:
 
 check-units:
 	./scripts/check-units.py
+
+check-rootfs:
+	rm -rf build/rootfs-check
+	mkdir -p build/rootfs-check
+	sudo ./scripts/install-rootfs.sh --root build/rootfs-check --no-enable
+	./scripts/check-rootfs-perms.py --root build/rootfs-check --overlay rootfs/overlay
 
 # PAM 模块的解析自测：不碰设备，任何主机都能跑
 selftest:

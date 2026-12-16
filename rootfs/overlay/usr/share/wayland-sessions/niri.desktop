@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Niri
+Comment=A scrollable-tiling Wayland compositor
+Exec=/usr/local/lib/opd/niri-session-delayed.sh
+Type=Application
+DesktopNames=niri

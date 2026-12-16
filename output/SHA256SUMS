@@ -30,6 +30,7 @@ ab7acce55442a5d9e86be71ac99c53975dae745f052ca74c0b26dc4060689fd6  ./images/Image
 2f1370ced328d815d5fc894e5f3dce534d3b1519b1658c8a1a3b477d8ed79af0  ./images/SILICIUM_UEFI-opd2407-r247-builddate.fd
 a3a538b09a6a02608fe68ad4be84e557b1efc6d7be0b398eb5aff840b17b4afd  ./images/SILICIUM_UEFI-opd2407-r248-type32.fd
 54dad5331f89fd29c304ac887e82212b0aa0c541ea13b107581c5e58621e5614  ./images/SILICIUM_UEFI-opd2407-r249-auditround3.fd
+76a9d81e61162a2e51a36b55d3bb0ccbe238b1ad13a8922d1b3531398f16a4d5  ./images/SILICIUM_UEFI-opd2407-r254-audit-fixes.fd
 4c7851d06a1c7c4bd68a941474d43d5e43390b27bf47ad0fad7c99fce1901db9  ./images/boot-r224-audit-a.img
 7d67278572b5a84458989520db23483901d270f663ed6db92ade6388ff4b9567  ./images/boot-r224-audit.img
 0e2a1de96a7ea184131947638c68c2a933015c4627c22fca8a3065e164501af7  ./images/boot-r228-f3.img

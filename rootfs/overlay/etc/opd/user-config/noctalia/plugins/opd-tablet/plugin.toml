@@ -1,0 +1,35 @@
+id = "opd/tablet"
+name = "OPD 平板控制"
+version = "1.0.0"
+plugin_api = 60
+author = "opd"
+license = "MIT"
+icon = "device-tablet"
+description = "OPD2407 平板专属控制：自动旋转、刷新率、屏幕键盘、自动亮度"
+tags = ["tablet", "niri", "opd"]
+dependencies = ["niri", "brightnessctl", "wvkbd-mobintl", "monitor-sensor"]
+
+[[shortcut]]
+id = "control"
+entry = "shortcut_control.luau"
+
+[[shortcut]]
+id = "rotate"
+entry = "shortcut_rotate.luau"
+
+[[shortcut]]
+id = "osk"
+entry = "shortcut_osk.luau"
+
+[[shortcut]]
+id = "autobright"
+entry = "shortcut_autobright.luau"
+
+[[panel]]
+id = "tablet"
+entry = "panel.luau"
+width = 480
+height = "content"
+max_height = 780
+placement = "floating"
+position = "center"

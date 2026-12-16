@@ -1,6 +1,6 @@
 # 安装、刷写与回滚
 
-> **发布状态（2026-12-16）**：开发候选 `r254-audit-fixes` 已在本机 a/b 双槽完成冷启、模块、Wi-Fi/蓝牙、GPU/相机、充电、热区和 OTA 写入/切换/回滚验收，但本仓库目前**仍没有**经审核的冻结公开可安装发布包，`output/` 中的历史镜像不能在全新设备或普通用户机器上视为安全基线。本文描述的是开发与验收流程；旧版 r220/r221 等回滚推荐已撤销，因为其内嵌 initramfs 会恢复未认证 root shell。刷写会解锁 Bootloader、关闭 AVB 校验且不支持 Secure Boot/lockdown；请勿把本移植与保留原厂安全属性的系统等同。
+> **发布状态（2026-12-16）**：开发候选 `r254-audit-fixes` 已在本机 a/b 双槽完成冷启、模块、Wi-Fi/蓝牙、GPU/相机、充电、热区和 OTA 写入/切换/回滚验收，冻结产物与清单（`release/r254-audit-fixes.json`、`release/r254-audit-fixes.sha256`）已在 GitHub Releases 预发布，可从公开仓库匿名下载（<https://github.com/mytianyi0712/ArchLinux-ARM-On-Oneplus-Pad/releases/tag/r254-audit-fixes>）；但公开可安装版本**仍为 NO-GO**（全新 rootfs 基础安装与权限门禁已复验，桌面首次启动与完整故障矩阵尚未完成），`output/` 中的历史镜像不能在全新设备或普通用户机器上视为安全基线。本文描述的是开发与验收流程；旧版 r220/r221 等回滚推荐已撤销，因为其内嵌 initramfs 会恢复未认证 root shell。刷写会解锁 Bootloader、关闭 AVB 校验且不支持 Secure Boot/lockdown；请勿把本移植与保留原厂安全属性的系统等同。
 >
 刷写过程会改写设备的启动分区。在动手之前，请务必完成三项准备：**完整备份原厂分区**、**核对目标镜像的 SHA256**、**确认目标槽位与运行槽位/应急通道**（`flash-boot.sh` 会拒绝写当前运行的槽）。
 
@@ -54,7 +54,7 @@ boot_a boot_b vbmeta_a vbmeta_b init_boot_a init_boot_b dtbo_a dtbo_b misc boot_
 
 ## 3. 准备并校验镜像
 
-开发机上的历史产物位于 `output/images/` 与 `output/dtb/`（不属于经审核的公开发布包；发布前须由空 staging 通过 `make check-release`，并记录来源、构建输入和工具链）：
+开发机上的历史产物位于 `output/images/` 与 `output/dtb/`（冻结候选包只按 `release/r254-audit-fixes.json` 由空 staging 校验，`make freeze-release`/`make check-release STAGING=...`；开发机 output/ 中的其他历史镜像不属于公开发布包）：
 
 ```text
 output/images/boot-r254-audit-fixes-clean-a.img        # 完整干净 boot 镜像（64 MiB，含 r254 UEFI FD/Image/DTB）
@@ -82,7 +82,8 @@ sha256sum output/images/boot-r254-audit-fixes-clean-a.img output/kernel/Image \
 > `rel="$(uname -r)"; tar -xf "modules-$rel.tar" -C /; depmod "$rel"`；不要往旧 `7.3.4/extra/` 手工复制
 > `output/modules/*/*.ko`，否则旧模块可能遮蔽规范模块（发布审计 RC-15，见 [`build.md`](build.md) 2.0 节）。
 > **不要**从 r251 及更早镜像中随意挑一个回滚：回滚前必须用 `python3 scripts/check-boot-init.py <boot.img>` 确认内嵌 init 是已审计版本；r220/r221、4 个 r222 实验镜像与 r223 使用会开放未认证 root shell 的旧 init，已于 2026-12-16 从 `output/` 移入仓库外 `../归档/隔离-危险旧init镜像-20261216/`（连同超 65,376 B 门限的 r253 实验件），不得分发或推荐。r252 是上一版可用回退（`2d0c5fb3…`），但仍需按同一方式核对 init。
-> 公开安装仍为 NO-GO：尚无冻结公开包、全新 rootfs 安装复验与完整故障矩阵，详见 [`release-audit-2026-12-15.md`](release-audit-2026-12-15.md)。
+> 匿名下载冻结候选（GitHub 预发布）：<https://github.com/mytianyi0712/ArchLinux-ARM-On-Oneplus-Pad/releases/tag/r254-audit-fixes>，资产即上述 5 个文件加 `r254-audit-fixes.json`/`r254-audit-fixes.sha256`；下载后在文件所在目录跑 `sha256sum -c r254-audit-fixes.sha256`。
+> 公开安装仍为 NO-GO：冻结候选包已预发布，全新 rootfs 基础安装与权限门禁已复验（`scripts/install-rootfs.sh` 实装官方底包、overlay 与模块包），但桌面首次启动复验与完整故障矩阵尚未完成，详见 [`release-audit-2026-12-15.md`](release-audit-2026-12-15.md)。
 
 ---
 
@@ -160,11 +161,21 @@ sha256sum /dev/disk/by-partlabel/boot_a /dev/disk/by-partlabel/boot_b
 
 1. 将设备启动至 `initramfs`（或借助 UMS 模式将 `userdata` 暴露到主机为 `/dev/sdX`）；
 2. 将 `userdata` 格式化为 Btrfs（标签设为 `archroot`），或直接将现成的 `btrfs` 根镜像写入后扩容至分区上限（`btrfs filesystem resize max /mnt`）；
-3. 从官方源解压 `ArchLinuxARM-aarch64-latest.tar.gz` 到挂载目录，再以 root 身份部署 `rootfs/overlay/`（见 `rootfs/README.md` 的 `rsync --chown=root:root` 命令）；不要从普通用户检出工作树用普通 `rsync -a` 直接覆盖，否则会把目录和 PAM/unit 文件一起保留为普通用户可写；
+3. 安装 rootfs 覆盖层与内核模块：用 `scripts/install-rootfs.sh` 作为受控安装入口（root 运行），它把 `rootfs/overlay/` 复制到临时 staging、显式 `chown 0:0` 并按类型设 `0755/0644`（脚本保留执行位，符号链接原样），再以 `tar --no-overwrite-dir` 写入目标根（不覆盖 `/etc`、`/usr` 等共享顶层目录的属主与属性），离线启用 unit 列表，最后用 `scripts/check-rootfs-perms.py` 校验 root 执行链、unit `Exec*` 与 `/etc/pam.d`、`/etc/systemd/system` 等不可被普通账户写入，任何一项失败即非零退出：
+   ```bash
+   # 全新 rootfs：先解压官方底包（目标目录须为空，如已挂载到 /mnt）
+   sudo ./scripts/install-rootfs.sh --root /mnt --fresh /path/to/ArchLinuxARM-aarch64-latest.tar.gz
+   # 已有系统升级（含实机 /，可加 --modules 同批解包模块并 depmod）
+   sudo ./scripts/install-rootfs.sh --root /
+   sudo ./scripts/install-rootfs.sh --root / --modules output/modules/install/modules-$(uname -r).tar
+   # 只检查不写入（普通用户可用）
+   ./scripts/install-rootfs.sh --root / --check-only
+   ```
+   不要从普通用户检出工作树用 `rsync -aHAX` 或不带 `--no-overwrite-dir` 的方式直接覆盖（会把目录和 PAM/unit 文件一起保留为普通用户可写）；详见 `rootfs/README.md`。全新底包安装后仍需在 chroot 内安装下方第 4–5 步的桌面包与用户，再首次启动；
 4. 首次启动进入系统或 `chroot` 后，安装桌面及常用依赖包（当前 niri 栈：`niri-tablet`、`noctalia`、`fcitx5`、`fcitx5-chinese-addons`、`xwayland-satellite`、`greetd`、`xorg-xwayland`、`networkmanager`、`bluez`、`pipewire`、`wireplumber`、`libcamera`、`alsa-ucm-conf` 等，完整列表见 [`../rootfs/README.md`](../rootfs/README.md)）。当前内核已启用 Landlock（`CONFIG_SECURITY_LANDLOCK=y`），**不需要**再给 pacman 加 `DisableSandbox`；只有运行旧镜像时临时可用。
-5. 创建文档所用的桌面用户（默认配置种子面向 `mytianyi`，如用其他用户名须同步修改 `etc/opd/user-config`、`etc/tmpfiles.d/opd-user-config.conf` 与 `userspace/stylus/install.sh` 的 `USER_NAME`，见已知遗留缺陷），先在本机终端/串口设置登录密码，再启用图形登录；SSH 只允许密钥登录，不要先把系统锁在无可用凭据的状态。greeter 采用 `greetd`（当前设备用 Noctalia greeter，`/etc/greetd/config.toml` 中 `command = "/usr/bin/noctalia-greeter-session -- --session niri"`，详见 [`desktop.md`](desktop.md)）。
-6. 安装设备专属模块与服务：新构建只需把唯一 release 的干净安装包解到 `/` 并 `depmod`，包内同时包含内树模块（含规范路径的 `lvts_thermal`、`zram`/`zsmalloc`、VCP/VDEC）和声明的树外模块（`extra/{camera,gpu,core,thermal,sensors,wifi,leds}/`）：`rel="$(uname -r)"; tar -xf "output/modules/install/modules-$rel.tar" -C /; depmod "$rel"`（包名与内核 `uname -r` 必须一致；构建脚本已运行 `scripts/check-modules-package.py` 门禁）。随后启用 `opd-thermal.service` 与 `opd-zram.service`；`opd-sensors` 由 `etc/modules-load.d/opd-sensors.conf` 开机加载；`opd-sched` 用 `userspace/opd-sched/install.sh` 安装（详见 [`build.md`](build.md) 的 2.1 / 2.3 节）；`opd-powerkey` 用 `userspace/powerkey/install.sh` 安装。`opd-gpu.service` 会先 `modprobe -q opd_gpu_pwr`，失败再按 `modinfo` 回退旧路径，按 [`build.md`](build.md) 的 GPU 安装步骤布置并保持依赖同批，不要与旧 `extra/` 混合复制。`opdface.service`/`opdface-fprint.service` 默认不启用，需要人脸时按 [`face-unlock.md`](face-unlock.md) 手动启用。
-7. 按 [`../rootfs/README.md`](../rootfs/README.md) 的 enable 列表启用其余 unit（含 `opd-zram.service`）。内屏默认 60 Hz 在 niri 配置 `etc/opd/user-config/niri/config.kdl` 的 `output "DSI-1" { mode "2800x2000@60" }` 中固化，`opd-tabletctl` 可切 120 Hz；覆盖层还包含 `etc/xdg/autostart/opd-display-refresh.desktop`（旧 KDE 桌面的 `kscreen-doctor` 路径，niri 下不生效）。本机**不要**启用任何走 DPMS 的空闲息屏（会停 DSI 并打死 TDDI 触摸核），息屏走 `opd-powerkey` 的 `bl_power`。
+5. 创建桌面用户：默认账号名为 `mytianyi`（`opd-rootfix.sh` 首次启动时创建并锁定口令）；想用别的名字可在首次启动前把用户名写入 `/etc/opd/desktop-user`（一行），`opd-rootfix.sh`、`opd-firstboot-passwd` 与 `userspace/*/install.sh` 都按它解析，桌面配置种子（`opd-seed-user-config`）则直接写当前登录用户的 `$HOME`、不含用户名。先在本机终端/串口用 `opd-firstboot-passwd` 设置登录密码，再启用图形登录；SSH 只允许密钥登录，不要先把系统锁在无可用凭据的状态。greeter 采用 `greetd`（当前设备用 Noctalia greeter，`/etc/greetd/config.toml` 中 `command = "/usr/bin/noctalia-greeter-session -- --session niri"`，详见 [`desktop.md`](desktop.md)）。
+6. 安装设备专属模块与服务：新构建只需把唯一 release 的干净安装包解到 `/` 并 `depmod`（推荐用上述 `install-rootfs.sh --modules output/modules/install/modules-$(uname -r).tar` 一并完成并校验），包内同时包含内树模块（含规范路径的 `lvts_thermal`、`zram`/`zsmalloc`、VCP/VDEC）和声明的树外模块（`extra/{camera,gpu,core,thermal,sensors,wifi,leds}/`）；手工等价命令为 `rel="$(uname -r)"; tar -xf "output/modules/install/modules-$rel.tar" -C /; depmod "$rel"`（包名与内核 `uname -r` 必须一致；构建脚本已运行 `scripts/check-modules-package.py` 门禁）。随后启用 `opd-thermal.service` 与 `opd-zram.service`；`opd-sensors` 由 `etc/modules-load.d/opd-sensors.conf` 开机加载；`opd-sched` 用 `userspace/opd-sched/install.sh` 安装（详见 [`build.md`](build.md) 的 2.1 / 2.3 节）；`opd-powerkey` 用 `userspace/powerkey/install.sh` 安装。`opd-gpu.service` 会先 `modprobe -q opd_gpu_pwr`，失败再按 `modinfo` 回退旧路径，按 [`build.md`](build.md) 的 GPU 安装步骤布置并保持依赖同批，不要与旧 `extra/` 混合复制。`opdface.service`/`opdface-fprint.service` 默认不启用，需要人脸时按 [`face-unlock.md`](face-unlock.md) 手动启用。屏幕键盘 `wvkbd-uinput` 需要 `/dev/uinput` 写权限，`opd-rootfix.sh` 已把桌面账号加入专用 `uinput` 组，不必先装手写笔。
+7. `install-rootfs.sh` 已按 [`../rootfs/README.md`](../rootfs/README.md) 的 enable 列表离线启用 23 个 unit（含 `opd-zram.service`；`--no-enable` 可跳过）；如手工部署，按该列表用 `systemctl enable` 启用。内屏默认 60 Hz 在 niri 配置 `etc/opd/user-config/niri/config.kdl` 的 `output "DSI-1" { mode "2800x2000@60" }` 中固化，`opd-tabletctl` 可切 120 Hz；覆盖层还包含 `etc/xdg/autostart/opd-display-refresh.desktop`（旧 KDE 桌面的 `kscreen-doctor` 路径，niri 下不生效）。本机**不要**启用任何走 DPMS 的空闲息屏（会停 DSI 并打死 TDDI 触摸核），息屏走 `opd-powerkey` 的 `bl_power`。
 
 日常维护时通过 SSH 登录平板即可（例如 `ssh root@<tablet-ip>`）。
 
