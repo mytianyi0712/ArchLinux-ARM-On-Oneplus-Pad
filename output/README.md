@@ -3,29 +3,27 @@
 本目录存放**当前基线**的预编译产物（镜像、DTB、内核与模块），用于直接刷机、校验与回滚。
 除本说明与 `SHA256SUMS` 外，其余文件均已 `.gitignore`，不进 Git。
 
-## 当前基线：r252-vcp-deps（2026-12-11）
+## 当前基线：r254-audit-fixes（2026-12-16）
 
-相对 r251 只动 Kconfig，代码与 DTB 未变：`MTK_VCP` / `VIDEO_MEDIATEK_VCP_DEC` 的 `depends on` 改为
-`(MTK_IOMMU || MTK_IOMMU_MT6895)`（只认 `MTK_IOMMU` 时，关掉上游 IOMMU 后 `olddefconfig` 会静默丢弃
-整套 VCP 配置，树里不产出 `mtk_vcp*.ko`），`MTK_IOMMU_MT6895` 改内建（它 `select MTK_SMI`，取 `=m`
-会把 SMI 压成 `=m`，设备没有 `mtk-smi.ko`，`mtk_vcp` 永久 `-EPROBE_DEFER`）。
+开发候选 `r254-audit-fixes` 基于 Linux 7.3.4，修复发布审计 RC-01～RC-19 的可发布范围项，并把
+内核/树外模块统一到唯一 `kernelrelease` `7.3.4-r254-audit-fixes`。2026-12-16 已在设备 a/b 双槽冷启，
+验证新 UEFI `opd.boot_slot=a/b`、`opd-ota write` A→B 自动成功与手动回滚，以及 Wi-Fi/蓝牙/GPU/相机/
+充电/热区；公开可安装版本仍为 **NO-GO**（冻结公开包、全新 rootfs 安装和故障矩阵未完成，见
+`../docs/release-audit-2026-12-15.md`）。
 
 | 项 | 文件 | SHA256 |
 |---|---|---|
-| boot 镜像（两槽同用） | `images/boot-r252-vcp-deps.img`（64 MiB） | `2d0c5fb3d4f56d87de1b66b8d79c9cfe6e40963fb92678c97ac13ec5b21570dd` |
-| 内核 Image | `kernel/Image`（45,525,504 B） | `235a425f37a66cfbb55cc406d7b85f42b64720b61edc9e5f14c506aa728af200` |
-| DTB | `dtb/opd2407-r252-vcp-deps.dtb`（65,374 B，与 r251 逐字节相同） | `6f587a21c70afd22564b860e94367f2631d42b2163714f969d7c72ef1b3662f1` |
-| 内树模块安装包（与 Image 同批） | `modules/install/modules-7.3.4.tar`（92 MB，`modules_install` + strip） | `a852d53991231ba9713abd5318a63ecf35a3b44d1e32d3cc0621209107a10903` |
-| UEFI FD（两槽实际来自 a 槽） | `images/SILICIUM_UEFI-opd2407-r249-auditround3.fd`（2 MiB） | `54dad5331f89fd29c304ac887e82212b0aa0c541ea13b107581c5e58621e5614` |
-| 回退镜像 | `images/boot-r251-tcpm-quiet.img` | `144c6c330a3f61f72508761ac9c8c4cc3e623536721dda213bbea5c758c2d731` |
+| boot 镜像（统一文件，两槽可用） | `images/boot-r254-audit-fixes-clean-a.img`（64 MiB） | `4663ee06c7ff222d531cde973017529368beea28db2194dc30cf48757ed290b2` |
+| 内核 Image | `kernel/Image`（45,525,504 B） | `d401fc9860ef164e50ac9ed79c8f9e556d3fcc81d874e4a492bf60941d768f71` |
+| DTB | `dtb/opd2407-r254-audit-fixes.dtb`（65,358 B） | `bd1b63f7bbb3f43c82753aca27078b4fa37fafc47dda60d7d349af5b4621d11e` |
+| 模块安装包（与 Image 同批） | `modules/install/modules-7.3.4-r254-audit-fixes.tar`（92,620,800 B，唯一 release，内树 + 树外） | `d1f08cc2904d06bb16c534cc20dc7982b4acbbdb11aac97531a536687d005c18` |
+| UEFI FD（两槽实际来自 a 槽） | `images/SILICIUM_UEFI-opd2407-r254-audit-fixes.fd`（2 MiB） | `76a9d81e61162a2e51a36b55d3bb0ccbe238b1ad13a8922d1b3531398f16a4d5` |
+| 上一版回退镜像 | `images/boot-r252-vcp-deps.img` | `2d0c5fb3d4f56d87de1b66b8d79c9cfe6e40963fb92678c97ac13ec5b21570dd` |
 
-上机验证（b 槽，Image `235a425f…` + 新三件套）：`/dev/video0-3` 齐全、`dmesg` 0 条 deferred probe、
-1080p 3 帧与 4K 2 帧硬解可见区与软解逐字节一致；a 槽老 Image + 新模块同样正常，两槽 `successful=1`。
+> 换 Image 必须同批换 `/lib/modules/7.3.4-r254-audit-fixes`（`rel="$(uname -r)"; tar -xf "modules-$rel.tar" -C /; depmod "$rel"`），
+> 不要手工复制 `output/modules/*/*.ko` 到旧 `/lib/modules/7.3.4/extra/`；否则可能重名遮蔽规范模块或被旧模块污染。
 
-> 换 Image 必须同批换 `/lib/modules`（解包 `modules/install/modules-7.3.4.tar` 到 `/` 后 `depmod`），
-> 否则 VENC/VDEC 不注册、`/dev/video2` `video3` 消失。
-
-### r252 日志噪声整改（只换 wifi 模块）
+### 历史记录：r252 日志噪声整改（只换 wifi 模块）
 
 - `modules/wifi/mt7921-common.ko` `ed697640379b0d91b1cf2556145f88d5cbdfa7e19d63dd6e111a85a9ff813d9a`
   （3,022,616 B）：`mt7921_mcu_debug_msg_event()` 的固件日志转发默认关闭，由模块参数
@@ -40,9 +38,9 @@
 
 ```text
 output/
-├── images/      boot 镜像（r220…r252）、UEFI FD（r214/r239…r249）、历史 Image
-├── dtb/         opd2407-r220…r252 DTB（含 r229/r230/r232/r233/r234 实验 DTB）
-├── kernel/Image 当前内核（r252-vcp-deps）
+├── images/      boot 镜像（r220…r254）、UEFI FD（r214/r239…r254）、历史 Image
+├── dtb/         opd2407-r220…r254 DTB（含实验 DTB）
+├── kernel/Image 当前内核（7.3.4-r254-audit-fixes）
 ├── modules/     audio bt camera core display gpu install leds sensors thermal vcp vaapi wifi
 ├── arch-initramfs.cpio   已发布基线的 initramfs 归档
 ├── SHA256SUMS  校验和清单（全量）
@@ -53,8 +51,10 @@ output/
 
 | 版本 | 镜像 | 备注 |
 |---|---|---|
+| r254-audit-fixes | `images/boot-r254-audit-fixes-clean-a.img` `4663ee06…` | 当前验收基线，a/b 双槽均验证 |
+| r252-vcp-deps | `images/boot-r252-vcp-deps.img` `2d0c5fb3…` | 上一版可用回退（需同批旧模块） |
 | r250-dtb-soc | `images/boot-r250-dtb-soc.img` `ad3de892…` | DTB 结构重建（`/soc` + `dma-ranges`） |
-| r249-uefi-auditround3 | `images/boot-r249-uefi-auditround3.img` `05e7f912…` | 第 3 轮 UEFI 审计修复，当前 b 槽 |
+| r249-uefi-auditround3 | `images/boot-r249-uefi-auditround3.img` `05e7f912…` | 第 3 轮 UEFI 审计修复（历史回滚基线） |
 | r247-builddate | `images/boot-r247-uefi-builddate.img` `7fef433d…` | BIOS 日期改为构建期生成 |
 | r246-uefi-auditfix | `images/boot-r246-uefi-auditfix.img` `55eb968e…` | P1-B 13 条 UEFI 修复 |
 | r245-thermal-poll | `images/boot-r245-thermal-poll-a.img` `5e534a83…` | LVTS 热区 polling 1000 ms |
@@ -75,8 +75,8 @@ output/
   已发布的 `output/arch-initramfs.cpio` 默认不被覆盖。
 - `./scripts/build-kernel.sh /path/to/linux-7.3.4 [release]`：重建 initramfs 并编译内核，输出
   `output/kernel/Image` 与 `output/dtb/opd2407-<release>.dtb`。`release` 默认取
-  `scripts/release.txt`；**当前是 `r252-vcp-deps`**，改它会改变下一次无参构建的 DTB 名
-  生成的。直接改 `release.txt` 会让后续构建覆盖已发布 DTB 名，改之前先确认。
+  `scripts/release.txt`；**当前是 `r254-audit-fixes`**。脚本把 release 写入唯一 `CONFIG_LOCALVERSION`
+  （`7.3.4-r254-audit-fixes`）；重建旧版请用 `RELEASE=` 显式传名，不要改 `release.txt` 覆盖已发布 DTB 名。
 - `./scripts/build-modules.sh /path/to/linux-7.3.4`：编译树外驱动与内树模块（LVTS、DVFSRC、zram/zsmalloc）。
 - `./scripts/pack-boot.sh`：以现有 boot 底包重打包 `Image` 与 DTB，镜像内的 UEFI FD 来自底包（决定保留哪一份）。
 

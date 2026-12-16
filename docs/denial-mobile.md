@@ -52,7 +52,7 @@ mobile 的 phone 策略（窗口铺满、最小化暂停）。
 | | 路线 A：刷官方镜像（已否决） | 路线 B：只换用户态会话（推荐试用） |
 |---|---|---|
 | 启动链 | Android 原厂 LK + GKI/内建 DTB + FDT handoff，镜像只写 `boot`/`init_boot` 与 userdata 的 denial 分区，固件分区须原厂保留 | 不变：Mu-Silicium UEFI + OPDL A/B 槽 |
-| 内核 | Perpetua 7.3 线（mt6897.config） | 本机 7.3.4 r252 基线不变 |
+| 内核 | Perpetua 7.3 线（mt6897.config） | 本机 `7.3.4-r254-audit-fixes` 基线不变 |
 | rootfs | Denial 官方镜像 | 本机 Arch ARM rootfs + `denial 0.7.3-1`（aarch64，官方仓 `packages.denialwm.org/arch/aarch64`，实查含 `denial-flutter-engine` Slimpeller 构建） |
 | 与现有资产关系 | 推倒已验收的 A/B 槽、UEFI 回滚、opd-ota、充电/VCP/相机适配，等于另起炉灶 | 全部 `opd-*` 硬件服务（GPU/触摸预热/相机/WiFi/热控/VCP/s2idle）与合成器无关，原样保留 |
 | KDE | 消失 | 不卸载，随时在登录界面切回 |
@@ -94,7 +94,7 @@ IPC）。Denial mobile 的键盘、手势、玻璃下拉、锁屏是一体化原
 ## Perpetua 的长期价值
 
 即便不上 Denial，Perpetua 的 `mt6897.config` 与 tb373fu DTS 可作本机上游化的
-对拍基线（同 SoC 主线驱动相互印证）。不建议为 Denial 切换内核：本机 r252 基线
+对拍基线（同 SoC 主线驱动相互印证）。不建议为 Denial 切换内核：本机 r254 基线
 已含 VCP/充电等大量自研修复（见 `status.md:3-15`），换内核的收益不抵回归风险。
 
 ## 决策记录

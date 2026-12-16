@@ -1,25 +1,25 @@
 # 硬件支持状态
 
-> **2026-12-11 更新**：新基线 `r252-vcp-deps`（Image `235a425f…`，45,525,504 B；DTB `6f587a21…`
-> 与 r251 逐字节相同；boot `2d0c5fb3…`；UEFI FD 仍为 r249 `54dad533…`）。相对 r251 只动 Kconfig：
-> `MTK_VCP` / `VIDEO_MEDIATEK_VCP_DEC` 的依赖改为接受 `MTK_IOMMU_MT6895`（原来只认 `MTK_IOMMU`，
-> 关掉上游 IOMMU 后整串 VCP 配置被 `olddefconfig` 静默丢弃），`MTK_IOMMU_MT6895` 改内建（它 `select
-> MTK_SMI`，取 `=m` 会把 SMI 压成 `=m`，设备没有 `mtk-smi.ko`，`mtk_vcp` 永久 `-EPROBE_DEFER`）。
-> b 槽实测 `/dev/video0-3` 齐全、0 条 deferred probe，1080p/4K 硬解可见区与软解逐字节一致。
-> 换 Image 必须同批更新 `/lib/modules`（`output/modules/install/modules-7.3.4.tar`），否则 VENC/VDEC
-> 不注册。r251 仍是可用回退（`144c6c33…`，保留 `_tcpm_log()` 溢出修复）。
+> **2026-12-16 更新**：验收基线 `r254-audit-fixes`（内核 `7.3.4-r254-audit-fixes`，Image `d401fc98…`，
+> 45,525,504 B；DTB `bd1b63f7…`，65,358 B；干净 boot `4663ee06…`；UEFI FD `76a9d81e…`；干净模块包
+> `d1f08cc2…`，92,620,800 B）。本轮修复 RC-01～RC-19 的可发布范围项，并通过设备 a/b 双槽冷启、
+> 新 UEFI `opd.boot_slot=a/b`、`opd-ota write` A→B 自动成功与手动回滚、Wi-Fi/蓝牙/GPU/相机/充电/热区验收。
+> 模块与内核现在使用唯一 `kernelrelease`，换 Image 必须同批解包 `modules-7.3.4-r254-audit-fixes.tar`
+> 并 `depmod 7.3.4-r254-audit-fixes`；不要混用旧 `7.3.4` 目录。r252 仍是可用回退（`2d0c5fb3…`）。
+> 公开可安装版本仍为 **NO-GO**：冻结公开包、全新 rootfs 安装与故障注入矩阵尚未完成，见
+> [`release-audit-2026-12-15.md`](release-audit-2026-12-15.md)。
 
-本文档记录当前基线版本（**r252-vcp-deps**，2026-12-11：Linux 7.3.4 r245 内核源码 + VCP Kconfig 依赖修复
-+ r251 DTB（结构同 r250）+ r249 UEFI FD；UEFI FD `54dad533…`、BIOS 日期 `12/08/2026`）在 OPD2407 上的
-各子系统支持情况、核心验证结论以及已知遗留问题。回滚基线 r250/r249/r247/r246/r245/r244 及更早镜像
+本文档记录当前验收基线（**r254-audit-fixes**，2026-12-16：Linux 7.3.4 + r254 审计修复内核与树外模块
++ r254 DTB + r254 UEFI FD；UEFI FD `76a9d81e…`、BIOS 构建期日期）在 OPD2407 上的
+各子系统支持情况、核心验证结论以及已知遗留问题。回滚基线 r252/r250/r249/r247/r246/r245/r244 及更早镜像
 仍在 `output/images/`，清单见 `output/README.md` 与 `output/SHA256SUMS`。
 
 ## 子系统支持矩阵
 
 | 子系统 | 当前状态 | 实测情况与说明 |
 |---|---|---|
-| UEFI 引导 | 可用 | 完成 UFS、GOP 显示及输入枚举；LinuxBoot 从当前活动槽位读取 OPDL；`dmidecode` 与 `hostnamectl` 硬件信息正常 |
-| A/B 槽与 OTA | 可用（UEFI 自动回滚已上机验证） | `opd-ota` 写非活动槽并整分区校验、切换 `misc` 的 `bootloader_control`；`opd-slot-successful.service` 在图形目标后标记成功。`CheckpointDxe` 已实现 tries 递减与耗尽自动换槽。实测确认实际 UEFI FD 来自 **a 槽**：b 槽试写新 FD 后 BIOS 日期不变，b 槽 UEFI 不参与启动；随后把新 FD 写入 a 槽，BIOS 日期变为 `12/06/2026`。停用成功标记后 `activate b` + `pending 1`，b 启动时 tries 从 1 减到 0；再次重启 UEFI 自动切回 a 并从 a 的 OPDL 启动。当前两槽均 successful、a active；新 FD 已纳入 r243-dvfsrc-start 发布产物，见 [`ota.md`](ota.md) |
+| UEFI 引导 | 可用 | 完成 UFS、GOP 显示及输入枚举；`CheckpointDxe` 从当前活动槽位读取 OPDL，并向 `/chosen/bootargs` 追加唯一 `opd.boot_slot=a/b` 供用户态确认实际运行槽；`dmidecode` 与 `hostnamectl` 硬件信息正常 |
+| A/B 槽与 OTA | 可用（A↔B 实机通过；故障注入待测） | `CheckpointDxe` 递减 tries、耗尽自动换槽并注入 `opd.boot_slot`；`opd-ota` 用内核 token 确认实际运行槽，拒绝写运行槽或已有未决事务时再开新事务，写前撤销目标 `successful`、读取块设备真实容量（`blockdev --getsize64`）、写后整分区校验。`opd-slot-successful.timer` 开机 30 s 后触发健康检查，等待 `graphical.target` 与真实 `display-manager.service` 后标记成功。2026-12-16 实测从 a `opd-ota write` 到 b、b 冷启自动标记、`rollback` 回 a 均通过；两槽均 `successful=1`。实际启动的 UEFI FD 仍来自 **a 槽**，更新 UEFI 写 a 槽；掉电/坏槽/tries 耗尽自动回退和早期 panic 复位仍未验证，见 [`ota.md`](ota.md) |
 | 显示输出 | 可用 | `mediatek-drm` 接管 2800×2000；默认 60 Hz（首次登录 `opd-display-refresh` 一次性设定，可在系统设置切回 120 Hz）；KWin Wayland 配合 `panthor` 正常合成渲染 |
 | 触摸屏 | 可用 | Novatek NT36532 多点触控正常；每次屏幕 modeset/reset 后由驱动自动重载固件 |
 | 背光控制 | 可用 | 双 KTZ8866 驱动屏幕左右两半（`dual=1`），亮度分布均匀且支持开机恢复 |
@@ -31,7 +31,7 @@
 | 内存与 swap | 可用 | `opd-zram.service` 开机创建 4 GiB（上限 RAM 75%）lz4 zram0、`swapon -p 100`，并设 `vm.swappiness=100`/`page-cluster=0`；实测 `swapon --show` 为 `/dev/zram0 4G PRIO 100`、`Swap 4095 MB`。模块或 `mkswap`/`swapon` 失败只记日志，不影响启动 |
 | CPU 调度与亲和性 | 可用（可选启用） | `opd-sched` 守护进程按 TOML 白名单接管进程；默认 `/etc/opd/sched.toml` 全部规则 `enabled=false`，不改变任何进程 |
 | 手写笔 | 可用 | OnePlus Pencil 支持 BLE 配对、电量上报及侧键通过 `uinput` 映射；依赖 `python-evdev`/`python-dbus`/`python-gobject`（`userspace/stylus/install.sh` 已检查）。充电座上 `present=1` 时笔不响应 BLE 连接，daemon 此时不空耗重连；离开充电座 (`present` 1→0) 后立即重置退避并强连。`opd-tabletctl status`/控制面板显示真实连接、充电位与电量状态 |
-| 人脸解锁（前摄） | 可用（无活体，有门禁） | `opdface` 用 YuNet + SFace 做人脸比对（阈值 0.40，不做活体）；覆盖锁屏 `kde-face` 与登录界面 `plasmalogin`，`sudo` 不挂人脸；模块自带门禁：开机后首次解锁必须密码、每 72 小时必须重输密码（`/var/lib/opdface/<user>.auth`），记录由 session 阶段 `opdface-note-session` 写入、刷脸不刷新。2026-12-11 上机端到端：`opdface verify` 3/3 `match`（0.55/0.57/0.54），PAM `authenticate=0` 3.8 s；此前“前摄不出帧”是引擎侧相机 id 写错，非驱动问题（见下文）。对外提供 fprintd 兼容的 `net.reactivated.Fprint`。 |
+| 人脸解锁（前摄） | 可用但默认不启用（无活体，有门禁） | `opdface` 用 YuNet + SFace 做人脸比对（阈值 0.40，不做活体）；覆盖锁屏 `kde-face` 与登录界面 `plasmalogin`，`sudo` 不挂人脸；模块自带门禁：开机后首次解锁必须密码、每 72 小时必须重输密码（`/var/lib/opdface/<user>.auth`），记录由 session 阶段 `opdface-note-session` 写入、刷脸不刷新。2026-12-11 上机端到端：`opdface verify` 3/3 `match`（0.55/0.57/0.54），PAM `authenticate=0` 3.8 s；此前“前摄不出帧”是引擎侧相机 id 写错，非驱动问题。`opdface.service`/`opdface-fprint.service` 默认不 enable（按需启用）；CLI/PAM 不再把登录密码写入 `.secret`，D-Bus `net.reactivated.Fprint` 桥把 Claim/验证/登记/删除绑定到原连接，断线撤销。 |
 | 摄像头 | 部分可用 | 前后摄均可输出 3264×2448 @ 30 fps 画面并完成自动对焦，适配 libcamera / PipeWire / `plasma-camera`；暂不支持双摄并发 |
 | 传感器（IMU/ALS/霍尔/磁力计） | 可用 | `opd-sensors.ko`：BMI3xy（SCP SPI1）提供加速度/陀螺/温度，STK37660（SCP I2C3）提供环境光与 RGB，MXG4300（SCP I2C0 `0x0c`）提供三轴磁场（IIO `mxg4300`，Gauss）；MHA100KN 霍尔（GPIO 513）上报 `SW_LID`，`opd-powerkey` 负责合盖关背光、开盖亮屏。KWin 需把 `autoRotation` 设为 `Always`、`automaticBrightness` 设为 `true`（`~/.config/kwinoutputconfig.json`） |
 | 闪光灯 | 可用 | `opd-flash.ko` 注册 LED flash class 与 V4L2 flash subdev：torch 24–120 mA、flash 28–1 180 mA，`flash_strobe` 700 ms 超时自动关断；GPIO16 ENF、GPIO120 ENM/PWM。本板 PWM 计数器实际跑在 32.768 kHz，period 取 100 计数（约 331 Hz），避免 1000 计数下 32 Hz 的可见闪烁。2026-12-06 修复超时 work 与 setter/remove 的 `cancel_work_sync()` 死锁（work 改 `mutex_trylock()`，状态读改 `READ_ONCE()`）；`opd-flash.ko` `d1f19db2…` 已上机，100 次 100 ms 超时 + `rmmod` 循环通过 |
@@ -53,12 +53,12 @@
 
 | 文件 | SHA256 |
 |---|---|
-| `output/images/boot-r252-vcp-deps.img`（两槽同用） | `2d0c5fb3d4f56d87de1b66b8d79c9cfe6e40963fb92678c97ac13ec5b21570dd` |
-| `output/images/boot-r251-tcpm-quiet.img`（回退） | `144c6c330a3f61f72508761ac9c8c4cc3e623536721dda213bbea5c758c2d731` |
-| `output/images/SILICIUM_UEFI-opd2407-r249-auditround3.fd` | `54dad5331f89fd29c304ac887e82212b0aa0c541ea13b107581c5e58621e5614` |
-| `output/kernel/Image` | `235a425f37a66cfbb55cc406d7b85f42b64720b61edc9e5f14c506aa728af200` |
-| `output/dtb/opd2407-r252-vcp-deps.dtb` | `6f587a21c70afd22564b860e94367f2631d42b2163714f969d7c72ef1b3662f1` |
-| `output/modules/install/modules-7.3.4.tar` | `a852d53991231ba9713abd5318a63ecf35a3b44d1e32d3cc0621209107a10903` |
+| `output/images/boot-r254-audit-fixes-clean-a.img`（两槽同用，64 MiB） | `4663ee06c7ff222d531cde973017529368beea28db2194dc30cf48757ed290b2` |
+| `output/images/boot-r252-vcp-deps.img`（上一个可用回退） | `2d0c5fb3d4f56d87de1b66b8d79c9cfe6e40963fb92678c97ac13ec5b21570dd` |
+| `output/images/SILICIUM_UEFI-opd2407-r254-audit-fixes.fd` | `76a9d81e61162a2e51a36b55d3bb0ccbe238b1ad13a8922d1b3531398f16a4d5` |
+| `output/kernel/Image`（45,525,504 B） | `d401fc9860ef164e50ac9ed79c8f9e556d3fcc81d874e4a492bf60941d768f71` |
+| `output/dtb/opd2407-r254-audit-fixes.dtb`（65,358 B） | `bd1b63f7bbb3f43c82753aca27078b4fa37fafc47dda60d7d349af5b4621d11e` |
+| `output/modules/install/modules-7.3.4-r254-audit-fixes.tar`（92,620,800 B） | `d1f08cc2904d06bb16c534cc20dc7982b4acbbdb11aac97531a536687d005c18` |
 | `output/modules/leds/opd-flash.ko` | `d1f19db2bdb28022ff75c972fab0344ac53838da14c5ed981f5b0fcccd6d8c3c` |
 | `output/modules/thermal/lvts_thermal.ko` | `fe9dd2d965d3af67f11481d002728e20f20d948f308f5455e8a24a543e4a9abc` |
 | `output/modules/thermal/opd_lvts_probe.ko` | `2f6710e2ea191da0a1b67e2d2decf1a5ddd375bb54f265ae51724b991548891a` |
@@ -162,7 +162,7 @@ H.264 硬件解码已可被常用软件直接调用：VCP 固件冷启动后发�
 - **色彩偏绿（2026-12-07 复核）**：不是只缺 `hi846.yaml`。把 postmarketOS `libcamera-ipa` 里的 `hi846.yaml` 放到 `/usr/share/libcamera/ipa/simple/` 后，IPA 能加载文件，但 v0.7.2 报 `Failed to create camera sensor helper for hi846`，抓图全黑；移除文件、回到 `uncalibrated.yaml` 后恢复出图。需要先给 libcamera 补 `CameraSensorHelperHi846`（增益模型可参考内核 `HI846_ANAL_GAIN_MIN/MAX/STEP = 0/240/8`，black level 4096），重建 `ipa_soft_simple.so` 后再评估 tuning；postmarketOS 文件里的 CCM 是从 imx355 复制的，也不能直接当 hi846 标定。
 - **双摄并发**：受限于 libcamera simple pipeline 单实例设计，同时打开两路会返回 `-EBUSY`。
 - **录像**：`opd-record`（`libcamerasrc` → x264 → MP4，软编）已实测 1080p30 连续录制，文件可被 `ffprobe`/播放器正常读取；需要 `gst-plugins-ugly` 提供 `x264enc`，没有时自动退回 MPEG-4。`plasma-camera` 与 `kamoso` 走 `pipewiresrc`，节点帧率问题的修复见下方条目；软件 ISP 与软件编码的实际吞吐目前仍在每秒数帧到十余帧，流畅度属于后续性能问题。硬件编码已可选：`v4l2h264enc` / `hevc_v4l2m2m` 直接调用 VENC 的 `/dev/videoN`（节点号由 probe 顺序决定，当前 boot 为 `/dev/video0`，用 `v4l2-ctl --list-devices` 查；见 [`vcp-encode.md`](vcp-encode.md)），`opd-record` 仍默认软编以免与解码会话争用 VCP。
-- **CAMSV A（larb14）**：当前 DTB（r250/r251）不实例化 `camsv@1a100000`，前摄固定走 CAMSV C/larb29；`larb14` 保持 `suspended`。2026-12-06 用 kexec 加载 live FDT 测试 DTB（A 启用与 A `disabled` 探针各一次），`kexec_file` 日志显示 DTB 已装入（如 `0xad900000`），但每次都在进入用户态前复位，设备随后回到正常 r238；未写 boot 分区，也未取得 A 的运行证据。历史 r217/r218 的“larb14 写回不前进”既未在 r238 复现，也未被新的证据否定。2026-12-02 §21.13 的“CAMSV_A 不出帧已证伪”实际测的是 `1a101000`（B）和 `1a102000`（C），没有 `1a100000`（A），只覆盖前摄绕行 C 的路径。
+- **CAMSV A（larb14）**：当前 DTB（r254 沿用 r250 结构）不实例化 `camsv@1a100000`，前摄固定走 CAMSV C/larb29；`larb14` 保持 `suspended`。2026-12-06 用 kexec 加载 live FDT 测试 DTB（A 启用与 A `disabled` 探针各一次），`kexec_file` 日志显示 DTB 已装入（如 `0xad900000`），但每次都在进入用户态前复位，设备随后回到正常 r238；未写 boot 分区，也未取得 A 的运行证据。历史 r217/r218 的“larb14 写回不前进”既未在 r238 复现，也未被新的证据否定。2026-12-02 §21.13 的“CAMSV_A 不出帧已证伪”实际测的是 `1a101000`（B）和 `1a102000`（C），没有 `1a100000`（A），只覆盖前摄绕行 C 的路径。
 - **SMI 空指针防护**：`mtk_smi_larb_config_port_gen2_general()` 已合入 `larb->mmu == NULL` 防护（`08-iommu-memory.patch`，打印 `larb-%d has no iommu: port config skipped` 并跳过端口配置）。
 - **间歇开流硬复位（防护已上，继续观察）**：2026-12-04 17:17 一次 `s_stream(1)` 时整机复位，日志停在 `front sensor format` 之后、`route[after-stream]` 之前，无 pstore 记录；同 boot 此前每次停流都是 `seninf off ret=0`，连续开/关 70 次（含背光切换）未复现。`16-camera-hi846-stream-guard.patch` 增加两处防护：若驱动仍认为传感器在流中，先写 standby 再继续；`0x0034` 调试读改为只在 `dump_regs` 时执行（这块板子流中读寄存器会挂死 SoC）。新增 `trace_stream` 模块参数打印 `set_stream`/`power_on`/流启动各阶段。崩溃取证已落到镜像：`91-opd-debug.conf` 设 `panic=10`、hardlockup/softlockup panic，硬挂会主动 panic 并把 ramoops 落盘。2026-12-06 打开 `trace_stream=1` 与 `dmesg -n 8` 后先跑 100 次、再跑 400 次全分辨率单帧抓拍（累计 500 次，含此前 70 次共 570 次），全部 `rc=0`，无复位；每次 trace 都完整走完 `power_on` → `stream on done` → `route[after-stream]`。`opdface` 实际使用的 1280×720 libcamerasrc 路径也跑了 100 次（100/100 正常退出，无复位）；随后 20 次冷启动矩阵（每次重启后 2 次开流）全部正常退出，无复位。矩阵里 `trace_stream` 实际没生效：`hi846` 是在 `opdface` 打开相机时才加载，脚本写参数时模块还没到，下一轮要把 `options hi846 trace_stream=1` 放进 modprobe.d 再做更长矩阵。取证前发现设备根文件系统没有安装仓库里的 `opd-crash-report.service`（overlay 有、设备没有），已补装并 `enable`，20 次重启均正常导出到 `/var/log/opd-crash/`（expdb 摘要为空，说明没有 watchdog 复位记录）。
 - **对比度 AF 采样（已修）**：`camsv_af_metric()` 曾在完成中断里每两帧对整帧做一次 `dma_sync_single_for_cpu()` 再抽样。libcamera/kamoso 传入的是导入的 dma-buf，其 sg 地址属于导出方的映射，`iommu_dma_sync_single_for_cpu()` 会把它当作本域 IOVA 换算出未映射的物理地址，在 `dcache_inval_poc_nosync()` 里直接 oops（ramoops：`mtk_camsv_done_irq → __dma_sync_single_for_cpu → dcache_inval_poc_nosync`，地址 `ffff0000b6800000`）；同一个整帧同步也让 kamoso 的录像视频分支只写出 1–2 个 Theora 包。现在中断里只对驱动自己分配的 `VB2_MEMORY_MMAP` 缓冲采样（dma-contig 是 coherent，不需要手工同步），导入缓冲跳过，对焦交给应用。实测同一 camerabin 管线在 640×480 下录像从 2 帧恢复到 182 帧 / 6.07 s，AF 保持开启且无 panic。

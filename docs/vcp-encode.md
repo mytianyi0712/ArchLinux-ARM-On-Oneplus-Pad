@@ -39,12 +39,12 @@ ffmpeg 自己以 “Encoder requires nv12 pixel format” 拒绝，与驱动无�
 
 | 文件 | 作用 |
 |---|---|
-| `/lib/modules/7.3.4/kernel/drivers/media/platform/mediatek/vcodec/vcp/mtk-vcp-venc.ko` | VENC V4L2 M2M 前端；注册 `/dev/videoN`（probe 顺序决定） |
-| `/lib/modules/7.3.4/kernel/drivers/remoteproc/mtk_vcp.ko` | VCP 冷启动与 IPI（编码走 `MTK_VCP_ENCODER`，mbox2/service 3） |
-| `/lib/modules/7.3.4/extra/core/mtk-dvfsrc.ko` | DVFSRC provider；VENC 的 `dvfsrc-vcore` 由它提供 |
-| `/lib/modules/7.3.4/extra/core/mtk-dvfsrc-regulator.ko` | DVFSRC VCORE regulator（575–800 mV） |
-| `/lib/modules/7.3.4/extra/core/icc-emi.ko`、`mt8196.ko` | EMI interconnect provider；VENC 的 `venc-ddr` 带宽由它转发给 DVFSRC |
-| `/lib/modules/7.3.4/extra/core/mtk-dvfsrc-regulator.ko` | `dvfsrc-vcore` regulator（575/600/650/725/750/800 mV） |
+| `/lib/modules/<release>/kernel/drivers/media/platform/mediatek/vcodec/vcp/mtk-vcp-venc.ko` | VENC V4L2 M2M 前端；注册 `/dev/videoN`（probe 顺序决定） |
+| `/lib/modules/<release>/kernel/drivers/remoteproc/mtk_vcp.ko` | VCP 冷启动与 IPI（编码走 `MTK_VCP_ENCODER`，mbox2/service 3） |
+| `/lib/modules/<release>/extra/core/mtk-dvfsrc.ko` | DVFSRC provider；VENC 的 `dvfsrc-vcore` 由它提供 |
+| `/lib/modules/<release>/extra/core/mtk-dvfsrc-regulator.ko` | DVFSRC VCORE regulator（575–800 mV） |
+| `/lib/modules/<release>/extra/core/icc-emi.ko`、`mt8196.ko` | EMI interconnect provider；VENC 的 `venc-ddr` 带宽由它转发给 DVFSRC |
+| `/lib/modules/<release>/extra/core/mtk-dvfsrc-regulator.ko` | `dvfsrc-vcore` regulator（575/600/650/725/750/800 mV） |
 | `/etc/systemd/system/opd-vcp.service` → `/usr/local/sbin/opd-vcp-up.sh` | 冷启动 VCP、加载 `mtk-vcp-vdec`、`mtk-dvfsrc`、`mtk-dvfsrc-regulator`，再尝试 `modprobe mtk-vcp-venc`（缺文件只告警，不影响解码） |
 
 源码位置：`kernel/patches/17-venc-frontend.patch` 在 `04-media-camera.patch`

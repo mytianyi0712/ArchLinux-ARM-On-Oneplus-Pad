@@ -298,13 +298,13 @@ initramfs 归档**只能由脚本从 `initramfs/` 生成**，不允许手工改�
 
 ```bash
 ./scripts/pack-boot.sh \
-  --base  output/images/boot-r252-vcp-deps.img \
+  --base  output/images/boot-r254-audit-fixes-clean-a.img \
   --image output/kernel/Image \
-  --dtb   output/dtb/opd2407-r252-vcp-deps.dtb \
+  --dtb   output/dtb/opd2407-r254-audit-fixes.dtb \
   --out   output/images/boot-custom.img
 ```
 
-`base` 决定镜像里保留的 UEFI FD：r252 的底包内是 r249 FD；实际启动的 UEFI FD 来自 a 槽，b 槽里的 FD 不参与启动；更新 UEFI 需写 a 槽（见 `docs/ota.md`）。`pack-boot.sh` 调用 `kernel/dts/mk-boot.py`，将新的 `Image` 与 `DTB` 写入 64 MiB 镜像的固定偏移并更新 `0x700000` 处的 OPDL 描述表，同时校验各区域不会越界：
+`base` 决定镜像里保留的 UEFI FD：r254 底包含 r254 UEFI FD；实际启动的 UEFI FD 来自 a 槽，b 槽里的 FD 不参与启动；更新 UEFI 需写 a 槽（见 `docs/ota.md`）。`pack-boot.sh` 调用 `kernel/dts/mk-boot.py`，将新的 `Image` 与 `DTB` 写入 64 MiB 镜像的固定偏移并更新 `0x700000` 处的 OPDL 描述表，同时校验各区域不会越界：
 
 ```text
 0x0000000  Android Boot v4 头部 + gzip 压缩的 UEFI FD（从 base 镜像保留）
@@ -348,7 +348,7 @@ python3 -m venv /tmp/venv-mu
 打包完镜像并在设备启动后，可按如下方式核对版本与关键链路：
 
 ```bash
-# 主机侧核对 output/SHA256SUMS（含 r252、r251、r243-dvfsrc-start、r240-dvfsrc、r239-uefi-ab、r238-flash、r237/r236/r235 与 r224/r221/r220 回滚基线及 VCP/VDEC 产物）
+# 主机侧核对 output/SHA256SUMS（含 r254 当前基线、r252/r251 等历史回滚基线及 VCP/VDEC 产物）
 make check                 # 源码检查（干净检出可无产物）
 make check-release         # 发布门：清单每项必须存在且匹配，任何缺件/混装失败
 
@@ -362,21 +362,18 @@ dmesg | grep -E '1e810000.iommu: bound|mtk-camsv|larb29'
 cam -l
 ```
 
-当前预编译基线（r252-vcp-deps）的 SHA256 校验和：
+当前预编译基线（r254-audit-fixes）的 SHA256 校验和：
 
 ```text
-boot-r252-vcp-deps.img          2d0c5fb3d4f56d87de1b66b8d79c9cfe6e40963fb92678c97ac13ec5b21570dd   (两槽同用)
-SILICIUM_UEFI-opd2407-r249-auditround3.fd  54dad5331f89fd29c304ac887e82212b0aa0c541ea13b107581c5e58621e5614   (UEFI FD)
-kernel/Image                     235a425f37a66cfbb55cc406d7b85f42b64720b61edc9e5f14c506aa728af200   (45,525,504 B)
-opd2407-r252-vcp-deps.dtb        6f587a21c70afd22564b860e94367f2631d42b2163714f969d7c72ef1b3662f1   (65,374 B)
-modules-7.3.4.tar                a852d53991231ba9713abd5318a63ecf35a3b44d1e32d3cc0621209107a10903   (92,057,600 B，与 Image 同批)
-opd-flash.ko                     d1f19db2bdb28022ff75c972fab0344ac53838da14c5ed981f5b0fcccd6d8c3c
-lvts_thermal.ko                  fe9dd2d965d3af67f11481d002728e20f20d948f308f5455e8a24a543e4a9abc
-boot-r221-thermal.img (回滚)      02298b6f23cbdec9ea618485a2af92cf66e3b973cafdfb1fa1e4e22038435664   (boot_b)
-opd2407-r220.dtb (回滚)           efec29b26694b9548d7bc268342be63fea6f35da1901235cd93feb14a5f36f30
+boot-r254-audit-fixes-clean-a.img  4663ee06c7ff222d531cde973017529368beea28db2194dc30cf48757ed290b2   (两槽同用，64 MiB)
+SILICIUM_UEFI-opd2407-r254-audit-fixes.fd  76a9d81e61162a2e51a36b55d3bb0ccbe238b1ad13a8922d1b3531398f16a4d5   (UEFI FD，2 MiB)
+kernel/Image                      d401fc9860ef164e50ac9ed79c8f9e556d3fcc81d874e4a492bf60941d768f71   (45,525,504 B)
+opd2407-r254-audit-fixes.dtb      bd1b63f7bbb3f43c82753aca27078b4fa37fafc47dda60d7d349af5b4621d11e   (65,358 B)
+modules-7.3.4-r254-audit-fixes.tar  d1f08cc2904d06bb16c534cc20dc7982b4acbbdb11aac97531a536687d005c18   (92,620,800 B，与 Image 同批)
+boot-r252-vcp-deps.img (回退)       2d0c5fb3d4f56d87de1b66b8d79c9cfe6e40963fb92678c97ac13ec5b21570dd
 ```
 
-`output/SHA256SUMS` 覆盖当前基线与历史产物（r221–r252 回滚基线、实验镜像与 VCP/VDEC），`output/SHA256SUMS.history` 收调试用的 vcp/bench 镜像；`make check` 两份都校验。
+`output/SHA256SUMS` 覆盖当前基线与历史产物（r221–r254 回滚基线、实验镜像与 VCP/VDEC），`output/SHA256SUMS.history` 收调试用的 vcp/bench 镜像；`make check` 两份都校验。
 
 > `images/boot-r222-vcp*.img`、`dtb/opd244-vdec-opp.dtb`、`test/**` 等调试产物记在 `output/SHA256SUMS.history`（2026-12-11 补齐）；`kernel/Image`、当次 `RELEASE` 的 DTB 与 `lvts_thermal.ko` 在 `SHA256SUMS` 中。`build-kernel.sh` 会写回 `kernel/Image` 与 DTB，`make check` 额外断言这三项都在清单中且哈希匹配。
 
@@ -406,7 +403,7 @@ kscreen-doctor -o
 make check-patches TREE=/path/to/clean-7.3.4
 
 # 2) 用干净树完整编一遍，再对比产物
-make kernel KDIR=/path/to/clean-7.3.4 RELEASE=r252-vcp-deps
+make kernel KDIR=/path/to/clean-7.3.4 RELEASE=r254-audit-fixes
 make modules KDIR=/path/to/clean-7.3.4
 make check
 ```

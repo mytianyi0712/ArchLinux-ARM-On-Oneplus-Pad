@@ -8,7 +8,7 @@
 >
 > 该设备的 Bootloader 不支持 `fastboot boot` 临时启动，所有测试均需直接刷写 `boot_a` / `boot_b` 分区。错误的镜像或槽位操作可能导致设备无法启动。
 > 在进行任何刷机操作前，请务必先完整备份原厂分区（参见 [`docs/install.md`](docs/install.md)），并确认手头有一台可正常使用 `fastboot` 的电脑。
-> 日常内核/DTB 更新可用系统内的 `opd-ota` 写非活动槽并切换，见 [`docs/ota.md`](docs/ota.md)；UEFI `CheckpointDxe` 已实现 tries 递减与自动换槽。实际 UEFI FD 来自 a 槽：b 槽试写新 FD 不生效；新 FD 写入 a 后已上机验证，b 的 tries 1→0 后再次重启会自动切回 a。新 FD 自 r240 起纳入发布产物，当前机器仍可手动 `rollback`。
+> 日常内核/DTB 更新可用系统内的 `opd-ota` 写非活动槽并切换，见 [`docs/ota.md`](docs/ota.md)；r254 起 `opd-ota` 用 `opd.boot_slot=a/b` 确认实际运行槽，写后校验、重启后由定时器做健康检查并标记成功。UEFI `CheckpointDxe` 已实现 tries 递减、耗尽自动换槽和槽位 token。实际 UEFI FD 始终来自 a 槽；b 槽试写新 FD 不生效，更新 UEFI 必须写 a 槽。r254 已在本机 a/b 双槽实测冷启、`opd-ota write` A→B 自动成功和手动 `rollback` B→A；掉电/坏槽/tries 耗尽故障矩阵尚未验证。公开安装仍为 NO-GO，见 [`docs/release-audit-2026-12-15.md`](docs/release-audit-2026-12-15.md)。
 
 ---
 
@@ -33,7 +33,7 @@
 | 硬件视频解码 | 可用（H.264/HEVC/VP9；HEVC 4K） | VCP 冷启动后注册 `/dev/videoN`（节点号由 probe 顺序决定，用 `v4l2-ctl --list-devices` 查）；ffmpeg、GStreamer 与 Chromium 均可调用；2026-12-06 修复 HEVC 首帧/4K 的 START 参数顺序后，HEVC 320×240 10/10、3840×1920/2160 30 帧 3/3、VP9 320×240 3/3 通过；2026-12-09 修回属性表双键（`layout.debug 1` + `layout.mode 0`）后出图与软件解码**逐字节一致**（320×240 与 1080p High+B 帧的 Y/UV 均 PSNR=inf），Chromium 播 4K 画面正常；2026-12-09 另加入 10-bit（固件 `MT2R` 布局）支持：H.264 High 10 解码到 P010，亮度与软件解码逐像素相等、色度差 ≤3；teardown 失败自动重试，最后会话关闭时释放 PM 引用。注意 3840×2160 的 H.264 在 ffmpeg 下受客户端 capture buffer 数量限制会报 `can't request capture buffers`（HEVC 4K 不受影响） |
 | 硬件视频编码 | 可用（H.264/HEVC ≤ 4K） | `mtk-vcp-venc` 注册 `/dev/videoN`（V4L2 M2M，节点号同样由 probe 顺序决定），ffmpeg 与 GStreamer 可调用 |
 | 闪光灯 | 可用 | `opd-flash.ko` 接 LED flash class 与 V4L2 flash，torch/flash 可用，700 ms 超时自动关断 |
-| A/B 槽与 OTA | 可用（UEFI 自动回滚已上机验证） | `opd-ota` 从系统内写非活动槽、整分区校验并切换；UEFI `CheckpointDxe` 递减 tries 并在耗尽后自动换槽。实测 UEFI FD 来自 **a 槽**：b 槽试写新 FD 不生效；新 FD 写入 a 后 BIOS 日期变为 `12/06/2026`。停用成功标记后把 b 置 pending tries=1，b 启动时 1→0；再次重启 UEFI 自动切回 a 并从 a 的 OPDL 启动。新 FD 自 r240 起纳入发布产物，日常仍可手动 `rollback` |
+| A/B 槽与 OTA | 可用（A↔B 实机通过；故障注入待测） | `opd-ota` 用内核命令行 `opd.boot_slot=a/b` 确认运行槽，拒绝写运行槽或已有未决事务；写前撤销目标 `successful`，校验块设备真实容量和完整镜像，重启后由 `opd-slot-successful.timer` 等待图形目标与显示管理器后标记成功。`CheckpointDxe` 递减 tries、耗尽后自动换槽，并追加槽位 token。实测 r254 从 a `opd-ota write` 到 b 自动成功、`rollback` 回 a 均正常；实际 UEFI FD 来自 **a 槽**，更新 UEFI 写 a 槽。掉电/坏槽/tries 耗尽故障注入仍未验证 |
 
 ### 当前主要已知问题
 
@@ -111,7 +111,7 @@
 make kernel KDIR=/path/to/linux-7.3.4
 ```
 
-脚本会先由 `initramfs/` 重建 `build/arch-initramfs.cpio`（并校验归档内 `init` 与源码一致，不改写已发布的 `output/arch-initramfs.cpio`），再复制配置文件、按 `scripts/patch-order.txt` 的显式顺序打入 `kernel/patches/` 下的全部补丁（当前 25 个：01–24 加 `05b`；不能用 glob 排序）、编译 `Image` 与内树模块，并重新生成 DTB：`Image` 输出到 `output/kernel/`，DTB 输出到 `output/dtb/opd2407-<RELEASE>.dtb`（`RELEASE` 取自 `scripts/release.txt`，当前 `r251-tcpm-quiet`，可用第二个参数或 `RELEASE=` 指定）。`kernel/Image` 与 DTB 会自动写回 `output/SHA256SUMS`。
+脚本会先由 `initramfs/` 重建 `build/arch-initramfs.cpio`（并校验归档内 `init` 与源码一致，不改写已发布的 `output/arch-initramfs.cpio`），再复制配置文件、按 `scripts/patch-order.txt` 的显式顺序打入 `kernel/patches/` 下的全部补丁（当前 25 个：01–24 加 `05b`；不能用 glob 排序）、编译 `Image` 与内树模块，并重新生成 DTB：`Image` 输出到 `output/kernel/`，DTB 输出到 `output/dtb/opd2407-<RELEASE>.dtb`（`RELEASE` 取自 `scripts/release.txt`，当前 `r254-audit-fixes`，可用第二个参数或 `RELEASE=` 指定）。脚本把本次 release 写入唯一 `CONFIG_LOCALVERSION`（当前内核 `7.3.4-r254-audit-fixes`），并自动生成同批模块树；`kernel/Image` 与 DTB 会写回 `output/SHA256SUMS`（若重建旧版，请用 `RELEASE=` 显式传名，不要改 `release.txt`）。
 
 发布前建议跑一次干净树验证：
 
@@ -136,13 +136,13 @@ make modules KDIR=/path/to/linux-7.3.4
 
 ```bash
 ./scripts/pack-boot.sh \
-  --base  output/images/boot-r252-vcp-deps.img \
+  --base  output/images/boot-r254-audit-fixes-clean-a.img \
   --image output/kernel/Image \
-  --dtb   output/dtb/opd2407-r252-vcp-deps.dtb \
+  --dtb   output/dtb/opd2407-r254-audit-fixes.dtb \
   --out   output/images/boot-custom.img
 ```
 
-打包只替换 `Image` 与 `DTB`，`base` 镜像中保留的 UEFI FD 原样带入；r252 只有一个 boot 镜像（不再分 `-a` 变体），两槽写同一个文件即可；实际启动的 UEFI FD 仍只来自 a 槽。
+打包只替换 `Image` 与 `DTB`，`base` 镜像中保留的 UEFI FD 原样带入；完整镜像只有一个统一文件，不再分 `-a`/`-b` 内核变体，两槽写同一个文件即可；实际启动的 UEFI FD 仍只来自 a 槽。
 
 64 MiB `boot` 镜像采用如下固定布局：
 
@@ -154,7 +154,7 @@ make modules KDIR=/path/to/linux-7.3.4
 | `0x3400000` | 设备树二进制文件（DTB） |
 | `0x4000000` | 镜像末尾（总长 64 MiB） |
 
-UEFI 会在启动时从 `misc` 分区的 `bootloader_control` 读取当前活动槽位，因此**两槽必须写入同一份内核与 DTB 载荷**。两个 boot 变体只在保留的 UEFI FD 上不同（分别为 `boot_a` / `boot_b` 的原值），请按槽位刷对应变体，不能用一个文件 `both` 覆盖两槽。注意实际启动的 UEFI FD 来自 **a 槽**；b 槽变体里的 UEFI FD 不参与启动，更新 UEFI 必须写 a 槽（见 [`docs/status.md`](docs/status.md)）。
+UEFI 会在启动时从 `misc` 分区的 `bootloader_control` 读取当前活动槽位，因此**两槽必须写入同一份内核与 DTB 载荷**。boot 镜像已统一为单一文件（r252 起），不再维护按槽位的 MD5/变体；但实际启动的 UEFI FD 仍来自 **a 槽**，b 槽里的 FD 不参与启动，更新 UEFI 必须写 a 槽。若两槽都要换成含新 UEFI FD 的完整镜像，可分别写非活动槽并重启（见 [`docs/install.md`](docs/install.md) 与 [`docs/ota.md`](docs/ota.md)）。
 
 ### 4. 构建 UEFI（可选）
 
@@ -184,9 +184,9 @@ systemctl enable --now opd-thermal.service
 在确认已完成原厂分区备份、校验过镜像 SHA256，且设备已进入 `fastboot` 模式后执行：
 
 ```bash
-./scripts/flash-boot.sh output/images/boot-r252-vcp-deps.img b   # 当前 a 运行
+./scripts/flash-boot.sh output/images/boot-r254-audit-fixes-clean-a.img b   # 当前 a 运行
 fastboot reboot
-./scripts/flash-boot.sh output/images/boot-r252-vcp-deps.img a
+./scripts/flash-boot.sh output/images/boot-r254-audit-fixes-clean-a.img a
 ```
 
 > **注意**：请勿执行 `fastboot reboot recovery`，也不要在没有串口或 UMS 等应急通道的情况下直接改写 `misc` 分区。具体原因请参见 [`docs/install.md`](docs/install.md)。
@@ -203,16 +203,14 @@ fastboot reboot
 
 ## 当前版本基线
 
-- **基线版本**：`r252-vcp-deps`（2026-12-11：修 `MTK_VCP` 的 Kconfig 依赖只认 `MTK_IOMMU`、以及 `MTK_IOMMU_MT6895=m` 的 `select MTK_SMI` 把 SMI 压成 `=m` 两处问题；`MTK_IOMMU_MT6895` 改内建，VCP 三件套恢复 `=m`；DTB 与 r251 逐字节相同；内核 `7.3.4`，UEFI FD 为 r249 `54dad533…`）
-- **boot 镜像**：`output/images/boot-r252-vcp-deps.img`（`2d0c5fb3…`，两槽同文件；r251 `boot-r251-tcpm-quiet.img` = `144c6c33…` 仍是可用回退）
-- **内核 Image**：`output/kernel/Image`（`235a425f…`，45,525,504 B）
-- **设备树 DTB**：`output/dtb/opd2407-r252-vcp-deps.dtb`（`6f587a21…`，65,374 B，与 r251 逐字节相同）
-- **内树模块安装包**：`output/modules/install/modules-7.3.4.tar`（`a852d539…`，92,057,600 B，`modules_install` + strip，换 Image 必须同批）
-- **UEFI FD**：`output/images/SILICIUM_UEFI-opd2407-r249-auditround3.fd`（`54dad533…`，2,097,152 B）
-- **Wi-Fi 模块**：`output/modules/wifi/mt7921-common.ko`（`ed697640…`，r252：固件日志转发默认关闭，`mt7921_fwlog` 可运行时打开）
-- **闪光灯模块**：`output/modules/leds/opd-flash.ko`（`d1f19db2…`，超时 work 死锁已修）
-- **回滚基线**：`r250`、`r249`、`r247`、`r246`、`r245`、`r244`、`r243`、`r240`、`r239`、`r238`、`r237`、`r236`、`r235`、`r224`、`r221`、`r220`
-- **审计修复**：显示/触摸、USB-C/PMIC、相机/VDEC、热管理/IOMMU、rootfs 与 WiFi 的 R2/R3 结果见 `审计-代码缺陷.md` §21；r238 闪光灯死锁修复见 §22.10；A/B 自动回滚见 §22.18
+- **基线版本**：`r254-audit-fixes`（2026-12-16：Linux `7.3.4-r254-audit-fixes`；修复发布审计 RC-01～RC-19 的可发布范围项，含 UEFI 槽位 token 与 OTA 事务/健康门禁、唯一 release 模块包、驱动回收与相机/GPU/充电修复、USB 睡眠钩子和人脸桥授权；开发候选已完成本机 a/b 双槽验收；公开安装仍待冻结包与新 rootfs 复验）
+- **boot 镜像**：`output/images/boot-r254-audit-fixes-clean-a.img`（`4663ee06…`，64 MiB，两槽同文件；r252 `boot-r252-vcp-deps.img` = `2d0c5fb3…` 仍是上一版可用回退）
+- **内核 Image**：`output/kernel/Image`（`d401fc98…`，45,525,504 B）
+- **设备树 DTB**：`output/dtb/opd2407-r254-audit-fixes.dtb`（`bd1b63f7…`，65,358 B）
+- **模块安装包**：`output/modules/install/modules-7.3.4-r254-audit-fixes.tar`（`d1f08cc2…`，92,620,800 B，唯一 release，内树 + 树外模块，换 Image 必须同批）
+- **UEFI FD**：`output/images/SILICIUM_UEFI-opd2407-r254-audit-fixes.fd`（`76a9d81e…`，2,097,152 B）
+- **回滚基线**：`r252`、`r250`、`r249`、`r247`、`r246`、`r245`、`r244`、`r243`、`r240`、`r239`、`r238`、`r237`、`r236`、`r235`、`r224`、`r221`、`r220`
+- **审计修复**：2026-12-15/16 全量审计与 r254 实机验收见 [`docs/release-audit-2026-12-15.md`](docs/release-audit-2026-12-15.md)（RC-01～RC-19）；旧 R2/R3 记录见 `审计-代码缺陷.md` §21；闪光灯死锁见 §22.10；A/B 自动回滚见 §22.18
 
 基线细节与逐项校验值见 [`output/README.md`](output/README.md) 与 [`docs/status.md`](docs/status.md)。
 

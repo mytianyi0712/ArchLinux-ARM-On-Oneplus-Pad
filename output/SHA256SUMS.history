@@ -15,3 +15,6 @@ e6335bc4e25e3bac09ca5108f27e4507e36e63eb0f73382f2f555ed413d87897  ./test/boot-op
 a5e938bc542874c8f0d2eb6b56428de9d0419db25c4536bc4be096423ff7a024  ./test/boot-opd2407-vcp-diag.img
 0b632d499409b73efa207b3764c979d0d77f81801aa68dcb37332b7579d9db18  ./test/boot-r238-flash-uefi-ab.img
 0b632d499409b73efa207b3764c979d0d77f81801aa68dcb37332b7579d9db18  ./test/boot-r238-flash-uefi-ab-a.img
+2d0c5fb3d4f56d87de1b66b8d79c9cfe6e40963fb92678c97ac13ec5b21570dd  ./images/boot-r252-active-backup.img
+2d0c5fb3d4f56d87de1b66b8d79c9cfe6e40963fb92678c97ac13ec5b21570dd  ./images/boot-r252-slotb-backup.img
+dcc08712a752bbbcba7dd561d74d419917f5c1d783d972acd407f420cd812d7a  ./dtb/opd2407-r253-svooc-irq.dtb

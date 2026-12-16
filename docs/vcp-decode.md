@@ -71,8 +71,8 @@ HEVC 320×240 与 3840×2160 均连续解码通过；2026-12-09 起 8-bit 出图
 
 | 文件 | 作用 |
 |---|---|
-| `/lib/modules/7.3.4/kernel/drivers/media/platform/mediatek/vcodec/vcp/mtk-vcp-vdec.ko` | VDEC V4L2 前端；注册 `/dev/videoN`（节点号由 probe 顺序决定，用 `v4l2-ctl --list-devices` 查） |
-| `/lib/modules/7.3.4/kernel/drivers/remoteproc/mtk_vcp.ko` | VCP 冷启动与 IPI |
+| `/lib/modules/<release>/kernel/drivers/media/platform/mediatek/vcodec/vcp/mtk-vcp-vdec.ko` | VDEC V4L2 前端；注册 `/dev/videoN`（节点号由 probe 顺序决定，用 `v4l2-ctl --list-devices` 查） |
+| `/lib/modules/<release>/kernel/drivers/remoteproc/mtk_vcp.ko` | VCP 冷启动与 IPI |
 | `/etc/modprobe.d/90-opd-vcp.conf` | `mtk_vcp` 启动参数（`tcm_load=1 ack_s0=1 assume_ready=1 no_thread=1 gipc_clear=1 stop_ms=0`；`wdt_off/no_reset/dump_fail/manual_release/pm_reinit` 为调试开关，已移到 `zz-opd-vcp-debug.conf.example`，**默认不启用**） |
 | `/etc/modprobe.d/zz-vcp-noload.conf` | 关闭 udev 自动加载，改由 `opd-vcp.service` 按顺序加载 |
 | `/etc/systemd/system/opd-vcp.service` | 启动 VCP、等待 `remoteproc0` running，再加载 `mtk-vcp-vdec` |
