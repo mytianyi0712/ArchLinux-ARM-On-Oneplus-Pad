@@ -2,19 +2,8 @@
 # current baseline: vcp bring-up scraps and bench images under test/.
 # check-sums.sh reads this file as a second inventory; nothing here is
 # a release binary.
-fa30d643f92ace3d190c14f10f785022f4a0fe0afeb5a58ff77bef8e23240be5  ./images/boot-r222-vcp.img
-18fc79e06bba45bac24657e3cfb2fae72738e57d89e99d640c86e4cd0fd33d99  ./images/boot-r222-vcp2.img
-eece545637616ae71402f502600302081a570156d17f71f01bdd5441b3752900  ./images/boot-r222-vcp3.img
-a700a25aba8948b9d23d2b898736fbbeb34d1f328907de6c4c0cb0ce4912c836  ./images/boot-r222-vcp4-debug.img
-52ae4d098fb03f33a495d3da7f6b90762eeb6f6b7fbf5cae0f82a8f9780431db  ./dtb/opd2407-r222-vcp.dtb
-3da77aee714d34d75b1f10a5dbbfdbca3aac70dfa6d164d2f78f3d37af8bbe63  ./dtb/opd2407-r222-vcp2.dtb
 f2413a226b47d4dbf3d25a9cf1d73a8a38a89cd9163551d15c27e486fa0e6b96  ./dtb/opd244-vdec-opp.dtb
-52ea83f80c57a4c3ab6e9073df2210eefd87769a269d9843955bc88eda8d6850  ./test/boot-opd2407-vcp-readonly.img
-e6335bc4e25e3bac09ca5108f27e4507e36e63eb0f73382f2f555ed413d87897  ./test/boot-opd2407-vcp-probe.img
-494fb96eb8cf7b0a9e87413beab70269ec38ed1e9ad0c5770302c70b378f5e13  ./test/boot-opd2407-vcp-tcm.img
-a5e938bc542874c8f0d2eb6b56428de9d0419db25c4536bc4be096423ff7a024  ./test/boot-opd2407-vcp-diag.img
 0b632d499409b73efa207b3764c979d0d77f81801aa68dcb37332b7579d9db18  ./test/boot-r238-flash-uefi-ab.img
 0b632d499409b73efa207b3764c979d0d77f81801aa68dcb37332b7579d9db18  ./test/boot-r238-flash-uefi-ab-a.img
 2d0c5fb3d4f56d87de1b66b8d79c9cfe6e40963fb92678c97ac13ec5b21570dd  ./images/boot-r252-active-backup.img
 2d0c5fb3d4f56d87de1b66b8d79c9cfe6e40963fb92678c97ac13ec5b21570dd  ./images/boot-r252-slotb-backup.img
-dcc08712a752bbbcba7dd561d74d419917f5c1d783d972acd407f420cd812d7a  ./dtb/opd2407-r253-svooc-irq.dtb

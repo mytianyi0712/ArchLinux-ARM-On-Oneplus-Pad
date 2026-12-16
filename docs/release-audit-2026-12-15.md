@@ -11,13 +11,13 @@
 
 | ID | 当前状态 | 已完成与验证 |
 |---|---|---|
-| RC-01 | **已撤销危险推荐；待产物隔离复核** | `docs/install.md` 删除 r220 回滚步骤并标注 r251 以前须用 `scripts/check-boot-init.py` 验证；`flash-boot.sh` 默认比对当前 `initramfs/init`，旧 init 镜像直接被拒绝。旧的未登记 r220/r221 等归档仍需从分发渠道物理隔离并轮换曾用设备凭据。 |
+| RC-01 | **已撤销危险推荐；产物已隔离（2026-12-16）** | `docs/install.md` 删除 r220 回滚步骤并标注 r251 以前须用 `scripts/check-boot-init.py` 验证；`flash-boot.sh` 默认比对当前 `initramfs/init`，旧 init 镜像直接被拒绝。旧的未登记 r220/r221 等归档已从 `output/` 移入仓库外 `../归档/隔离-危险旧init镜像-20261216/`（含 r222/r223、r253 及配套 DTB/test 件，清单条目已移除），仍需轮换曾用设备凭据。 |
 | RC-02 | **已修安装流程** | `rootfs/README.md` 改用 `rsync -rlt --chown=root:root --chmod=Dgo-w,Fgo-w`；`docs/install.md` 明确必须强制 root 属主并补首次用户/密码准备。未在全新 rootfs 实装复验。 |
 | RC-03 | **新门禁已上机验证默认降级；矩阵未跑** | `opd-sc8547a.conf` 默认 `opd_vooc_svooc_authorized=0` 与 `opd_vooc_auto_chg_en=0`；驱动把安全许可门放在线上授权前，停泵失败/错误路径不再盲目交接主充，增加 `.shutdown`，补互斥与错误处理。r254 新模块实机参数两值均为 0，普通 5 V 充电工作（USB 约 5.16 V/1.40 A，电池 Charging），适配器 VOOC 握手仍周期性报 stall/重启但泵未被授权。多适配器、热态、温升和故障注入矩阵未跑；电池温度缺口仍未验收。 |
 | RC-04 | **已修并实机验收** | `opd-slot-successful.timer` + service 后置健康确认，不再让 oneshot 等待 `graphical.target` 自阻塞。新 UEFI 在 a/b 槽分别传递 `opd.boot_slot=a/b`；b 槽启动后由 timer 自动健康检查并标记成功，回滚到 a 后正常 running。 |
 | RC-05 | **A→B 写入/切换/自动成功与 B→A 回滚已实机验证；掉电/坏槽自动回退未测** | `opd-ota` 增加运行槽 token 校验、锁与事务状态，写前撤销目标成功标记、保留已知好槽，拒绝用不明槽位作当前槽；实机暴露并修复分区大小校验对块设备返回 0 的 RC-16。真机验证 `opd-ota write` 从 a 写 b 并切 b，b 启动后自动标记 `successful=1`；`opd-ota rollback` 从 b 切回 a 并正常启动。两槽均已刷入含新 UEFI/Image/DTB 的干净镜像；未验证故意写坏目标、掉电或 tries 耗尽后的自动回退。 |
 | RC-06 | **发布门已加；缺候选包** | `scripts/check-sums.sh --release` 要求所有清单项存在并匹配、至少验证到产物；`make check-release` 已加入。初审发现 14 项不一致（11 模块哈希、3 未登记）；r254 构建产物不是冻结发布包。公开候选包与匿名下载链尚未建立。 |
-| RC-07 | **已修门禁与命名** | `scripts/release.txt` 改用新标签 `r254-audit-fixes`；`build-kernel.sh` 禁止覆盖已有同名但内容不同的 DTB；`mk-boot.py` 与 `flash-boot.sh` 改用实测 65,376 B 安全门。未重建发布包，r253 实验件仍需隔离。 |
+| RC-07 | **已修门禁与命名；r253 实验件已隔离** | `scripts/release.txt` 改用新标签 `r254-audit-fixes`；`build-kernel.sh` 禁止覆盖已有同名但内容不同的 DTB；`mk-boot.py` 与 `flash-boot.sh` 改用实测 65,376 B 安全门。未重建发布包，r253 实验件已于 2026-12-16 移入仓库外隔离区（RC-01 同批）。 |
 | RC-08 | **唯一 release 构建与干净模块包已实机验证；全新 rootfs 安装未验** | `build-modules.sh` 显式打包树外模块并生成/校验随包 `modules.dep`、`modules.alias`，不再依赖主机搜索顺序；`build-kernel.sh` 设置 `CONFIG_LOCALVERSION=-r254-audit-fixes`、关闭 `LOCALVERSION_AUTO`。模块包 1701 个模块、11 个 extra，含旧副本注入自检会失败；`check-modules-package.py` 放行最终包。实机 `/lib/modules/7.3.4-r254-audit-fixes` 中 GPU、相机、充电、Wi-Fi 均解析到包内规范路径。全新 rootfs 从公开底包安装仍未复验。 |
 | RC-09 | **已修并改默认；实机桥验证通过** | `opdface.service`/`opdface-fprint.service` 默认不 enable；CLI/PAM 去除 `.secret` 口令存取并在启动时清理旧文件；D-Bus 桥的 Claim/验证/登记/删除绑定原连接，断线撤销并冻结异步请求。`pam_face selftest` 11/11、Python 编译检查通过；实机部署后确认旧 `.secret` 被清理、独占 Claim 被拒、其他连接 Release 被拒、原连接断开后可重新 Claim/Release。当前实机旧 enable 符号仍保留，公测安装包默认停用需另行确认。 |
 | RC-10 | **已修；实机钩子验证通过，完整睡醒待测** | 新增 `systemd-sleep` pre/post 钩子；旧 `opd-usb-sleep.service` 变兼容 no-op，文档改为钩子方案。实机部署钩子后执行 pre/post，UDC 按预期解绑并恢复；待连续两次完整睡醒及 ACM/UMS/Wi-Fi/图形恢复复测。 |

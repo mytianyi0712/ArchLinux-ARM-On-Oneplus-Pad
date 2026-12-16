@@ -81,7 +81,7 @@ sha256sum output/images/boot-r254-audit-fixes-clean-a.img output/kernel/Image \
 > 实际启动的 UEFI FD 仍来自 a 槽。换 Image 时必须同批安装唯一的 `/lib/modules/7.3.4-r254-audit-fixes`：
 > `rel="$(uname -r)"; tar -xf "modules-$rel.tar" -C /; depmod "$rel"`；不要往旧 `7.3.4/extra/` 手工复制
 > `output/modules/*/*.ko`，否则旧模块可能遮蔽规范模块（发布审计 RC-15，见 [`build.md`](build.md) 2.0 节）。
-> **不要**从 r251 及更早镜像中随意挑一个回滚：回滚前必须用 `python3 scripts/check-boot-init.py <boot.img>` 确认内嵌 init 是已审计版本；r220/r221、4 个 r222 实验镜像与 r223 使用会开放未认证 root shell 的旧 init，必须从发布库存隔离，不得分发或推荐。r252 是上一版可用回退（`2d0c5fb3…`），但仍需按同一方式核对 init。
+> **不要**从 r251 及更早镜像中随意挑一个回滚：回滚前必须用 `python3 scripts/check-boot-init.py <boot.img>` 确认内嵌 init 是已审计版本；r220/r221、4 个 r222 实验镜像与 r223 使用会开放未认证 root shell 的旧 init，已于 2026-12-16 从 `output/` 移入仓库外 `../归档/隔离-危险旧init镜像-20261216/`（连同超 65,376 B 门限的 r253 实验件），不得分发或推荐。r252 是上一版可用回退（`2d0c5fb3…`），但仍需按同一方式核对 init。
 > 公开安装仍为 NO-GO：尚无冻结公开包、全新 rootfs 安装复验与完整故障矩阵，详见 [`release-audit-2026-12-15.md`](release-audit-2026-12-15.md)。
 
 ---

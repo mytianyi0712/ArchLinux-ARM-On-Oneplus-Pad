@@ -17,7 +17,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "rootfs/overlay/usr/local/sbin/opd-ota"
-IMAGE = ROOT / "output/images/boot-r253-svooc-irq.img"
+IMAGE = ROOT / "output/images/boot-r254-audit-fixes-clean-a.img"
 IMG_SIZE = 0x4000000
 PREFIX_SIZE = 0x400000
 BCB_OFF = 2048

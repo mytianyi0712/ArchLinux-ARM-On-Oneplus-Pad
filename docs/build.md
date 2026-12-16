@@ -284,11 +284,11 @@ initramfs 归档**只能由脚本从 `initramfs/` 生成**，不允许手工改�
 脚本会：
 
 1. 从 `initramfs/` 准备 `{bin,dev,proc,sys,tmp}` 与 `init`；
-2. 找到静态 aarch64 `busybox`：依次用 `--busybox PATH`、`$OPD_BUSYBOX`、以及已发布 `output/arch-initramfs.cpio` 里的 `bin/busybox`（仓库从不跟踪 bin/busybox），都找不到时报错并给出获取方式；
+2. 找到静态 aarch64 `busybox`：依次用 `--busybox PATH`、`$OPD_BUSYBOX`、以及 `build/arch-initramfs.cpio` 或旧 `output/arch-initramfs.cpio` 里的 `bin/busybox`（仓库从不跟踪 bin/busybox；后者已于 2026-12-16 隔离，其 busybox 提取保存在 `../归档/隔离-危险旧init镜像-20261216/busybox-aarch64-static`），都找不到时报错并给出获取方式；
 3. 用 `cpio -H newc` 打包到 `build/arch-initramfs.cpio`（`build/` 是构建产物，已 gitignore），并**校验归档内 `./init` 的 sha256 与 `initramfs/init` 相同**，不一致直接失败；
 4. `SOURCE_DATE_EPOCH=...` 时产出逐字节可复现的归档。
 
-已发布的 `output/arch-initramfs.cpio` 默认**不被覆盖**（覆盖会改动已发布哈希）；确需更新发布归档时显式写：`./scripts/build-initramfs.sh --out output/arch-initramfs.cpio` 并随后重编内核、更新清单。
+旧的 `output/arch-initramfs.cpio`（内嵌危险旧 init `da276432…`）已于 2026-12-16 移入隔离区，不再作为基线；当前 initramfs 内嵌于 `output/kernel/Image`，可用 `build/arch-initramfs.cpio` 或 `OPD_BUSYBOX` 提供 busybox。
 
 `build-kernel.sh` 每次都会先重新生成 `build/arch-initramfs.cpio` 并把它设为 `CONFIG_INITRAMFS_SOURCE`，所以“改了 init 再编内核，编进去的还是旧 init”不再可能。只重打 `boot` 镜像不会更新 `Image` 里已内嵌的 initramfs，仍需重编内核。
 
@@ -373,9 +373,9 @@ modules-7.3.4-r254-audit-fixes.tar  d1f08cc2904d06bb16c534cc20dc7982b4acbbdb11aa
 boot-r252-vcp-deps.img (回退)       2d0c5fb3d4f56d87de1b66b8d79c9cfe6e40963fb92678c97ac13ec5b21570dd
 ```
 
-`output/SHA256SUMS` 覆盖当前基线与历史产物（r221–r254 回滚基线、实验镜像与 VCP/VDEC），`output/SHA256SUMS.history` 收调试用的 vcp/bench 镜像；`make check` 两份都校验。
+`output/SHA256SUMS` 覆盖当前基线与历史产物（r224–r254 回滚基线、实验镜像与 VCP/VDEC；r220–r223/r253 已于 2026-12-16 隔离），`output/SHA256SUMS.history` 收仍留在 output/ 的调试件（r238 flash-ab 测试镜像等）；`make check` 两份都校验。
 
-> `images/boot-r222-vcp*.img`、`dtb/opd244-vdec-opp.dtb`、`test/**` 等调试产物记在 `output/SHA256SUMS.history`（2026-12-11 补齐）；`kernel/Image`、当次 `RELEASE` 的 DTB 与 `lvts_thermal.ko` 在 `SHA256SUMS` 中。`build-kernel.sh` 会写回 `kernel/Image` 与 DTB，`make check` 额外断言这三项都在清单中且哈希匹配。
+> `dtb/opd244-vdec-opp.dtb`、`test/boot-r238-flash-uefi-ab*.img` 等调试产物记在 `output/SHA256SUMS.history`（r222/r253 等已隔离件条目已移除）；`kernel/Image`、当次 `RELEASE` 的 DTB 与 `lvts_thermal.ko` 在 `SHA256SUMS` 中。`build-kernel.sh` 会写回 `kernel/Image` 与 DTB，`make check` 额外断言这三项都在清单中且哈希匹配。
 
 ### rootfs 覆盖层新增项校验
 

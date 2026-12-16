@@ -148,7 +148,7 @@ cam -l
 dmesg | grep -E '1e810000.iommu: bound|mtk-camsv|larb:29|hi846'
 ```
 
-- **只识别到单路摄像头**：前摄固定连接 CAMSV C，确认使用 r220 及以上版本的 DTB 与对应的 `cam-libcamera.sh`。
+- **只识别到单路摄像头**：前摄固定连接 CAMSV C，确认使用 r224 及以上版本的 DTB（r220/r221 已隔离，仅存隔离归档）与对应的 `cam-libcamera.sh`。
 - **唤醒 `larb29` 时内核 oops**：通常是因为设备树中 `mdp` IOMMU 的 larb 列表错误包含了显示侧的 larb13/14，请换回正确的 DTB。
 - **同时打开前后摄提示 `pad 0/0 busy`**：目前受限于 libcamera simple pipeline 单实例设计，不支持双摄同时出流。
 - **画面整体偏绿**：缺少 `hi846.yaml` 传感器标定文件，属于软件 ISP 白平衡与色彩矩阵未标定问题，并非硬件链路故障。

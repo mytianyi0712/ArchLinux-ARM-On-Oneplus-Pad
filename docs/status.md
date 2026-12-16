@@ -70,9 +70,10 @@
 | `output/modules/core/mt8196.ko` | `e6c58a188d144a2df880fdd42321175a1ab90092fc7d3b78779febe6773020b2` |
 | `rootfs/overlay/root/cam-app/cam-libcamera.sh` | `a55d4b95e9b8b70de03d193f2408a4a12206b76eddf8001b5b0d6f9152604947` |
 
-回滚与 VCP/VDEC 调试基线的产物（`boot-r221-thermal*`、`boot-r220-larb29`、
-`boot-r223-iommu`、`dtb/opd2407-r220.dtb`/`r221.dtb`、`vcp/`、`vaapi/`）
-保持不变，完整校验和见 [`output/SHA256SUMS`](../output/SHA256SUMS)。
+VCP/VDEC 调试模块（`vcp/`、`vaapi/`）保持不变，校验和见 [`output/SHA256SUMS`](../output/SHA256SUMS)；
+危险旧 init 镜像 `boot-r220-larb29`、`boot-r221-thermal*`、`boot-r222-vcp*`、`boot-r223-iommu`、超门限的
+`boot-r253-svooc-irq` 及对应 `dtb/opd2407-r220.dtb`/`r221.dtb`/`r222-vcp*.dtb`/`r253-svooc-irq.dtb`
+已于 2026-12-16 移出 `output/`，归档在 `../归档/隔离-危险旧init镜像-20261216/`，不得分发或推荐（RC-01/RC-07）。
 
 ---
 

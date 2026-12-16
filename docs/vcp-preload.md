@@ -2,14 +2,14 @@
 
 > VCP 实验基线：r220（`boot-r220-larb29.img`、`Image-r206`、`opd2407-r220.dtb`、`SILICIUM_UEFI-opd2407-r214.fd`）。
 > 2026-11-29 18:00 后系统已升级到 r221 热管理基线（两槽 `boot-r221-thermal*.img`），
-> 本文 §0 的槽位描述仅代表 VCP 实验当时；r220 回滚镜像仍在 `output/images/boot-r220-larb29.img`。
+> 本文 §0 的槽位描述仅代表 VCP 实验当时；上述 r220/r221 实验件因旧 init 危险已于 2026-12-16 移出 `output/`，现仅存于仓库外 `../归档/隔离-危险旧init镜像-20261216/`，不得分发或推荐。
 > 本文只记录静态结论、已落地的只读代码和待上机的实验设计；**默认构建不会访问 VCP 安全保留块**。
 
 ## 0. 当前状态（2026-11-29 收尾，待后续处理）
 
 - **设备可正常启动（VCP 实验当时）**：活动槽 `_a`，`boot_a` 是 diag 镜像
   `a5e938bc…`（每次启动发布 `OpdVcpBoot`/`OpdVcpImage`/`OpdVcpProbe`），
-  `boot_b` 当时仍是 r220 基线 `7c030d2e…`；回滚就是把 `boot_b` dd 回 `boot_a`。r221 之后两槽都已换成 `boot-r221-thermal*`。
+  `boot_b` 当时仍是 r220 基线 `7c030d2e…`（已隔离）；回滚就是把 `boot_b` dd 回 `boot_a`。r221 之后两槽都已换成 `boot-r221-thermal*`（已隔离）。
 - **H1（镜像缺失）不成立**：`region_info` 用当前 `vcp_a` 填好，
   `TCM[0x2000:]` 却全 0 → 核没执行 stub。细节见 §4.1。
 - **平台没有存储块驱动**：UEFI 读 `vcp_a` 不可行（除非补 UFS DXE 栈）。
@@ -51,7 +51,7 @@
 
 - **2026-11-29 23:20 VDEC 硬解跑通（H.264）**：`mtk-vcp-vdec.ko`
   `1ef14179…`、`mtk_vcp.ko` `eb5eaea8…`，均已装到设备；boot 仍为
-  `main/output/images/boot-r223-iommu.img`（`1a6d8b83…`，内置 r221 DTB，
+  `main/output/images/boot-r223-iommu.img`（`1a6d8b83…`，已隔离；内置 r221 DTB，
   VCP/VDEC iommus `0x50560`）。`ffmpeg -c:v h264_v4l2m2m -i /root/t.h264
   -f null -` 解码 **30 帧**；raw NV12 输出 3 686 400 B
   （30×320×256×1.5），逐帧亮度/非零像素不同，同 boot 连续两次会话成功，
@@ -185,9 +185,9 @@ DRAM 0xbe700000          : dram payload（0x1aa58d）
 | `SILICIUM_UEFI.fd`（探针） | 2 MiB | `0be0dcbe4380c6006efe668b2323063bd50ac463cada860a23420222f0301fa8` |
 | `DegasVcpDxe.efi` | 53,760 B | `ac6daec14c26b820771cc6621a062d5bc7c3d5f86feb448f358ba46359cfe153` |
 
-实验产物已放在 `output/test/`：`SILICIUM_UEFI-opd2407-vcp-readonly.fd`
-（`61f5e7bc…`）、`SILICIUM_UEFI-opd2407-vcp-probe.fd`（`0be0dcbe…`）以及可直接刷入的
-`boot-opd2407-vcp-probe.img`（`e6335bc4…`），用途与回滚说明见 `output/test/README.md`。
+实验产物（原 `output/test/`，2026-12-16 已隔离至 `../归档/隔离-危险旧init镜像-20261216/test/`）：
+`SILICIUM_UEFI-opd2407-vcp-readonly.fd`（`61f5e7bc…`）、`SILICIUM_UEFI-opd2407-vcp-probe.fd`
+（`0be0dcbe…`）以及 `boot-opd2407-vcp-probe.img`（`e6335bc4…`），用途与回滚说明见隔离区的 `test/README.md`。
 
 FVMAIN 使用 92%，剩余 `0x28158`（约 160 KiB），空间充足。
 
@@ -246,7 +246,7 @@ OpdVcpProbe = tcm0=0001A891 loader=06C00001/00002000 fw=06C02001/00030A00
 
 - **DXE 阶段读 TCM 是安全的**，而且能读到真实数据：`TCM[0]=0x0001a891`、`region_info`
   完整。Linux 侧 `vcp_dump.ko`（`ioremap` 0x40000）读到的 `0x1a891 0x6c00001` 与之一致，
-  全量 dump 存于 `output/test/tcm-20261129.bin`（`22d24a4f…`）。
+  全量 dump 原存于 `output/test/tcm-20261129.bin`（`22d24a4f…`，已隔离）。
 - **`region_info` 是用当前 `vcp_a` 填的**：`dram_size=0x1aa58d` 正好等于现分区的
   `_dram` 长度 → LK 确实读了分区并填了 boot params，**H1（镜像缺失）不成立**。
 - **`TCM[0x2000:]` 全为 0**，而固件本体首指令应为 `0x02410113`（`vcp_a` 偏移 `0x2200`）

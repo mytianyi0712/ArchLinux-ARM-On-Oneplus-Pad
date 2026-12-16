@@ -1,7 +1,9 @@
 # output（本地预编译产物）
 
 本目录存放**当前基线**的预编译产物（镜像、DTB、内核与模块），用于直接刷机、校验与回滚。
-除本说明与 `SHA256SUMS` 外，其余文件均已 `.gitignore`，不进 Git。
+除本说明、`SHA256SUMS` 与 `SHA256SUMS.history` 外，其余文件均已 `.gitignore`，不进 Git。
+2026-12-16 起，旧 init 危险镜像（r220–r223）、超安全门限的 r253 实验件及配套实验产物已移出本目录，
+归档在仓库外 `../归档/隔离-危险旧init镜像-20261216/`（见其 README 与 SHA256SUMS），不得分发或推荐。
 
 ## 当前基线：r254-audit-fixes（2026-12-16）
 
@@ -38,13 +40,12 @@
 
 ```text
 output/
-├── images/      boot 镜像（r220…r254）、UEFI FD（r214/r239…r254）、历史 Image
-├── dtb/         opd2407-r220…r254 DTB（含实验 DTB）
+├── images/      boot 镜像（r224…r254，r220–r223/r253 已隔离）、UEFI FD（r239…r254）、历史 Image
+├── dtb/         opd2407-r224…r254 DTB（r220/r221/r222/r253 已隔离）
 ├── kernel/Image 当前内核（7.3.4-r254-audit-fixes）
 ├── modules/     audio bt camera core display gpu install leds sensors thermal vcp vaapi wifi
-├── arch-initramfs.cpio   已发布基线的 initramfs 归档
 ├── SHA256SUMS  校验和清单（全量）
-└── test/       VCP TCM dump 等调试样本（不进清单）
+└── test/       r238 flash-ab 调试样本（VCP 样本已隔离）
 ```
 
 ## 回滚基线
@@ -63,7 +64,7 @@ output/
 | r242 / r241 / r240 / r239 | `images/boot-r24{2,1,0,9}-*.img` | display ICC / VENC ICC / DVFSRC / UEFI A/B |
 | r238…r235 | `images/boot-r23{8,7,6,5}-*.img` | 闪光灯 / 生产 cmdline / 坞 9 V / s2idle |
 | r234-wfi / r233-spmi / r232-spmi / r230-teo / r229-cpuidle | `images/boot-r23*.img` | 续航与 SPMI 实验，成套使用 |
-| r224-audit / r221-thermal / r220-larb29 | `images/boot-r224-audit*.img` 等 | 早期回滚基线 |
+| r224-audit | `images/boot-r224-audit*.img` | 早期回滚基线（r220/r221/r222/r223 已隔离，不推荐） |
 
 逐文件哈希一律以 `SHA256SUMS` 为准（`sha256sum -c output/SHA256SUMS`），本表只列用途。
 
@@ -71,8 +72,9 @@ output/
 
 - `make check`：`sha256sum -c` 逐条比对，再断言 `kernel/Image`、当次 `RELEASE` 的 DTB 与
   `modules/thermal/lvts_thermal.ko` 都在清单中且哈希匹配；只校验、不改写。
-- `./scripts/build-initramfs.sh`：从 `initramfs/` 重建 `build/arch-initramfs.cpio`，
-  已发布的 `output/arch-initramfs.cpio` 默认不被覆盖。
+- `./scripts/build-initramfs.sh`：从 `initramfs/` 重建 `build/arch-initramfs.cpio`；busybox 取自
+  `--busybox`/`$OPD_BUSYBOX`/`build/arch-initramfs.cpio`（旧 `output/arch-initramfs.cpio` 已隔离，
+  其内 busybox 可从隔离区 `busybox-aarch64-static` 提供）。
 - `./scripts/build-kernel.sh /path/to/linux-7.3.4 [release]`：重建 initramfs 并编译内核，输出
   `output/kernel/Image` 与 `output/dtb/opd2407-<release>.dtb`。`release` 默认取
   `scripts/release.txt`；**当前是 `r254-audit-fixes`**。脚本把 release 写入唯一 `CONFIG_LOCALVERSION`
@@ -82,7 +84,7 @@ output/
 
 脚本产物统一由 `scripts/update-sums.sh` 写回 `SHA256SUMS`；需要单独补记时用 `make sums`。
 
-## 硬解产物（r223-iommu 调试基线）
+## 硬解产物（r223-iommu 调试产物，实验镜像已隔离）
 
 `modules/vcp/mtk-vcp-vdec.ko` `d9e40fb1…`（1,106,768 B）：只公布有回归矩阵的 codec
 （H.264/HEVC/VP9；其余需 `enable_unverified_codecs=1`），双键属性表（`layout.debug 1` + `layout.mode 0`）

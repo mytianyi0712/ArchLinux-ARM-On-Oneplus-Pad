@@ -10,9 +10,9 @@ It is host-only: it never invokes adb, fastboot or any flashing command.
 
 Usage:
     python3 firmware/tools/package_vcp_boot.py \
-        --base output/images/boot-r220-larb29.img \
-        --fd   output/test/SILICIUM_UEFI-opd2407-vcp-probe.fd \
-        --output output/test/boot-opd2407-vcp-probe.img
+        --base output/images/boot-r254-audit-fixes-clean-a.img \
+        --fd   /path/to/SILICIUM_UEFI-opd2407-<tag>.fd \
+        --output build/boot-opd2407-<tag>.img
 """
 
 from __future__ import annotations
@@ -229,7 +229,7 @@ def main() -> int:
     parser.add_argument(
         "--base",
         type=Path,
-        default=repo / "output/images/boot-r220-larb29.img",
+        default=repo / "output/images/boot-r254-audit-fixes-clean-a.img",
         help="boot v4 image whose non-FD contents are preserved",
     )
     parser.add_argument(

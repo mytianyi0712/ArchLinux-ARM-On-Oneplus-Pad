@@ -8,7 +8,7 @@ OPD2407 所使用的 UEFI 固件基于 [Project-Silicium/Mu-Silicium](https://gi
 | 上游基线 Commit | `964a886f3d1ad3f35137435b11287c8d6827437b` |
 | 平台包路径 | `Platforms/Xiaomi/degasPkg` |
 | 构建目标 | `CLANGPDB` / `AARCH64`，2 MiB FD，基址 `0x40200000` |
-| 当前预编译 FD | r214（SHA256: `4d2ecd02a2e3bffcb70a03b1e04ac0d6c966fe8973a9d9fec9375ab305bf3f52`） |
+| 当前预编译 FD | r254-audit-fixes（SHA256: `76a9d81e61162a2e51a36b55d3bb0ccbe238b1ad13a8922d1b3531398f16a4d5`） |
 
 ---
 

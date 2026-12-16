@@ -25,8 +25,11 @@
 # build product).  Lookup order:
 #   1. --busybox PATH
 #   2. $OPD_BUSYBOX
-#   3. the copy inside the published output/arch-initramfs.cpio if it exists
-#      (extracted to a temp dir, so a re-run keeps the same busybox)
+#   3. the copy inside build/arch-initramfs.cpio or (legacy) the published
+#      output/arch-initramfs.cpio if it exists (extracted to a temp dir, so a
+#      re-run keeps the same busybox).  The dangerous old published archive
+#      was quarantined on 2026-12-16; its busybox lives on as
+#      ../归档/隔离-危险旧init镜像-20261216/busybox-aarch64-static
 #   4. error with instructions
 #
 # Set SOURCE_DATE_EPOCH=... to get a byte-for-byte reproducible archive
@@ -75,9 +78,10 @@ if [ -z "$BUSYBOX" ] || [ ! -f "$BUSYBOX" ]; then
     cat >&2 <<'EOF'
 error: no static aarch64 busybox found.
 
-Place one at $OPD_BUSYBOX=/path/to/busybox, pass --busybox PATH, or keep the
-published output/arch-initramfs.cpio (its bin/busybox is reused).  A build
-machine that has never built this tree needs the binary once, e.g. from the
+Place one at $OPD_BUSYBOX=/path/to/busybox, pass --busybox PATH, or keep a
+build/arch-initramfs.cpio (its bin/busybox is reused).  A build machine that
+has never built this tree needs the binary once, e.g. from the
+../归档/隔离-危险旧init镜像-20261216/busybox-aarch64-static copy or the
 Arch Linux ARM aarch64 busybox package:
 
     curl -LO https://archlinuxarm.org/packages/aarch64/busybox-<ver>-aarch64.pkg.tar.xz
