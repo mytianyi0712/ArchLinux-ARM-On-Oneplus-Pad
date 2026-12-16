@@ -233,7 +233,7 @@ for c in /sys/class/thermal/cooling_device*; do
 done
 ```
 
-- **只有 `mt6375-battery` 一个温区**：`lvts_thermal.ko` 没装或没加载。确认当前 release 的规范路径 `/lib/modules/$(uname -r)/kernel/drivers/thermal/mediatek/lvts_thermal.ko` 存在、已从同批模块包安装并执行 `depmod "$(uname -r)"`，再用 `modinfo -k "$(uname -r)" lvts_thermal | grep vermagic` 核对 vermagic 与 `uname -r` 一致。不要把旧 `7.3.4` 目录或 `extra/thermal/` 副本混入新 release。
+- **只有 `mt6375-battery`/`mt6375-charger` 两个温区**：`lvts_thermal.ko` 没装或没加载。确认当前 release 的规范路径 `/lib/modules/$(uname -r)/kernel/drivers/thermal/mediatek/lvts_thermal.ko` 存在、已从同批模块包安装并执行 `depmod "$(uname -r)"`，再用 `modinfo -k "$(uname -r)" lvts_thermal | grep vermagic` 核对 vermagic 与 `uname -r` 一致。不要把旧 `7.3.4` 目录或 `extra/thermal/` 副本混入新 release。
 - **缺少 `gpu1`/`gpu2`（只剩 28 个 LVTS 温区）**：模块在 GPUEB 给 MFG 上电之前被 udev 按 modalias 自动加载，GPU 域 probe 返回 `-EIO`。`systemctl restart opd-thermal`（等价于 `modprobe -r lvts_thermal; modprobe lvts_thermal`）后应补全 30 个温区。
 - **温区在但读数异常（恒定 0 或频繁 `-EAGAIN`）**：LVTS 校准依赖 bootloader 写好的 EDATA 与 golden=57，不要回写 EDATA 寄存器；`dmesg | grep -i lvts` 应能看到三个域的 probe 记录与 golden 温度。
 - **空载 33–41 °C、电池约 25 °C 属正常**，不必按“过热”处理。

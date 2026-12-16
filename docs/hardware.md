@@ -19,7 +19,7 @@
 | 音频 | MT6368 编解码器、MT6897 AFE、4× AW88261 功放、双麦克风 |
 | 背光 | 双 KTZ8866 芯片，分别控制屏幕左右两个区域（`dual=1`） |
 | 电源管理与充电 | MT6375（TCPC / 充电）、MT6363、原厂电量计 |
-| 温度传感器 | MT6897 LVTS 三域（MCU / AP / GPU，共 30 路）+ MT6375 电池温区；r221 起由 `lvts_thermal` 接入 thermal 框架 |
+| 温度传感器 | MT6897 LVTS 三域（MCU / AP / GPU，共 30 路）+ MT6375 TEMPJC 结温区（`mt6375-charger`，80 °C passive/110 °C critical trip；电池 NTC 未接，电池温度用此估值）；r221 起由 `lvts_thermal` 接入 thermal 框架 |
 | 摄像头 | 后置 HI846 + GT9779 对焦马达；前置 HI846 |
 | 闪光灯 | `flashlights_dunhuang` + `flash@0`（vendor overlay `fragment@70`，含 enable/flash/PWM 引脚）；Linux 驱动与主 DTS 尚未移植 |
 | 传感器 | 加速度计/陀螺仪 BMI3xy（SCP SPI1，pin 54–57，芯片 ID 0x41 变体）、色温/ALS STK37660（SCP I2C3 `0x48`，本机未贴 TCS3408 `0x39`）、霍尔开关 MHA100KN（GPIO 513，`SW_LID`）、磁力计 MXG4300（SCP I2C0 `0x0c`，芯片 ID `0x0043`）；四颗均由 `opd-sensors.ko` 接入，详见 [`sensors.md`](sensors.md) |

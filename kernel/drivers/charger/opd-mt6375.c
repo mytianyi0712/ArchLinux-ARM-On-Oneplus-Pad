@@ -379,7 +379,14 @@ static DEFINE_MUTEX(mt6375_primary_lock);
 static struct mt6375_chg *mt6375_primary;
 static bool suspend_chg;
 static bool fastchg_suspended;
+static bool thermal_suspended;
 static bool restore_chg;
+
+enum mt6375_suspend_owner {
+	MT6375_SUSPEND_MANUAL,
+	MT6375_SUSPEND_FASTCHG,
+	MT6375_SUSPEND_THERMAL,
+};
 
 struct mt6375_chg {
 	struct device *dev;
@@ -448,7 +455,9 @@ struct mt6375_chg {
 	/*
 	 * MT6375 die (TEMPJC) temperature.  The pack NTC (TS/CH10) is not
 	 * populated on this board, so this is the only real temperature the
-	 * PMU exposes; it is the charger/PMU junction temp, not the battery.
+	 * PMU exposes; it is the PMU/charger junction temperature, also used
+	 * as a conservative battery-temperature estimate and for the charger
+	 * thermal zone trips.
 	 */
 	int tjc_c;
 	bool tjc_valid;
@@ -1359,6 +1368,20 @@ static int mt6375_adc_tjc_c(struct mt6375_chg *chip, int *c)
 	if (verbose > 1)
 		dev_info(chip->dev, "adc TEMPJC raw %d -> %d C\n", raw, *c);
 	return 0;
+}
+
+/*
+ * Battery temperature estimate: the pack NTC (TS/CH10) is not populated,
+ * so TEMPJC is the only real sensor.  Use the PMU die temperature as a
+ * conservative pack estimate (the charger die runs at or above the pack).
+ * batt_temp_c stays the fallback until the first sample and the OCV-table
+ * calibration point.
+ */
+static int mt6375_batt_temp_est_c(const struct mt6375_chg *chip)
+{
+	if (!chip->tjc_valid)
+		return batt_temp_c;
+	return clamp(chip->tjc_c, -20, 100);
 }
 
 /* PORT_STAT -> power_supply usb type
@@ -3037,7 +3060,9 @@ static int mt6375_batt_get_property(struct power_supply *psy,
 		val->intval = chip->cap_pct;
 		break;
 	case POWER_SUPPLY_PROP_TEMP:
-		val->intval = batt_temp_c * 10;
+		/* No pack NTC: TEMPJC is the only real sensor.  Report it as a
+		 * conservative pack estimate (die >= cell) once sampled. */
+		val->intval = mt6375_batt_temp_est_c(chip) * 10;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_NOW:
 		if (!chip->cap_valid)
@@ -3446,11 +3471,31 @@ static void mt6375_poll_work(struct work_struct *work)
 }
 
 /*
- * MT6375 die temperature as a monitor-only (tripless) thermal zone.  No
- * cooling device is bound; this only publishes TEMPJC so userspace and the
- * thermal netlink can see a real PMU/charger temperature.  The pack NTC is
- * not populated, so this is deliberately NOT the battery temperature.
+ * MT6375 die temperature (TEMPJC) thermal zone.  The pack NTC is not
+ * populated, so this is the only real temperature sensor on the board: it
+ * feeds both the charger thermal zone and the battery-temperature estimate.
+ * The passive trip binds the mt6375-charger cooling device, which suspends
+ * the main charger while the die is hot; the critical trip lets the thermal
+ * core run its emergency shutdown path.
  */
+#define MT6375_CHG_TRIP_PASSIVE_MC	80000
+#define MT6375_CHG_TRIP_CRITICAL_MC	110000
+
+static const struct thermal_trip mt6375_charger_trips[] = {
+	{
+		.temperature = MT6375_CHG_TRIP_PASSIVE_MC,
+		.hysteresis = 5000,
+		.type = THERMAL_TRIP_PASSIVE,
+	},
+	{
+		.temperature = MT6375_CHG_TRIP_CRITICAL_MC,
+		.hysteresis = 5000,
+		.type = THERMAL_TRIP_CRITICAL,
+	},
+};
+
+static int mt6375_set_suspend_state(enum mt6375_suspend_owner owner, bool on);
+
 static int mt6375_charger_get_temp(struct thermal_zone_device *tz, int *temp)
 {
 	struct mt6375_chg *chip = thermal_zone_device_priv(tz);
@@ -3461,8 +3506,46 @@ static int mt6375_charger_get_temp(struct thermal_zone_device *tz, int *temp)
 	return 0;
 }
 
-static struct thermal_zone_device_ops mt6375_charger_tzd_ops = {
+static bool mt6375_charger_should_bind(struct thermal_zone_device *tz,
+				       const struct thermal_trip *trip,
+				       struct thermal_cooling_device *cdev,
+				       struct cooling_spec *c)
+{
+	return trip->type == THERMAL_TRIP_PASSIVE &&
+	       !strcmp(cdev->type, "mt6375-charger");
+}
+
+static const struct thermal_zone_device_ops mt6375_charger_tzd_ops = {
+	.should_bind = mt6375_charger_should_bind,
 	.get_temp = mt6375_charger_get_temp,
+};
+
+static int mt6375_chg_cdev_get_max_state(struct thermal_cooling_device *cdev,
+					 unsigned long *state)
+{
+	*state = 1;
+	return 0;
+}
+
+static int mt6375_chg_cdev_get_cur_state(struct thermal_cooling_device *cdev,
+					 unsigned long *state)
+{
+	*state = thermal_suspended ? 1 : 0;
+	return 0;
+}
+
+static int mt6375_chg_cdev_set_cur_state(struct thermal_cooling_device *cdev,
+					 unsigned long state)
+{
+	if (state > 1)
+		return -EINVAL;
+	return mt6375_set_suspend_state(MT6375_SUSPEND_THERMAL, state != 0);
+}
+
+static const struct thermal_cooling_device_ops mt6375_chg_cdev_ops = {
+	.get_max_state = mt6375_chg_cdev_get_max_state,
+	.get_cur_state = mt6375_chg_cdev_get_cur_state,
+	.set_cur_state = mt6375_chg_cdev_set_cur_state,
 };
 
 static void mt6375_unregister_tzd(void *data)
@@ -3505,10 +3588,10 @@ static int mt6375_pause_bc12(struct mt6375_chg *chip)
 	return mt6375_usbsw_set(chip, true, "fast-charge handoff");
 }
 
-static int mt6375_set_suspend_state(bool fastchg_owner, bool on)
+static int mt6375_set_suspend_state(enum mt6375_suspend_owner owner, bool on)
 {
 	struct mt6375_chg *chip;
-	bool new_manual, new_fastchg, new_effective;
+	bool new_manual, new_fastchg, new_thermal, new_effective;
 	u8 top, target;
 	int ret = 0;
 
@@ -3523,12 +3606,13 @@ static int mt6375_set_suspend_state(bool fastchg_owner, bool on)
 		goto out_unlock_primary;
 	}
 
-	new_manual = fastchg_owner ? suspend_chg : on;
-	new_fastchg = fastchg_owner ? on : fastchg_suspended;
-	new_effective = new_manual || new_fastchg;
+	new_manual = owner == MT6375_SUSPEND_MANUAL ? on : suspend_chg;
+	new_fastchg = owner == MT6375_SUSPEND_FASTCHG ? on : fastchg_suspended;
+	new_thermal = owner == MT6375_SUSPEND_THERMAL ? on : thermal_suspended;
+	new_effective = new_manual || new_fastchg || new_thermal;
 
 	mutex_lock(&chip->lock);
-	if (chip->otg_on || (fastchg_owner && on &&
+	if (chip->otg_on || (owner == MT6375_SUSPEND_FASTCHG && on &&
 			     (!chip->vbus || !mt6375_port_is_sink() ||
 			      chip->pd_aicr_ma || mt6375_pd_contract(chip)))) {
 		ret = -EBUSY;
@@ -3564,9 +3648,10 @@ static int mt6375_set_suspend_state(bool fastchg_owner, bool on)
 	}
 	suspend_chg = new_manual;
 	fastchg_suspended = new_fastchg;
+	thermal_suspended = new_thermal;
 	chip->chg_suspended = new_effective;
-	dev_info(chip->dev, "charger: CHG_EN=%d (manual=%d fastchg=%d)\n",
-		 !!(target & BIT(0)), new_manual, new_fastchg);
+	dev_info(chip->dev, "charger: CHG_EN=%d (manual=%d fastchg=%d thermal=%d)\n",
+		 !!(target & BIT(0)), new_manual, new_fastchg, new_thermal);
 out_unlock_chip:
 	mutex_unlock(&chip->lock);
 out_unlock_primary:
@@ -3576,7 +3661,7 @@ out_unlock_primary:
 
 int opd_mt6375_set_fastchg_suspended(bool suspend)
 {
-	return mt6375_set_suspend_state(true, suspend);
+	return mt6375_set_suspend_state(MT6375_SUSPEND_FASTCHG, suspend);
 }
 EXPORT_SYMBOL_GPL(opd_mt6375_set_fastchg_suspended);
 
@@ -3599,7 +3684,7 @@ static int mt6375_probe(struct platform_device *pdev)
 
 	chip->dev = dev;
 	mutex_lock(&mt6375_primary_lock);
-	chip->chg_suspended = suspend_chg || fastchg_suspended;
+	chip->chg_suspended = suspend_chg || fastchg_suspended || thermal_suspended;
 	mutex_unlock(&mt6375_primary_lock);
 	mutex_init(&chip->lock);
 	mutex_init(&chip->dump_lock);
@@ -3725,22 +3810,39 @@ static int mt6375_probe(struct platform_device *pdev)
 	}
 
 	/*
-	 * Publish the MT6375 die (TEMPJC) temperature as a monitor-only zone.
-	 * Tripless, unregistered in remove(); not fatal if it fails (the rest
+	 * Publish the MT6375 die (TEMPJC) temperature as a thermal zone with
+	 * trips; the passive trip drives the mt6375-charger cooling device
+	 * which suspends the main charger.  Not fatal if it fails (the rest
 	 * of the charger driver keeps working without it).
 	 */
-	chip->chg_tzd = thermal_tripless_zone_device_register(
-				"mt6375-charger", chip,
-				&mt6375_charger_tzd_ops, NULL);
+	chip->chg_tzd = thermal_zone_device_register_with_trips(
+				"mt6375-charger", mt6375_charger_trips,
+				ARRAY_SIZE(mt6375_charger_trips), chip,
+				&mt6375_charger_tzd_ops, NULL, 0, 0);
 	if (IS_ERR(chip->chg_tzd)) {
 		dev_warn(dev, "charger thermal zone not registered: %ld\n",
 			 PTR_ERR(chip->chg_tzd));
 		chip->chg_tzd = NULL;
 	} else {
-		ret = devm_add_action_or_reset(dev, mt6375_unregister_tzd, chip);
-		if (ret)
-			return dev_err_probe(dev, ret,
-					     "thermal zone cleanup setup failed\n");
+		ret = thermal_zone_device_enable(chip->chg_tzd);
+		if (ret) {
+			dev_warn(dev, "charger thermal zone not enabled: %d\n", ret);
+			thermal_zone_device_unregister(chip->chg_tzd);
+			chip->chg_tzd = NULL;
+		} else {
+			struct thermal_cooling_device *cdev;
+
+			ret = devm_add_action_or_reset(dev, mt6375_unregister_tzd, chip);
+			if (ret)
+				return dev_err_probe(dev, ret,
+						     "thermal zone cleanup setup failed\n");
+			cdev = devm_thermal_cooling_device_register(dev,
+					"mt6375-charger", chip,
+					&mt6375_chg_cdev_ops);
+			if (IS_ERR(cdev))
+				dev_warn(dev, "charger cooling device not registered: %ld\n",
+					 PTR_ERR(cdev));
+		}
 	}
 
 	ret = devm_device_add_group(dev, &mt6375_attr_group);
@@ -3848,7 +3950,7 @@ static int mt6375_suspend_set(const char *val, const struct kernel_param *kp)
 	if (ret)
 		return ret;
 
-	return mt6375_set_suspend_state(false, !!on);
+	return mt6375_set_suspend_state(MT6375_SUSPEND_MANUAL, !!on);
 }
 
 static const struct kernel_param_ops mt6375_suspend_ops = {

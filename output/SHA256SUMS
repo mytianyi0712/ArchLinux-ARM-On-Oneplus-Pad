@@ -96,8 +96,8 @@ ff7a452f7a458975ab020b7d265108ab857addd5be4b3d7589d6cc5f3e0da94d  ./modules/core
 7f491a0b240d387547e86efdfa1bd70eda367ec33f59eca13fa51b9d56a01b14  ./modules/core/mtk-dvfsrc.ko
 bd58c9904170407acd54bfd80aee419630213be4fce394a8e18937e6df7eb970  ./modules/core/mtk-spmi-keys-r233-spmi.ko
 2977545025cba6ed73c779a5f9511e2355659750d751938ff78a7c448cf664a2  ./modules/core/opd-ktz8866-bl.ko
-0f5f567178c7e2e0b1ec3f0926a935cd1776595d0fdecfeea0e399e487417a8c  ./modules/core/opd-mt6375.ko
-9dd94024295c526bdf62858cee7d3900b59fd5bc866d30893e3bd06f0afd965e  ./modules/core/opd-sc8547a.ko
+72d786a17a6399ac75924a0dcd0da0873ef98d77ef8e3310ecd54957cfdca5b2  ./modules/core/opd-mt6375.ko
+799355092d06dd9a90c3fe7ed1ad274bc818574ddf0bdc0595175d8f75b4deb1  ./modules/core/opd-sc8547a.ko
 7a78d4b5168fca2671dff05451d0919deeee89c648125208806aa8f58f190aa9  ./modules/core/system_heap.ko
 1492fa37b027e08844a0c87ce995407d8537d0148f9e9a248ce69e79f02f6ecf  ./modules/core/uinput.ko
 760545013cb52ee60ebb24c96396ca9d09e87844d7e87304b8256fb2312c27ef  ./modules/core/zram.ko
@@ -109,7 +109,7 @@ e3bfba7c14c90b96f55d0bdc5fc5568085e779e6278311dfbec28408460e3db7  ./modules/gpu/
 711f9d14f0703c8786fb7dd3d30cbfe0f47fa938278ec045dec2d87dc63a7052  ./modules/gpu/gpu-sched.ko
 45f04ca959a5acdfeacae12b02ca122fb52770589f7f7e6207d02177cf18b29d  ./modules/gpu/opd_gpu_pwr.ko
 1c97dd01213b13cb35cf783287ca77e82b6684535fa6a66b575e25bce8b818d0  ./modules/gpu/panthor.ko
-d1f08cc2904d06bb16c534cc20dc7982b4acbbdb11aac97531a536687d005c18  ./modules/install/modules-7.3.4-r254-audit-fixes.tar
+52ad7b08f97ceb0df625ed1d8bcaa5713dc96e47596073cb31d1b36ea7896246  ./modules/install/modules-7.3.4-r254-audit-fixes.tar
 6470d826cc6617f6a79a39372ee743cedab0e285dcc9446de762a9d43896b4da  ./modules/install/modules-7.3.4.tar
 db51a1ef13698b66825b3c295802edc599c0e0bb012754b3a482a434b3a31e5c  ./modules/leds/opd-flash.ko
 e576f33884c49db8263f1569b0848cee9dedd6160bc4e3d08fd5985b3d0e999c  ./modules/sensors/opd-sensors.ko

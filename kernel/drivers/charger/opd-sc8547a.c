@@ -319,6 +319,7 @@ struct opd_sc8547 {
 	struct notifier_block vbus_nb;
 	bool vbus_nb_registered;
 	bool vbus_online;
+	unsigned long vbus_offline_ts;	/* jiffies when ONLINE last went low */
 	unsigned int vbus_attach_count;
 	int vooc_soc;			/* last known SOC%, <=0 unknown */
 	u8 vooc_soc_div;
@@ -345,8 +346,10 @@ struct opd_sc8547 {
 	bool chg_arm_pending;	/* REG_07=0x80 written, latch not yet judged */
 	bool vooc_parked;	/* adapter parked the rail, main charger owns it */
 	unsigned long vooc_park_ts;	/* jiffies when the rail was parked */
+	unsigned long vooc_vbus_gap_ts; /* jiffies when a parked rail lost VBUS */
 	bool vooc_retiring;	/* high-SOC exit staged, current already lowered */
 	bool vooc_retired;	/* retired for this attach, no re-handshake */
+	bool vooc_denied;	/* SVOOC refused by policy for this attach */
 	unsigned long vooc_retire_ts;	/* stage-1 entry of the high-SOC exit */
 	u16 vooc_vbus_peak;	/* highest rail seen while demanding a step */
 	unsigned long vooc_vbus_peak_ts;	/* when it last rose by 40 mV */
@@ -1000,6 +1003,17 @@ static void opd_sc8547_set_dpdm_route(struct opd_sc8547 *sc, bool to_cp)
 #define VOOC_CHG_MIN_MA		100
 /* Report a parked rail while allowing the adapter's live session to recover. */
 #define VOOC_IDLE_WARN_MS		3000
+/* An adapter ends its parked rail by toggling the Type-C port: VBUS drops
+ * and tcpm re-toggles for about a second before the rail returns.  Keep
+ * the VOOC session and the DPDM route on the pump side through that gap;
+ * only a rail that stays away longer than this is a real detach.
+ */
+#define VOOC_PARK_GAP_MS		3000
+/* A denied stop hands DPDM back to the SoC; USB ONLINE can blink within
+ * this window without the cable moving.  A shorter offline gap keeps the
+ * refusal, a longer one is treated as a real unplug.
+ */
+#define VOOC_DENY_BLINK_MS		2000
 /*
  * Un-parking needs proof the adapter is driving again.  Handing the battery
  * back to MT6375 lifts cp_ichg above VOOC_CHG_MIN_MA by itself, which used to
@@ -1143,6 +1157,11 @@ static s32 opd_vooc_steer_vbat(const struct opd_sc8547 *sc)
 /* vendor constants (oplus_ap_voocphy.c) */
 #define VOOC_SOC_HIGH			75
 #define NORMAL_VBUS_MIN		2000
+/* lowest 5 V rail that still counts as a live adapter while the SVOOC allow
+ * bit is decided: USB VBUS may be 5.0 V +/-5 % and sag under the main
+ * charger's AICR limit, so a 5.0 V floor is wrong (a 5.0 V adapter that
+ * reads 4.94 V at idle left the grant refused forever). */
+#define SVOOC_ALLOW_VBUS_MIN_MV	4500
 #define NORMAL_VBAT_MIN		2000
 #define VBUS_VBATT_ERR_NUM		3
 #define VOOC_FIRST_FRAME		0xA8
@@ -1904,10 +1923,12 @@ static void opd_sc8547_vooc_clear_session(struct opd_sc8547 *sc)
 	sc->chg_arm_pending = false;
 	sc->vooc_parked = false;
 	sc->vooc_park_ts = jiffies;
+	sc->vooc_vbus_gap_ts = 0;
 	sc->vooc_retiring = false;
-	/* vooc_retired deliberately survives this and every later clear: it is
-	 * what keeps the boost off for the rest of the current attach after the
-	 * high-SOC exit.  Only a detach or an explicit debugfs start drops it.
+	/* vooc_retired and vooc_denied deliberately survive this and every later
+	 * clear: they keep the boost off for the rest of the current attach (the
+	 * high-SOC exit / a policy refusal).  Only a real replug or an explicit
+	 * debugfs start drops them.
 	 */
 	sc->vooc_retire_ts = jiffies;
 	sc->vooc_vbus_peak = 0;
@@ -2361,7 +2382,8 @@ static bool opd_sc8547_svooc_allow_ready(const struct opd_sc8547 *sc)
 	if (!sc->vooc_telemetry_ts ||
 	    time_after_eq(jiffies, sc->vooc_telemetry_ts + msecs_to_jiffies(500)))
 		return false;
-	if (sc->cp_vbat < NORMAL_VBAT_MIN || sc->cp_vbus < 5000 ||
+	if (sc->cp_vbat < NORMAL_VBAT_MIN ||
+	    sc->cp_vbus < SVOOC_ALLOW_VBUS_MIN_MV ||
 	    sc->cp_vbus > VOOC_CHG_EN_MAX_MV)
 		return false;
 	return opd_vooc_svooc_allow && sc->vooc_fastchg_allow &&
@@ -2487,6 +2509,14 @@ static int opd_sc8547_vooc_reply(struct opd_sc8547 *sc)
 			u8 sallow = opd_sc8547_svooc_allow_ready(sc);
 			u8 allow_bit = (u8)clamp_val(opd_vooc_allow_bit, 0, 4);
 			u8 allow_val = sallow ? (u8)(1u << allow_bit) : 0;
+			/*
+			 * Policy refusal is terminal for this attach: mark it once the
+			 * adapter has identified itself, so the poll stops the handshake
+			 * instead of restarting it every 5 s.
+			 */
+			if (!READ_ONCE(opd_vooc_svooc_authorized) &&
+			    sc->vooc_ident_seen)
+				sc->vooc_denied = true;
 			/*
 			 * Measured 2026-12-12 (cp4 vs cp5, same parameters, same
 			 * adapter): the boost decision is made on the wire.  cp4 sent
@@ -2883,7 +2913,7 @@ static void opd_sc8547_vooc_handle_frame(struct opd_sc8547 *sc, u8 rx)
 		 * while the main charger owns the port, and answering it would hand
 		 * the DPDM straight back to the pump we just retired.
 		 */
-		if (sc->vooc_retired)
+		if (sc->vooc_retired || sc->vooc_denied)
 			return;
 		if (opd_sc8547_vooc_reset_state(sc))
 			return;
@@ -3156,7 +3186,7 @@ static void opd_sc8547_vooc_handle_frame(struct opd_sc8547 *sc, u8 rx)
 			   sc->chg_arm_pending, sc->cp_vbus,
 			   sc->chg_fail_count, sc->chg_en_ts);
 	if (opd_vooc_auto_chg_en && !sc->chg_en && !sc->chg_arm_pending &&
-	    !sc->vooc_parked && !sc->vooc_retired &&
+	    !sc->vooc_parked && !sc->vooc_retired && !sc->vooc_denied &&
 	    sc->cp_vbus >= VOOC_CHG_EN_MIN_MV && sc->cp_vbus <= VOOC_CHG_EN_MAX_MV &&
 	    (!sc->chg_en_ts ||
 	     time_after_eq(jiffies, sc->chg_en_ts +
@@ -3300,8 +3330,56 @@ static int opd_sc8547_vbus_notify(struct notifier_block *nb,
 	if (sc->suspended)
 		return NOTIFY_OK;
 	if (!sc->vbus_online) {
-		opd_sc8547_vooc_stop(sc);
+		sc->vbus_offline_ts = jiffies;
+		if (sc->vooc_negotiating &&
+		    sc->vooc_grant_type == ADAPTER_TYPE_SVOOC &&
+		    sc->vooc_parked && !sc->vooc_retired && !sc->vooc_denied) {
+			/* The adapter ends its parked rail with a port toggle: VBUS drops
+			 * for about a second while tcpm re-toggles.  Switching DPDM back
+			 * to the SoC here tears the session down and hands the USB PHY a
+			 * full re-enumeration.  Keep DPDM on the pump side, stop any stale
+			 * conversion, and let a returning rail resume the handshake.
+			 */
+			if (sc->chg_en || sc->vooc_main_suspended)
+				opd_sc8547_vooc_disable_pump(sc);
+			sc->vooc_restart_pending = false;
+			sc->vooc_vbus_gap_ts = jiffies;
+			mod_delayed_work(system_percpu_wq, &sc->vooc_work,
+					 msecs_to_jiffies(VOOC_PARK_GAP_MS));
+		} else {
+			opd_sc8547_vooc_stop(sc);
+		}
+	} else if (sc->vooc_negotiating && sc->vooc_vbus_gap_ts) {
+		/* The parked rail returned: the adapter restarted its side across the
+		 * port toggle, so re-arm the handshake where the DPDM already is.
+		 * restart_session() re-applies the pump-side route (it is already
+		 * there) and never hands the DPDM back to the SoC.
+		 */
+		sc->vooc_vbus_gap_ts = 0;
+		dev_info(&sc->client->dev,
+			 "vooc: parked rail back, re-arming handshake on the pump side\n");
+		sc->vbus_attach_count++;
+		sc->vooc_restart_pending = true;
+		mod_delayed_work(system_percpu_wq, &sc->vooc_work,
+				 msecs_to_jiffies(300));
 	} else if (!sc->vooc_negotiating) {
+		if (sc->vooc_denied) {
+			/*
+			 * Our own denied stop switches DPDM back to the SoC and can
+			 * blink USB ONLINE without the cable moving.  Keep the
+			 * refusal across a blink; only a real unplug (offline for
+			 * longer than a blink) or enabling authorization earns a
+			 * fresh identification exchange.
+			 */
+			if (!READ_ONCE(opd_vooc_svooc_authorized) &&
+			    (!sc->vbus_offline_ts ||
+			     time_before(jiffies, sc->vbus_offline_ts +
+					 msecs_to_jiffies(VOOC_DENY_BLINK_MS))))
+				return NOTIFY_OK;
+			dev_info(&sc->client->dev,
+				 "vooc: new attach, clearing SuperVOOC refusal\n");
+			sc->vooc_denied = false;
+		}
 		/* The high-SOC exit is not cleared by the attach edge alone: our
 		 * own handover switches DPDM and the tcpm re-negotiates the port,
 		 * so ONLINE blinks without anyone touching the cable, and a replug
@@ -3496,7 +3574,7 @@ static void opd_sc8547_vooc_restart_session(struct opd_sc8547 *sc)
 	/* A retired attach must not be re-armed: that is the whole point of the
 	 * high-SOC exit, and the stall paths would undo it every few seconds.
 	 */
-	if (sc->vooc_retired)
+	if (sc->vooc_retired || sc->vooc_denied)
 		return;
 	ret = opd_sc8547_vooc_start(sc);
 
@@ -3585,6 +3663,16 @@ static void opd_sc8547_vooc_poll(struct work_struct *work)
 		opd_sc8547_vooc_restart_session(sc);
 		return;
 	}
+	if (sc->vooc_vbus_gap_ts &&
+	    time_after_eq(jiffies, sc->vooc_vbus_gap_ts +
+			  msecs_to_jiffies(VOOC_PARK_GAP_MS))) {
+		sc->vooc_vbus_gap_ts = 0;
+		dev_info(&sc->client->dev,
+			 "vooc: parked rail gone for %d ms, ending the session\n",
+			 VOOC_PARK_GAP_MS);
+		opd_sc8547_vooc_stop(sc);
+		return;
+	}
 	if (!sc->vooc_negotiating)
 		return;
 	if (sc->vooc_main_suspended && !opd_vooc_auto_chg_en) {
@@ -3597,6 +3685,12 @@ static void opd_sc8547_vooc_poll(struct work_struct *work)
 	 * At low voltage repeated ASK_FASTCHG does not constitute progress.
 	 */
 	opd_sc8547_vooc_service(sc);
+	if (sc->vooc_denied) {
+		dev_info(&sc->client->dev,
+			 "vooc: SuperVOOC refused by policy, stopping handshake for this attach\n");
+		opd_sc8547_vooc_stop(sc);
+		return;
+	}
 	if (!sc->vooc_negotiating)
 		return;
 	opd_sc8547_vooc_health_tick(sc);
@@ -3682,7 +3776,7 @@ static void opd_sc8547_vooc_poll(struct work_struct *work)
 	 * must not restart the session every 5 s (measured 2026-12-13).
 	 */
 	if (sc->vooc_grant_type == ADAPTER_TYPE_SVOOC && !sc->vooc_parked &&
-	    !sc->vooc_retired &&
+	    !sc->vooc_vbus_gap_ts && !sc->vooc_retired &&
 	    time_after_eq(jiffies, sc->vooc_switch_ts +
 			  msecs_to_jiffies(VOOC_SWITCH_TIMEOUT_MS)))
 		stalled = sc->vooc_main_suspended ? "pump not switching" : "pump idle";
@@ -3696,7 +3790,8 @@ static void opd_sc8547_vooc_poll(struct work_struct *work)
 	 * its silence into a pump restart; health checks still run above, and
 	 * a new frame or USB detach drives the next state transition.
 	 */
-	else if (!sc->vooc_parked && !sc->vooc_retired && sc->cp_vbus >= 6000 &&
+	else if (!sc->vooc_parked && !sc->vooc_vbus_gap_ts && !sc->vooc_retired &&
+		 sc->cp_vbus >= 6000 &&
 		 time_after_eq(jiffies, sc->vooc_last_frame_ts +
 			       msecs_to_jiffies(sc->chg_en ? VOOC_RX_HEALTHY_MS :
 						VOOC_RX_TIMEOUT_MS)))
@@ -3712,7 +3807,8 @@ static void opd_sc8547_vooc_poll(struct work_struct *work)
 	 * 5025mV phase=0x04 model=0x6c`, then the whole curve was replayed four
 	 * times in two seconds) and kept the adapter from ever offering more.
 	 */
-	else if (!sc->chg_en && !sc->vooc_parked && !sc->vooc_retired &&
+	else if (!sc->chg_en && !sc->vooc_parked && !sc->vooc_vbus_gap_ts &&
+		 !sc->vooc_retired &&
 		 sc->vooc_grant_type != ADAPTER_TYPE_VOOC30 &&
 		 sc->vooc_grant_type != ADAPTER_TYPE_VOOC20 &&
 		 time_after_eq(jiffies, sc->vooc_progress_ts + msecs_to_jiffies(5000))) {
@@ -3964,6 +4060,7 @@ static ssize_t opd_sc8547_dbg_vooc_write(struct file *f,
 		return -EBUSY;
 	if (!strncmp(kbuf, "start", 5)) {
 		sc->boost_restarts = 0;
+		sc->vooc_denied = false;
 		ret = opd_sc8547_vooc_start(sc);
 		return ret ? ret : (ssize_t)count;
 	}
@@ -4051,9 +4148,9 @@ static int opd_sc8547_dbg_vooc_show(struct seq_file *s, void *v)
 	seq_printf(s, "grant_type=%u main_suspended=%d stop_pending=%d restarts=%u\n",
 		   sc->vooc_grant_type, sc->vooc_main_suspended,
 		   sc->vooc_stop_pending, sc->boost_restarts);
-	seq_printf(s, "soc=%d%% exit_soc=%d retire retiring=%d retired=%d parked=%d\n",
+	seq_printf(s, "soc=%d%% exit_soc=%d retire retiring=%d retired=%d parked=%d denied=%d\n",
 		   sc->vooc_soc, opd_vooc_exit_soc, sc->vooc_retiring,
-		   sc->vooc_retired, sc->vooc_parked);
+		   sc->vooc_retired, sc->vooc_parked, sc->vooc_denied);
 	seq_printf(s, "cur loop=%d req=%u steps=%u vbus_max=%dmV ichg=%dmA\n",
 		   sc->cur_loop_active, sc->cur_req, sc->cur_steps,
 		   sc->cur_vbus_max, sc->cp_ichg);
