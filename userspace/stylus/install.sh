@@ -17,6 +17,20 @@ run_user() {
         "$@"
 }
 
+echo "== python dependencies"
+for mod in evdev dbus gi; do
+    if ! python3 -c "import $mod" >/dev/null 2>&1; then
+        case "$mod" in
+            evdev) pkg=python-evdev ;;
+            dbus) pkg=python-dbus ;;
+            gi) pkg=python-gobject ;;
+        esac
+        echo "error: python module '$mod' is missing (package: $pkg)" >&2
+        echo "  install it first: pacman -S python-evdev python-dbus python-gobject" >&2
+        exit 1
+    fi
+done
+
 echo "== uinput"
 # uinput is a keystroke-injection device: only the pen daemon's account may
 # write it.  Use a dedicated group instead of the generic "input" group so a

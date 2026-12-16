@@ -1,0 +1,3 @@
+#!/bin/sh
+# OPD2407: alias for waterfox-g (desktop entry's Exec=waterfox-g %u).
+exec /usr/local/bin/waterfox-g "$@"

@@ -1,0 +1,129 @@
+--- keyboard.c.pre-uinput	2026-12-15 20:03:33.968145821 +0800
++++ keyboard.c	2026-12-15 20:04:21.226981080 +0800
+@@ -11,6 +11,76 @@
+ #include "drw.h"
+ #include "os-compatibility.h"
+ 
++#include <linux/uinput.h>
++#include <sys/ioctl.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <string.h>
++#include <errno.h>
++
++/* OPD2407: inject key events via /dev/uinput instead of zwp_virtual_keyboard_v1.
++ * smithay's virtual-keyboard path sends wl_keyboard key events directly to the
++ * focused client, bypassing the compositor keyboard input-method grab, so
++ * fcitx5 (pinyin) never sees on-screen-keyboard keys. A kernel uinput keyboard
++ * goes through libinput like a physical keyboard and works with fcitx5. */
++static int opd_uinput_fd = -1;
++
++static void opd_uinput_init(void)
++{
++    if (opd_uinput_fd >= 0) return;
++    int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
++    if (fd < 0) {
++        fprintf(stderr, "opd-uinput: open /dev/uinput failed: %s\n", strerror(errno));
++        return;
++    }
++    ioctl(fd, UI_SET_EVBIT, EV_KEY);
++    ioctl(fd, UI_SET_EVBIT, EV_SYN);
++    for (int i = 0; i <= KEY_MAX; i++)
++        ioctl(fd, UI_SET_KEYBIT, i);
++    struct uinput_setup usetup;
++    memset(&usetup, 0, sizeof(usetup));
++    usetup.id.bustype = BUS_USB;
++    usetup.id.vendor = 0x1;
++    usetup.id.product = 0x1;
++    usetup.id.version = 1;
++    snprintf(usetup.name, UINPUT_MAX_NAME_SIZE, "wvkbd-uinput");
++    if (ioctl(fd, UI_DEV_SETUP, &usetup) < 0 || ioctl(fd, UI_DEV_CREATE) < 0) {
++        fprintf(stderr, "opd-uinput: device setup failed: %s\n", strerror(errno));
++        close(fd);
++        return;
++    }
++    opd_uinput_fd = fd;
++    struct timespec ts = {0, 250000000};
++    nanosleep(&ts, NULL);
++    fprintf(stderr, "opd-uinput: virtual keyboard ready\n");
++}
++
++static void opd_uinput_emit(uint32_t key, uint32_t state)
++{
++    if (opd_uinput_fd < 0) return;
++    struct input_event ev[2];
++    memset(ev, 0, sizeof(ev));
++    ev[0].type = EV_KEY;
++    ev[0].code = key;
++    ev[0].value = (state == WL_KEYBOARD_KEY_STATE_PRESSED) ? 1 : 0;
++    ev[1].type = EV_SYN;
++    ev[1].code = SYN_REPORT;
++    ev[1].value = 0;
++    if (write(opd_uinput_fd, ev, sizeof(ev)) < 0)
++        fprintf(stderr, "opd-uinput: write failed: %s\n", strerror(errno));
++}
++
++static void opd_key(struct zwp_virtual_keyboard_v1 *vkbd, uint32_t time,
++                    uint32_t key, uint32_t state)
++{
++    (void)vkbd;
++    (void)time;
++    opd_uinput_emit(key, state);
++}
++
++#define zwp_virtual_keyboard_v1_key opd_key
++#define zwp_virtual_keyboard_v1_modifiers(...) ((void)0)
++
+ #define MAX_LAYERS 25
+ 
+ /* lazy die macro */
+@@ -200,8 +270,8 @@
+     kb->layout = &kb->layouts[layer];
+     kb->last_abc_layout = &kb->layouts[layer];
+ 
+-    /* upload keymap */
+-    create_and_upload_keymap(kb, kb->layout->keymap_name, 0);
++    /* OPD2407: uinput backend, no wayland keymap upload */
++    opd_uinput_init();
+ }
+ 
+ void
+@@ -787,37 +857,7 @@
+ void
+ create_and_upload_keymap(struct kbd *kb, const char *name, uint32_t comp_unichr)
+ {
+-    int keymap_index = -1;
+-    for (int i = 0; i < NUMKEYMAPS; i++) {
+-        if (!strcmp(keymap_names[i], name)) {
+-            keymap_index = i;
+-        }
+-    }
+-    if (keymap_index == -1) {
+-        fprintf(stderr, "No such keymap defined: %s\n", name);
+-        exit(9);
+-    }
+-    const char *keymap_template = keymaps[keymap_index];
+-    size_t keymap_size = strlen(keymap_template) + 64;
+-    char *keymap_str = malloc(keymap_size);
+-    sprintf(keymap_str, keymap_template, comp_unichr, comp_unichr);
+-    keymap_size = strlen(keymap_str);
+-    int keymap_fd = os_create_anonymous_file(keymap_size);
+-    if (keymap_fd < 0) {
+-        die("could not create keymap fd\n");
+-    }
+-    void *ptr = mmap(NULL, keymap_size, PROT_READ | PROT_WRITE, MAP_SHARED,
+-                     keymap_fd, 0);
+-    if (ptr == (void *)-1) {
+-        die("could not map keymap data\n");
+-    }
+-    if (kb->vkbd == NULL) {
+-        die("kb.vkbd = NULL\n");
+-    }
+-    strcpy(ptr, keymap_str);
+-    zwp_virtual_keyboard_v1_keymap(kb->vkbd, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1,
+-                                   keymap_fd, keymap_size);
+-    free((void *)keymap_str);
++    (void)kb; (void)name; (void)comp_unichr;
+ }
+ 
+ // Get a monotonic millisecond timer.

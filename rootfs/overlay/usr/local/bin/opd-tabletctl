@@ -1,0 +1,399 @@
+#!/usr/bin/env python3
+"""OPD2407 tablet control helper for Noctalia / shell use.
+
+All commands print machine-friendly output (status is JSON) and are safe to
+run from a user session. State lives in ~/.config/opd/.
+"""
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import time
+
+OUTPUT = os.environ.get("OPD_TABLET_OUTPUT", "DSI-1")
+HOME = os.environ.get("HOME") or os.path.expanduser("~")
+CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "opd")
+os.makedirs(CONFIG_DIR, exist_ok=True)
+MODE_FILE = os.path.join(CONFIG_DIR, "rotation_mode")
+AUTO_FILE = os.path.join(CONFIG_DIR, "autobright")
+SCALE_FILE = os.path.join(CONFIG_DIR, "scale")
+SCALE_STEPS = [1.0, 1.25, 1.5, 1.75, 2.0]
+OSK_SCRIPT = "/usr/local/bin/niri-osk.sh"
+ROTATE_DAEMON = "/usr/local/bin/opd-rotate"
+AUTOBRIGHT_DAEMON = "/usr/local/bin/opd-autobright"
+
+
+def run(cmd, timeout=6):
+    try:
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout)
+        return p.returncode, p.stdout, p.stderr
+    except Exception as exc:  # noqa: BLE001
+        return 127, "", str(exc)
+
+
+def read_file(path, default=""):
+    try:
+        with open(path, "r") as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def write_file(path, value):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(str(value).strip() + "\n")
+    except OSError:
+        pass
+
+
+def outputs():
+    rc, out, _ = run(["niri", "msg", "-j", "outputs"], 4)
+    if rc != 0:
+        return {}
+    try:
+        return json.loads(out)
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def output_info():
+    return outputs().get(OUTPUT) or {}
+
+
+def current_mode():
+    o = output_info()
+    modes = o.get("modes") or []
+    idx = o.get("current_mode")
+    if isinstance(idx, int) and 0 <= idx < len(modes):
+        return modes[idx]
+    return {}
+
+
+def transform():
+    o = output_info()
+    t = ((o.get("logical") or {}).get("transform") or "Normal")
+    return {
+        "normal": "normal", "90": "90", "180": "180", "270": "270",
+        "flipped": "normal", "flipped-90": "90", "flipped-180": "180", "flipped-270": "270",
+    }.get(str(t).lower(), "normal")
+
+
+def rotation_mode():
+    m = read_file(MODE_FILE, "auto").lower()
+    return m if m in ("auto", "manual") else "auto"
+
+
+def set_rotation_mode(mode):
+    write_file(MODE_FILE, mode)
+
+
+def current_hz():
+    rr = current_mode().get("refresh_rate")
+    if isinstance(rr, int):
+        return int(round(rr / 1000.0))
+    return 60
+
+
+def available_hz():
+    vals = []
+    for m in output_info().get("modes") or []:
+        rr = m.get("refresh_rate")
+        if isinstance(rr, int):
+            vals.append(int(round(rr / 1000.0)))
+    return sorted(set(vals))
+
+
+def current_scale():
+    o = output_info()
+    s = (o.get("logical") or {}).get("scale")
+    try:
+        return round(float(s), 2)
+    except (TypeError, ValueError):
+        return 1.5
+
+
+def apply_scale(scale):
+    rc, _, err = run(["niri", "msg", "output", OUTPUT, "scale", str(scale)], 5)
+    if rc != 0:
+        return rc, err
+    write_file(SCALE_FILE, str(scale))
+    if osk_running():
+        run([OSK_SCRIPT, "resize"], 5)
+    return 0, ""
+
+
+def brightness():
+    rc, out, _ = run(["brightnessctl", "-m"], 3)
+    if rc == 0 and out.strip():
+        parts = out.strip().splitlines()[0].split(",")
+        if len(parts) >= 4:
+            try:
+                return int(float(parts[3].rstrip("%")))
+            except ValueError:
+                pass
+    return None
+
+
+def lux():
+    base = "/sys/bus/iio/devices"
+    try:
+        for d in sorted(os.listdir(base)):
+            p = os.path.join(base, d)
+            rawp = os.path.join(p, "in_illuminance_raw")
+            if os.path.exists(rawp):
+                raw = float(read_file(rawp, "0") or 0)
+                scale = float(read_file(os.path.join(p, "in_illuminance_scale"), "1") or 1)
+                return round(raw * scale, 3)
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def proc_cmdlines():
+    out = []
+    try:
+        for pid in os.listdir("/proc"):
+            if pid.isdigit():
+                try:
+                    with open("/proc/%s/cmdline" % pid, "rb") as f:
+                        out.append((int(pid), f.read().replace(b"\0", b" ").decode(errors="ignore"), read_file("/proc/%s/comm" % pid)))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return out
+
+
+def osk_running():
+    for _, _, comm in proc_cmdlines():
+        if comm.startswith("wvkbd"):
+            return True
+    return False
+
+
+def osk_visible():
+    rc, out, _ = run(["niri", "msg", "layers"], 4)
+    if rc == 0:
+        return 'Namespace: "wvkbd"' in out
+    return osk_running()
+
+
+def pen_running():
+    for _, cmd, _ in proc_cmdlines():
+        if "oplus-pen-daemon" in cmd:
+            return True
+    return False
+
+
+def pen_detail():
+    detail = {"running": pen_running(), "connected": False,
+              "present": False, "charging": False, "battery": None}
+    if not detail["running"]:
+        return detail
+    rc, out, _ = run(["busctl", "--user", "call", "org.oplus.Pen",
+                      "/org/oplus/Pen", "org.oplus.Pen", "GetStatus"], 3)
+    if rc != 0:
+        return detail
+    try:
+        text = out.strip()
+        if text.startswith("s "):
+            text = text[2:]
+        data = json.loads(json.loads(text))
+        if isinstance(data, dict):
+            for key in ("connected", "present", "charging"):
+                detail[key] = bool(data.get(key, False))
+            battery = data.get("battery")
+            if isinstance(battery, (int, float)) and battery >= 0:
+                detail["battery"] = int(battery)
+    except Exception:  # noqa: BLE001
+        pass
+    return detail
+
+
+def autobright():
+    return read_file(AUTO_FILE, "0") == "1"
+
+
+def spawn_bg(cmd):
+    try:
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        pass
+
+
+def ensure_daemon(script, lockname):
+    lockfile = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), lockname)
+    try:
+        fd = os.open(lockfile, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return  # already running (holds the lock)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+    except OSError:
+        pass
+    spawn_bg([script])
+
+
+def apply_transform(t):
+    return run(["niri", "msg", "output", OUTPUT, "transform", t], 4)
+
+
+def apply_refresh(hz):
+    m = current_mode()
+    w = m.get("width") or 2800
+    h = m.get("height") or 2000
+    return run(["niri", "msg", "output", OUTPUT, "mode", "%dx%d@%.3f" % (w, h, hz)], 5)
+
+
+def status():
+    o = output_info()
+    logical = o.get("logical") or {}
+    pen = pen_detail()
+    return {
+        "output": OUTPUT,
+        "transform": transform(),
+        "logical_width": logical.get("width"),
+        "logical_height": logical.get("height"),
+        "scale": current_scale(),
+        "scales": SCALE_STEPS,
+        "rotation_mode": rotation_mode(),
+        "refresh": current_hz(),
+        "refreshes": available_hz(),
+        "brightness": brightness(),
+        "lux": lux(),
+        "osk": osk_visible(),
+        "autobright": autobright(),
+        "pen": pen["running"],
+        "pen_connected": pen["connected"],
+        "pen_present": pen["present"],
+        "pen_charging": pen["charging"],
+        "pen_battery": pen["battery"],
+    }
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else "status"
+    arg = argv[2] if len(argv) > 2 else ""
+
+    if cmd == "status":
+        print(json.dumps(status(), ensure_ascii=False))
+    elif cmd == "get":
+        s = status()
+        mapping = {"rotation": "rotation_mode", "rotation_mode": "rotation_mode",
+                   "transform": "transform", "refresh": "refresh",
+                   "scale": "scale", "brightness": "brightness", "lux": "lux",
+                   "osk": "osk", "autobright": "autobright", "pen": "pen",
+                   "pen_connected": "pen_connected", "pen_present": "pen_present",
+                   "pen_charging": "pen_charging", "pen_battery": "pen_battery"}
+        key = mapping.get(arg, arg)
+        if key not in s:
+            return 2
+        val = s[key]
+        if isinstance(val, bool):
+            val = "1" if val else "0"
+        elif val is None:
+            val = ""
+        print(val)
+    elif cmd == "rotation-toggle":
+        new = "manual" if rotation_mode() == "auto" else "auto"
+        set_rotation_mode(new)
+        if new == "auto":
+            ensure_daemon(ROTATE_DAEMON, "opd-rotate.lock")
+        print(new)
+    elif cmd == "rotation-mode":
+        if arg not in ("auto", "manual"):
+            return 2
+        set_rotation_mode(arg)
+        if arg == "auto":
+            ensure_daemon(ROTATE_DAEMON, "opd-rotate.lock")
+        print(arg)
+    elif cmd == "rotate":
+        t = {"0": "normal", "normal": "normal", "90": "90", "180": "180", "270": "270"}.get(arg)
+        if not t:
+            return 2
+        set_rotation_mode("manual")
+        rc, _, err = apply_transform(t)
+        if rc != 0:
+            sys.stderr.write(err)
+            return 1
+        if osk_running():
+            run([OSK_SCRIPT, "resize"], 5)
+        print(t)
+    elif cmd == "refresh":
+        try:
+            hz = int(arg)
+        except ValueError:
+            return 2
+        rc, _, err = apply_refresh(hz)
+        if rc != 0:
+            sys.stderr.write(err)
+            return 1
+        print(hz)
+    elif cmd == "refresh-toggle":
+        hz = 60 if current_hz() == 120 else 120
+        rc, _, err = apply_refresh(hz)
+        if rc != 0:
+            sys.stderr.write(err)
+            return 1
+        print(hz)
+    elif cmd == "scale":
+        try:
+            scale = round(float(arg), 2)
+        except ValueError:
+            return 2
+        if scale < 1.0 or scale > 2.5:
+            return 2
+        rc, err = apply_scale(scale)
+        if rc != 0:
+            sys.stderr.write(err)
+            return 1
+        print(current_scale())
+    elif cmd == "apply-saved":
+        saved = read_file(SCALE_FILE, "")
+        try:
+            scale = round(float(saved), 2)
+        except ValueError:
+            return 0
+        if scale < 1.0 or scale > 2.5:
+            return 0
+        rc, _ = apply_scale(scale)
+        return rc
+    elif cmd == "osk":
+        sub = arg if arg in ("toggle", "show", "hide", "resize") else "toggle"
+        run([OSK_SCRIPT, sub], 6)
+        time.sleep(0.35)
+        print("1" if osk_visible() else "0")
+    elif cmd == "autobright":
+        cur = autobright()
+        if arg in ("on", "1", "true"):
+            new = True
+        elif arg in ("off", "0", "false"):
+            new = False
+        elif arg == "toggle":
+            new = not cur
+        else:
+            return 2
+        write_file(AUTO_FILE, "1" if new else "0")
+        if new:
+            ensure_daemon(AUTOBRIGHT_DAEMON, "opd-autobright.lock")
+        print("1" if new else "0")
+    elif cmd == "brightness":
+        rc, _, err = run(["brightnessctl", "-q", "set", "%s%%" % arg], 4)
+        if rc != 0:
+            sys.stderr.write(err)
+            return 1
+        print(brightness())
+    else:
+        sys.stderr.write("usage: opd-tabletctl status|get KEY|rotation-toggle|rotation-mode auto|manual|rotate normal|90|180|270|refresh 60|120|refresh-toggle|scale FACTOR|apply-saved|osk toggle|show|hide|resize|autobright on|off|toggle|brightness N\n")
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

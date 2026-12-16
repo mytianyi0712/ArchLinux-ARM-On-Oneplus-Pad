@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Ambient-light auto brightness for OPD2407.
+
+Active only while ~/.config/opd/autobright contains "1" (toggled from the
+Noctalia OPD tablet panel/shortcut).
+"""
+import fcntl
+import math
+import os
+import subprocess
+import sys
+import time
+
+HOME = os.environ.get("HOME") or os.path.expanduser("~")
+CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "opd")
+os.makedirs(CONFIG_DIR, exist_ok=True)
+AUTO_FILE = os.path.join(CONFIG_DIR, "autobright")
+LOCK_FILE = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "opd-autobright.lock")
+
+lock_fd = open(LOCK_FILE, "w")
+try:
+    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    sys.exit(0)
+
+
+def read_file(path, default=""):
+    try:
+        with open(path, "r") as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def enabled():
+    return read_file(AUTO_FILE, "0") == "1"
+
+
+def lux():
+    base = "/sys/bus/iio/devices"
+    try:
+        for d in sorted(os.listdir(base)):
+            p = os.path.join(base, d)
+            rawp = os.path.join(p, "in_illuminance_raw")
+            if os.path.exists(rawp):
+                raw = float(read_file(rawp, "0") or 0)
+                scale = float(read_file(os.path.join(p, "in_illuminance_scale"), "1") or 1)
+                return raw * scale
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def brightness():
+    try:
+        p = subprocess.run(["brightnessctl", "-m"], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, text=True, timeout=3)
+        if p.returncode == 0 and p.stdout.strip():
+            parts = p.stdout.strip().splitlines()[0].split(",")
+            if len(parts) >= 4:
+                return int(float(parts[3].rstrip("%")))
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def set_brightness(pct):
+    try:
+        subprocess.run(["brightnessctl", "-q", "set", "%d%%" % pct],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def target_for(lx):
+    # Dark room (~0 lux): 15%; indoor (~10-100 lux): ~55-70%; bright: 85%.
+    level = math.log10(max(0.0, lx) + 1.0) / math.log10(501.0)
+    pct = int(round(15 + 70 * level))
+    return max(15, min(85, pct))
+
+
+while True:
+    if not enabled():
+        time.sleep(1)
+        continue
+    lx = lux()
+    if lx is None:
+        time.sleep(2)
+        continue
+    target = target_for(lx)
+    cur = brightness()
+    if cur is None or abs(target - cur) >= 4:
+        set_brightness(target)
+    time.sleep(2)

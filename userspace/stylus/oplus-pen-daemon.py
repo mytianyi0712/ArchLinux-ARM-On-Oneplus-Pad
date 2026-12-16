@@ -652,23 +652,33 @@ class PenDaemon(dbus.service.Object):
             soc = int(open(os.path.join(CHARGER_DIR, "rx_soc")).read().strip())
         except OSError:
             soc = -1
-        appeared = present and not self.present
+        removed = self.present and not present
         if present != self.present:
             log("charger present =", present, "soc =", soc)
             self.present = present
-            if present and soc >= 0 and self.battery < 0:
+            if present and soc >= 0 and soc != self.battery:
                 self.battery = soc
             self.emit_status()
+        elif present and soc >= 0 and soc != self.battery:
+            self.battery = soc
+            self.emit_status()
         self.charging = self.present
-        if self.present and self.config.get().get("auto_reconnect", True):
-            # Just landed on the charger: it is certainly here, so skip the wait.
-            self.request_connect(force=appeared)
+        if removed:
+            # Off the charger means it can be used now: a connect attempt made
+            # while it was charging would have timed out and grown the backoff.
+            self.connect_failures = 0
+            self.last_connect_try = 0.0
+            if self.config.get().get("auto_reconnect", True):
+                self.request_connect(force=True)
         return True
 
     def poll_connection(self):
         if self.dev_path is None:
             self.refresh_device()
-        if self.dev_path and not self.connected and self.config.get().get("auto_reconnect", True):
+        # While on the wireless charger the pen does not accept BLE
+        # connections; do not burn 25 s connect timeouts or grow the backoff.
+        if (self.dev_path and not self.connected and not self.present
+                and self.config.get().get("auto_reconnect", True)):
             self.request_connect()
         return True
 
@@ -686,7 +696,7 @@ class PenDaemon(dbus.service.Object):
         # A failing attempt holds the radio in a 100% duty connect scan for
         # its 20 s timeout, so back off while the pen stays away. The kernel
         # accept list still finds it within one of its 10 s scans.
-        interval = min(base * (2 ** self.connect_failures), 600)
+        interval = min(base * (2 ** max(0, self.connect_failures - 1)), 600)
         if not force and now - self.last_connect_try < interval:
             return
         self.last_connect_try = now

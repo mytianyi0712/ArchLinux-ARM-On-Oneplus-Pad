@@ -1,0 +1,314 @@
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -370,6 +370,10 @@
+     pub notified_activity_this_iteration: bool,
+     pub pointer_inside_hot_corner: bool,
+     pub tablet_cursor_location: Option<Point<f64, Logical>>,
++    /// Clients that bound zwp_tablet_manager_v2; all others receive pointer emulation for pens.
++    pub tablet_clients: HashSet<ClientId>,
++    /// Whether the current tablet tool is delivered as a regular pointer.
++    pub tablet_emulate_input: bool,
+     pub gesture_swipe_3f_cumulative: Option<(f64, f64)>,
+     pub touch_swipe_tracker: crate::input::touch_swipe_tracker::TouchSwipeGestureTracker,
+     pub touch_edge_swipe_tracker: crate::input::touch_edge_swipe::EdgeSwipeTracker,
+@@ -2593,6 +2597,8 @@
+             notified_activity_this_iteration: false,
+             pointer_inside_hot_corner: false,
+             tablet_cursor_location: None,
++            tablet_clients: HashSet::new(),
++            tablet_emulate_input: false,
+             gesture_swipe_3f_cumulative: None,
+             touch_swipe_tracker: crate::input::touch_swipe_tracker::TouchSwipeGestureTracker::new(
+                 3,
+--- a/src/handlers/mod.rs
++++ b/src/handlers/mod.rs
+@@ -68,7 +68,7 @@
+     delegate_keyboard_shortcuts_inhibit, delegate_output, delegate_pointer_constraints,
+     delegate_pointer_gestures, delegate_presentation, delegate_primary_selection,
+     delegate_relative_pointer, delegate_seat, delegate_security_context, delegate_session_lock,
+-    delegate_single_pixel_buffer, delegate_tablet_manager, delegate_text_input_manager,
++    delegate_single_pixel_buffer, delegate_text_input_manager,
+     delegate_viewporter, delegate_virtual_keyboard_manager, delegate_xdg_activation,
+ };
+ 
+@@ -152,7 +152,37 @@
+         self.niri.queue_redraw_all();
+     }
+ }
+-delegate_tablet_manager!(State);
++use smithay::reexports::wayland_protocols::wp::tablet::zv2::server::{
++    zwp_tablet_manager_v2::ZwpTabletManagerV2, zwp_tablet_seat_v2::ZwpTabletSeatV2,
++    zwp_tablet_tool_v2::ZwpTabletToolV2, zwp_tablet_v2::ZwpTabletV2,
++};
++use smithay::reexports::wayland_server::{
++    delegate_dispatch, Client, DataInit, DisplayHandle, GlobalDispatch, New,
++};
++use smithay::wayland::tablet_manager::{
++    TabletManagerState, TabletSeatUserData, TabletToolUserData, TabletUserData,
++};
++
++// OPD2407 pen fallback: remember which clients natively support the tablet protocol, so that
++// everybody else (layer-shell panels, non-tablet toolkits) can receive compact pointer events.
++impl GlobalDispatch<ZwpTabletManagerV2, ()> for State {
++    fn bind(
++        state: &mut Self,
++        _dhandle: &DisplayHandle,
++        client: &Client,
++        resource: New<ZwpTabletManagerV2>,
++        _global_data: &(),
++        data_init: &mut DataInit<'_, Self>,
++    ) {
++        state.niri.tablet_clients.insert(client.id());
++        data_init.init(resource, ());
++    }
++}
++
++delegate_dispatch!(State: [ZwpTabletManagerV2: ()] => TabletManagerState);
++delegate_dispatch!(State: [ZwpTabletSeatV2: TabletSeatUserData] => TabletManagerState);
++delegate_dispatch!(State: [ZwpTabletToolV2: TabletToolUserData] => TabletManagerState);
++delegate_dispatch!(State: [ZwpTabletV2: TabletUserData] => TabletManagerState);
+ 
+ impl PointerConstraintsHandler for State {
+     fn new_constraint(&mut self, _surface: &WlSurface, _pointer: &PointerHandle<Self>) {
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -36,6 +36,7 @@
+ use smithay::output::Output;
+ use smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource;
+ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
++use smithay::reexports::wayland_server::Resource;
+ use smithay::utils::{Logical, Point, Rectangle, Transform, SERIAL_COUNTER};
+ use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitor;
+ use smithay::wayland::pointer_constraints::{with_pointer_constraint, PointerConstraint};
+@@ -3556,6 +3557,49 @@
+         pointer.frame(self);
+     }
+ 
++    // OPD2407: pens on clients without zwp_tablet_manager_v2 would otherwise be silently dropped
++    // by smithay's tablet focus. Emulate a regular absolute pointer for those surfaces.
++    fn should_emulate_tablet_pointer(&self, surface: Option<&WlSurface>) -> bool {
++        if self.niri.screenshot_ui.is_open()
++            || self.niri.window_mru_ui.is_open()
++            || self.niri.layout.is_overview_open()
++        {
++            return false;
++        }
++
++        !surface
++            .and_then(|s| s.client())
++            .is_some_and(|c| self.niri.tablet_clients.contains(&c.id()))
++    }
++
++    fn tablet_pointer_motion(&mut self, pos: Point<f64, Logical>, time: u32) {
++        let serial = SERIAL_COUNTER.next_serial();
++        let pointer = self.niri.seat.get_pointer().unwrap();
++
++        let under = self.niri.contents_under(pos);
++        self.niri.handle_focus_follows_mouse(&under);
++        self.niri.pointer_contents.clone_from(&under);
++
++        pointer.motion(
++            self,
++            under.surface,
++            &MotionEvent {
++                location: pos,
++                serial,
++                time,
++            },
++        );
++        pointer.frame(self);
++
++        self.niri.maybe_activate_pointer_constraint();
++
++        self.niri.pointer_visibility = PointerVisibility::Visible;
++        self.niri.tablet_cursor_location = Some(pos);
++
++        // Redraw to update the cursor position.
++        self.niri.queue_redraw_all();
++    }
++
+     fn on_tablet_tool_axis<I: InputBackend>(&mut self, event: I::TabletToolAxisEvent)
+     where
+         I::Device: 'static, // Needed for downcasting.
+@@ -3564,6 +3608,16 @@
+             return;
+         };
+ 
++        let emulate = {
++            let under = self.niri.contents_under(pos);
++            self.should_emulate_tablet_pointer(under.surface.as_ref().map(|(s, _)| s))
++        };
++        self.niri.tablet_emulate_input = emulate;
++        if emulate {
++            self.tablet_pointer_motion(pos, event.time_msec());
++            return;
++        }
++
+         if let Some(output) = self.niri.screenshot_ui.selection_output() {
+             let geom = self.niri.global_space.output_geometry(output).unwrap();
+             let mut point = (pos - geom.loc.to_f64())
+@@ -3630,11 +3684,12 @@
+     }
+ 
+     fn on_tablet_tool_tip<I: InputBackend>(&mut self, event: I::TabletToolTipEvent) {
++        let emulate = self.niri.tablet_emulate_input;
+         let tool = self.niri.seat.tablet_seat().get_tool(&event.tool());
+ 
+-        let Some(tool) = tool else {
++        if !emulate && tool.is_none() {
+             return;
+-        };
++        }
+         let tip_state = event.tip_state();
+ 
+         let is_overview_open = self.niri.layout.is_overview_open();
+@@ -3642,7 +3697,24 @@
+         match tip_state {
+             TabletToolTipState::Down => {
+                 let serial = SERIAL_COUNTER.next_serial();
+-                tool.tip_down(serial, event.time_msec());
++                if emulate {
++                    if let Some(pos) = self.niri.tablet_cursor_location {
++                        self.tablet_pointer_motion(pos, event.time_msec());
++                    }
++                    let pointer = self.niri.seat.get_pointer().unwrap();
++                    pointer.button(
++                        self,
++                        &ButtonEvent {
++                            button: 0x110, // BTN_LEFT
++                            state: ButtonState::Pressed,
++                            serial: SERIAL_COUNTER.next_serial(),
++                            time: event.time_msec(),
++                        },
++                    );
++                    pointer.frame(self);
++                } else if let Some(tool) = tool.as_ref() {
++                    tool.tip_down(serial, event.time_msec());
++                }
+ 
+                 if let Some(pos) = self.niri.tablet_cursor_location {
+                     let under = self.niri.contents_under(pos);
+@@ -3714,15 +3786,31 @@
+                 }
+             }
+             TabletToolTipState::Up => {
+-                if let Some(capture) = self.niri.screenshot_ui.pointer_up(None) {
+-                    if capture {
+-                        self.confirm_screenshot(true);
+-                    } else {
+-                        self.niri.queue_redraw_all();
++                if emulate {
++                    let pointer = self.niri.seat.get_pointer().unwrap();
++                    pointer.button(
++                        self,
++                        &ButtonEvent {
++                            button: 0x110, // BTN_LEFT
++                            state: ButtonState::Released,
++                            serial: SERIAL_COUNTER.next_serial(),
++                            time: event.time_msec(),
++                        },
++                    );
++                    pointer.frame(self);
++                } else {
++                    if let Some(capture) = self.niri.screenshot_ui.pointer_up(None) {
++                        if capture {
++                            self.confirm_screenshot(true);
++                        } else {
++                            self.niri.queue_redraw_all();
++                        }
+                     }
+-                }
+ 
+-                tool.tip_up(event.time_msec());
++                    if let Some(tool) = tool.as_ref() {
++                        tool.tip_up(event.time_msec());
++                    }
++                }
+             }
+         }
+     }
+@@ -3744,27 +3832,39 @@
+         if let Some(tablet) = tablet {
+             match event.state() {
+                 ProximityState::In => {
+-                    if let Some(under) = under.surface {
+-                        tool.proximity_in(
+-                            pos,
+-                            under,
+-                            &tablet,
+-                            SERIAL_COUNTER.next_serial(),
+-                            event.time_msec(),
+-                        );
++                    let emulate = self.should_emulate_tablet_pointer(
++                        under.surface.as_ref().map(|(s, _)| s),
++                    );
++                    self.niri.tablet_emulate_input = emulate;
++                    if emulate {
++                        self.tablet_pointer_motion(pos, event.time_msec());
++                    } else {
++                        if let Some(under) = under.surface {
++                            tool.proximity_in(
++                                pos,
++                                under,
++                                &tablet,
++                                SERIAL_COUNTER.next_serial(),
++                                event.time_msec(),
++                            );
++                        }
++                        self.niri.pointer_visibility = PointerVisibility::Visible;
++                        self.niri.tablet_cursor_location = Some(pos);
+                     }
+-                    self.niri.pointer_visibility = PointerVisibility::Visible;
+-                    self.niri.tablet_cursor_location = Some(pos);
+                 }
+                 ProximityState::Out => {
+-                    tool.proximity_out(event.time_msec());
+-
+-                    // Move the mouse pointer here to avoid discontinuity.
+-                    //
+-                    // Plus, Wayland SDL2 currently warps the pointer into some weird
+-                    // location on proximity out, so this should help it a little.
+-                    if let Some(pos) = self.niri.tablet_cursor_location {
+-                        self.move_cursor(pos);
++                    let emulate = self.niri.tablet_emulate_input;
++                    self.niri.tablet_emulate_input = false;
++                    if !emulate {
++                        tool.proximity_out(event.time_msec());
++
++                        // Move the mouse pointer here to avoid discontinuity.
++                        //
++                        // Plus, Wayland SDL2 currently warps the pointer into some weird
++                        // location on proximity out, so this should help it a little.
++                        if let Some(pos) = self.niri.tablet_cursor_location {
++                            self.move_cursor(pos);
++                        }
+                     }
+ 
+                     self.niri.pointer_visibility = PointerVisibility::Visible;
+@@ -3778,6 +3878,26 @@
+     }
+ 
+     fn on_tablet_tool_button<I: InputBackend>(&mut self, event: I::TabletToolButtonEvent) {
++        if self.niri.tablet_emulate_input {
++            let button = match event.button() {
++                0x14b => 0x112, // BTN_STYLUS -> BTN_MIDDLE
++                0x14c => 0x111, // BTN_STYLUS2 -> BTN_RIGHT
++                _ => return,
++            };
++            let pointer = self.niri.seat.get_pointer().unwrap();
++            pointer.button(
++                self,
++                &ButtonEvent {
++                    button,
++                    state: event.button_state(),
++                    serial: SERIAL_COUNTER.next_serial(),
++                    time: event.time_msec(),
++                },
++            );
++            pointer.frame(self);
++            return;
++        }
++
+         let tool = self.niri.seat.tablet_seat().get_tool(&event.tool());
+ 
+         if let Some(tool) = tool {

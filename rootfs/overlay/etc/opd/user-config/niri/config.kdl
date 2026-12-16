@@ -1,0 +1,101 @@
+// OPD2407 niri config (niri-tablet 26.04 + Noctalia; gestures in gestures.kdl).
+
+input {
+    keyboard {
+        xkb {
+            layout "us"
+        }
+        repeat-delay 600
+        repeat-rate 25
+    }
+    touchpad {
+        tap
+        dwt
+        natural-scroll
+    }
+    mouse {
+        accel-speed 0.2
+    }
+}
+
+output "DSI-1" {
+    mode "2800x2000@60"
+    scale 2.0
+    transform "normal"
+    position x=0 y=0
+}
+
+environment {
+    XMODIFIERS "@im=fcitx"
+    GTK_IM_MODULE "wayland"
+    QT_IM_MODULE "fcitx"
+    SDL_IM_MODULE "fcitx"
+    INPUT_METHOD "fcitx"
+    LIBVA_DRIVER_NAME "v4l2"
+    XDG_CURRENT_DESKTOP "niri"
+    _JAVA_AWT_WM_NONREPARENTING "1"
+}
+
+layout {
+    gaps 12
+    center-focused-column "never"
+    background-color "transparent"
+    focus-ring {
+        width 3
+        active-color "#7fc8bc"
+        inactive-color "#505050"
+    }
+    border {
+        off
+    }
+    shadow {
+        on
+        softness 30
+        spread 5
+        offset x=0 y=5
+        color "#00000070"
+    }
+    struts {
+        left 0
+        right 0
+        top 0
+        bottom 0
+    }
+    preset-column-widths {
+        proportion 0.33333
+        proportion 0.5
+        proportion 0.66666
+        proportion 1.0
+    }
+    default-column-width { proportion 1.0; }
+}
+
+include "gestures.kdl"
+
+spawn-at-startup "noctalia"
+spawn-at-startup "fcitx5" "-d"
+spawn-at-startup "/usr/local/bin/niri-osk.sh" "daemon"
+spawn-at-startup "xwayland-satellite"
+spawn-at-startup "/usr/local/bin/opd-rotate"
+spawn-at-startup "/usr/local/bin/opd-autobright"
+spawn-at-startup "/usr/local/bin/opd-tabletctl" "apply-saved"
+
+binds {
+    Mod+Q { close-window; }
+    Mod+T { spawn "foot"; }
+    Mod+Return { spawn "foot"; }
+    Mod+Space { spawn-sh "noctalia msg panel-toggle launcher"; }
+    Mod+Escape { toggle-overview; }
+    Mod+L { spawn-sh "noctalia msg session lock"; }
+    Mod+Tab { toggle-overview; }
+    Mod+Shift+Slash { show-hotkey-overlay; }
+    Print { spawn-sh "grim -g \"$(slurp)\" - | wl-copy"; }
+    Mod+Minus { set-column-width "-10%"; }
+    Mod+Equal { set-column-width "+10%"; }
+    XF86MonBrightnessUp { spawn "brightnessctl" "set" "5%+"; }
+    XF86MonBrightnessDown { spawn "brightnessctl" "set" "5%-"; }
+    XF86AudioRaiseVolume { spawn-sh "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+"; }
+    XF86AudioLowerVolume { spawn-sh "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"; }
+    XF86AudioMute { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"; }
+    Mod+Shift+E { quit; }
+}

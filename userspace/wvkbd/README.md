@@ -1,0 +1,49 @@
+# wvkbd (OPD2407)
+
+Floating on-screen keyboard for the tablet UI. Upstream:
+<https://git.sr.ht/~sircmpwn/wvkbd>, commit
+`2800fd8e8358feb5b3c6c5b77c05ceb03055c425` (2026-12-05).
+
+## Patches
+
+- `0001-opd-uinput-virtual-keyboard.patch`: emit keys through a kernel
+  `/dev/uinput` keyboard ("wvkbd-uinput") instead of `zwp_virtual_keyboard_v1`.
+  Smithay's virtual-keyboard path delivers `wl_keyboard.key` straight to the
+  focused client, bypassing the compositor input-method grab, so fcitx5 never
+  saw on-screen-keyboard keys. A uinput device goes through libinput like a
+  real keyboard and reaches fcitx5; pinyin then commits through text-input-v3.
+  The keymap upload calls are compiled out. The OPD2407 image ships a
+  `uinput` udev/tag rule granting the active seat user access to
+  `/dev/uinput`.
+
+Requires `<linux/uinput.h>` (linux-api-headers) at build time.
+
+## Build
+
+```sh
+git clone https://git.sr.ht/~sircmpwn/wvkbd
+cd wvkbd
+git checkout 2800fd8e8358feb5b3c6c5b77c05ceb03055c425
+git apply /path/to/0001-opd-uinput-virtual-keyboard.patch
+make LAYOUT=mobintl -j"$(nproc)"
+install -m755 wvkbd-mobintl /usr/local/bin/wvkbd-mobintl
+```
+
+The patched `wvkbd-mobintl` and the unpatched `wvkbd-deskintl` are shipped in
+`rootfs/overlay/usr/local/bin/`; `opd-wvkbd.sh` and `niri-osk.sh` launch
+`wvkbd-mobintl`. Rebuild and replace the binary if the patch or upstream
+changes.
+
+## Input method notes
+
+- `fcitx5` + `fcitx5-chinese-addons` provide pinyin. Config in
+  `rootfs/overlay/home/mytianyi/.config/fcitx5/` selects `pinyin` by default
+  and uses `Tools` as an alternate trigger (the physical keyboard's
+  `Super+Space` is also a niri binding, so the wvkbd `中/英` key emits `Tools`).
+- GTK3 input in Wayland needs `/usr/lib/gtk-3.0/3.0.0/immodules.cache`. It is
+  pre-generated in `rootfs/overlay/usr/lib/gtk-3.0/3.0.0/immodules.cache`
+  (run `gtk-query-immodules-3.0 --update-cache` if gtk3 is upgraded).
+- niri environment uses `GTK_IM_MODULE=wayland` and `QT_IM_MODULE=fcitx`.
+  Native GTK3 Wayland text-input works with the on-screen keyboard; Waterfox
+  (GTK3, `MOZ_ENABLE_WAYLAND=1`), GTK3 apps, and the Noctalia launcher (Qt6)
+  were verified with pinyin commits.
